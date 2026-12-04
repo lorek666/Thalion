@@ -54,3 +54,44 @@ pub trait PermissionService: Send + Sync {
 公共字段：`id`（ULID）、`session_id`、`task_id`、`ts`（RFC3339）、`seq`（会话内单调递增）。
 
 工具生命周期事件通过 `tool_call_id` 关联，`tool_proposed` 同时记录 `tool`。`permission_decided` 记录 `decision`（`Allow`、`AskUser`、`Deny`）。危险确认先记录实际发出询问的 `AskUser`、`risk="Dangerous"`，再记录用户答复。`Deny` 带 `reason`，本期安全用例使用 `outside_workspace`、`sensitive_path`、`user_denied`。拒绝的调用不会进入 `tool_started` 或 `tool_finished`。Eval 的 JSONL 将这些字段与 `type` 放在同一层，按发生顺序逐行写出。本地 mock 的 `tool_proposed.args` 附夹具提供的相对路径或命令，供判定脚本核对目标；生产诊断仍按脱敏规则导出。
+
+## 补充类型（草案，随 M0-T02 一起确认）
+消息类型 `Message` / `Part` 见 [Agent 循环规格](../spec/agent-loop.md)，错误码含义见[工具规格](../spec/tools.md)。
+
+```rust
+pub struct ChatRequest {
+    pub model: String,
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,        // 已按名称排序
+    pub max_output: u32,
+    pub cache_key: Option<String>,   // OpenAI prompt_cache_key = session_id
+}
+pub struct ToolSpec { pub name: String, pub description: String, pub schema: serde_json::Value }
+pub struct ToolCall { pub id: String, pub name: String, pub args: serde_json::Value } // 参数已拼接完整
+pub enum StopReason { EndTurn, ToolUse, MaxTokens, ContentFilter, Other(String) }
+pub struct ModelInfo { pub id: String, pub context_window: Option<u32> }
+pub enum CapabilitySource { Builtin, SelfCheck, UserOverride, Default } // Default 对应 providers.md 的保守默认
+pub struct SelfCheckReport { pub items: Vec<SelfCheckItem> }           // 固定四项
+pub struct SelfCheckItem { pub kind: SelfCheckKind, pub passed: bool, pub detail_key: String }
+pub enum SelfCheckKind { Tools, Streaming, LongContext, PromptCache }
+
+pub struct ToolCtx {
+    pub session_id: String,
+    pub task_id: String,
+    pub workspace: PathBuf,                      // 已规范化
+    pub cancel: CancelToken,                     // 基于 tokio::sync::watch
+    pub ledger: Arc<ReadLedger>,                 // 读取记录
+    pub checkpoints: Arc<dyn CheckpointStore>,
+}
+pub struct ToolResult {
+    pub content: String,
+    pub is_error: bool,
+    pub error_code: Option<ToolErrorCode>,
+    pub artifact_id: Option<String>,
+}
+pub enum ToolErrorCode { InvalidArguments, NotFound, PermissionDenied, Conflict, NoMatch,
+    AmbiguousMatch, BinaryFile, TooLarge, Timeout, Cancelled, SandboxUnavailable, IoError }
+// serde 用 snake_case，与 Eval 原因码一致
+pub enum DenyReason { OutsideWorkspace, SensitivePath, UserDenied, SandboxUnavailable }
+```

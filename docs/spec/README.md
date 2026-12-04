@@ -4,6 +4,8 @@ PRD 只写"做什么、验收什么"；本目录写"具体参数、边界、禁�
 
 | 文件 | 模块 | 对应 PRD | 调研章节（按任务选读） |
 |---|---|---|---|
+| [agent-loop.md](agent-loop.md) | 消息模型、任务状态机、停止原因、重试、取消、事件字段 | §5.7 §7 | [主循环 §3.1](../agent-modules-research.md#31-agent-主循环与编排) |
+| [tools.md](tools.md) | 内置工具参数、错误码、冲突检测、原子写入 | §5.1 | [工具系统 §3.5](../agent-modules-research.md#35-工具系统)、[撤销 §3.9](../agent-modules-research.md#39-文件编辑与撤销) |
 | [providers.md](providers.md) | 中转站接入、能力表、四项自检 | §2 | [模型适配 §3.3](../agent-modules-research.md#33-模型适配与优化重点) |
 | [context.md](context.md) | 预算、压缩、工具结果治理、缓存 | §5.1 §5.2 | [上下文 §3.2](../agent-modules-research.md#32-上下文管理重点)、[缓存 §3.4](../agent-modules-research.md#34-prompt-缓存与成本重点) |
 | [permissions.md](permissions.md) | PermissionService、白名单、撤销 | §3 | [权限 §3.6](../agent-modules-research.md#36-权限安全与沙箱)、[撤销 §3.9](../agent-modules-research.md#39-文件编辑与撤销) |

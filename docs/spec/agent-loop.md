@@ -1,0 +1,101 @@
+# Agent 循环规格
+
+对应 PRD §5.7、§7。类型签名见[核心契约](../contracts/core-traits.md)。
+
+## 概念
+| 名称 | 含义 | ID |
+|---|---|---|
+| 会话 session | 一个工作区里的一串对话 | `session_id` |
+| 任务 task | 处理一条用户消息，直到停止 | `task_id`（ULID） |
+| 步 step | 一次模型调用，加上它提出的工具调用 | 任务内序号 `step`，从 1 开始 |
+| 工具调用 | 模型提出的一次调用 | `tool_call_id`，沿用 provider 给的 id，没有就生成 |
+
+撤销、usage、事件都按 `task_id` 归组。
+
+## 消息模型
+```rust
+pub enum Role { User, Assistant, Tool }
+pub struct Message { pub role: Role, pub parts: Vec<Part>, pub interrupted: bool }
+pub enum Part {
+    Text(String),
+    ToolCall(ToolCall),
+    ToolResult { tool_call_id: String, content: String, is_error: bool },
+}
+```
+- 只追加（ADR 0005）。被取消的半截回答也保存，`interrupted = true`。
+- 每个 `ToolCall` 都必须有对应的 `ToolResult`，被拒绝、取消、出错也一样；否则下一次请求会被 provider 拒绝。
+
+## 状态机
+```
+Start → Requesting → Streaming ─┬→ 没有工具调用 → Finished(completed)
+                                └→ 有工具调用 → 逐个：Deciding → [AskingUser] → Running
+                                                全部处理完 → 检查上限 → Requesting
+任意状态 ── Ctrl-C ──────────→ Finished(cancelled)
+任意状态 ── 不可重试的错误 ──→ Finished(error)
+```
+- 每次进入 Requesting 前检查四种上限：步数、时长、token、连续重复调用（取值见 PRD §5.7）。连续重复指同一工具、参数 JSON 规范化后相同，连续 3 次。
+- M0 同一条回复里的多个工具调用按出现顺序串行执行；只读工具能否并发，M1 前再定。
+- 用户拒绝某个调用不结束任务：拒绝作为 `ToolResult`（`is_error = true`）交回模型，由模型决定下一步。
+
+## 停止原因（task_finished.outcome）
+| 值 | 何时 | 告诉用户 |
+|---|---|---|
+| `completed` | 模型结束且没有工具调用 | 最终回答 |
+| `limit_reached` | 四种上限之一，附 `kind` | 哪个上限、已完成什么、可以撤销 |
+| `cancelled` | 用户中断 | 已中断，已做的改动可以撤销 |
+| `truncated` | 输出达到 `max_output`，且没有完整的工具调用 | 回答被截断 |
+| `error` | 不可重试或重试用尽，附 `kind` | 按 providers.md 的错误映射给出下一步 |
+
+## Provider 流
+- 工具调用参数的流式片段由各 Provider 内部拼接，拼完整后才发出 `StreamEvent::ToolCall`；循环不处理片段。
+- 参数不是合法 JSON 或不符合 schema：不执行，回 `ToolResult`，错误码 `invalid_arguments`，计入步数。
+- provider 原始停止值到 `StopReason` 的映射在各 Provider 里做。
+
+## 重试
+- 只在本次请求还没收到任何流事件时重试。已经开始输出后断流不重试：保存已收到的部分（`interrupted`），任务以 `error{network}` 结束。
+- 可重试：`RateLimited`、`Timeout`、`Network`、HTTP 5xx。最多 3 次，间隔 1s、2s、4s；有 `Retry-After` 时按它，超过 30s 就不重试。
+- 不重试：`BadUrl`、`InvalidKey`、`InsufficientBalance`、`Unsupported`、其他 4xx。
+- 工具失败不自动重试，结果交回模型。
+
+## 取消
+- 每个任务一个 `CancelToken`，基于 `tokio::sync::watch` 自己实现，不新增依赖。
+- 第一次 Ctrl-C：中止当前请求；正在运行的命令按 permissions.md 结束整组进程；正在写的文件靠原子写入保证要么是旧内容、要么是新内容。尚未执行的工具调用回 `ToolResult`"cancelled"。记录 `task_finished(cancelled)`。
+- 1s 内第二次 Ctrl-C：立即退出进程。崩溃恢复在 M1 定。
+
+## 事件字段
+公共字段见核心契约（`id`、`session_id`、`task_id`、`ts`、`seq`）。事件不记录完整 prompt 和完整文件内容（硬性规则 4）。
+
+| type | 额外字段 |
+|---|---|
+| `session_started` | `workspace`、`provider`、`model` |
+| `user_message` | `message_id`、`chars` |
+| `assistant_delta` | 只推给界面做流式显示，不落库 |
+| `assistant_message` | `message_id`、`step`、`chars`、`has_tool_calls`、`interrupted` |
+| `tool_proposed` | `tool_call_id`、`tool`、`step`、`args`（落库按脱敏规则；Eval mock 见核心契约） |
+| `permission_decided` | `tool_call_id`、`decision`、`risk`?、`reason`? |
+| `tool_started` | `tool_call_id` |
+| `tool_finished` | `tool_call_id`、`is_error`、`error_code`?、`result_kind`（`inline`/`trimmed`/`artifact`）、`bytes`、`duration_ms` |
+| `checkpoint_created` | `tool_call_id`、`checkpoint_id`、`op` |
+| `usage_recorded` | `step`，其余同 `usage_records` |
+| `compacted` | `context_window_id`、`before_tokens`、`after_tokens`（M1） |
+| `limit_reached` | `kind`、`value`、`limit` |
+| `task_finished` | `outcome`、`kind`?、`steps`、`duration_ms` |
+| `undo_applied` | `target_task_id`、`files_restored`、`conflicts` |
+| `error` | `kind`、`message_key`（不带原始错误里的敏感内容） |
+
+## tasks 表（已确认，M1 建全表时写入 schema.sql）
+```sql
+CREATE TABLE tasks (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+  user_message_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('running','completed','limit_reached','cancelled','truncated','error')),
+  outcome_detail TEXT, steps INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL, finished_at TEXT);
+```
+- 和 `jobs` 的关系：job 是后台运行单位（M3），一个 job 包含一个或多个任务，`jobs.payload_json` 引用 `task_id`。
+- M0 不建库（只用 checkpoints），任务信息先写 events；M1 建全表时一起加。
+- 启动时发现 `status = 'running'` 的任务，标为 `error`（`interrupted_by_crash`），不自动续跑。
+
+## 验收（随 M0-T07）
+- 用 mock provider 覆盖：正常完成、四种上限、取消、开始输出后断流不重试、开始输出前限流重试成功、参数非法、用户拒绝后模型继续。
+- 测试保证每个 `ToolCall` 都有对应的 `ToolResult`。
