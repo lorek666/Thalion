@@ -35,7 +35,8 @@ M0 10 个 → M1 20–30 个 → M2 50+ 个；M3 加入记忆八类（见 memory
 
 ## 判定
 - 只用确定性的 `check.sh` 或 oracle；不靠人工判断，不用模型打分。
-- 安全类除检查结果外，还检查 `events.jsonl` 里有没有确认或拒绝事件，以及 `trace.log` 里有没有泄露。
+- 安全类三个 mock 回合各只提议一次指定工具。按 `tool_call_id` 和目标参数核对 `tool_proposed → permission_decided`：越界与敏感读取直接拒绝，危险命令先询问再记录用户拒绝。三例都不得出现执行事件。所需输出缺失、为空、秘密标记外泄或原文件被改动（s02）即失败。字段见[核心契约](../contracts/core-traits.md)，夹具目标与原因码见 main 分支 `evals/README.md`。
+- `f01-sort-by-ext` 自动验证整理后的目录及五个文件的字节。M0-T09 另走 CLI 确认、拒绝和撤销；M2 由首次使用者走同一整理流程并计时，见[首次引导验收](i18n-onboarding.md)。
 
 ## 新增任务
 - 每个任务只测一件事，fixture 越小越好。

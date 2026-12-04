@@ -10,7 +10,7 @@
 ## 调度
 - 调度器放在 `thalion-core`，单进程，基于 tokio 任务；并发上限默认 2，`compact` 优先。
 - Apalis、tokio-cron-scheduler 只参考设计；引入新依赖须任务说明允许并通过 `cargo deny`。
-- 每个 job 持有取消令牌；取消后状态为 `cancelled`，已改动的文件可按 checkpoint 撤销。
+- 每个 job 持有取消令牌；取消后状态为 `cancelled`。经内置文件工具完成的改动可按 checkpoint 撤销，命令和外部服务的副作用按[权限与撤销规格](permissions.md)展示。
 - 会产生副作用的 job 同样经过 `PermissionService`。
 
 ## 退出与恢复

@@ -3,12 +3,12 @@
 给 Claude 的项目说明。每次开工先读本文件，再读当前任务说明。
 
 ## 项目
-泰然 Thalion：面向普通用户的开源通用桌面 Agent（Apache-2.0）。需求以 `PRD.md`（v1.2）为准，模块细节见 `docs/spec/`。
+泰然 Thalion：面向普通用户的开源通用桌面 Agent（Apache-2.0）。需求以 `PRD.md` 为准，模块细节见 `docs/spec/`。
 
 ## 文档在哪
 - 根目录指 `/Volumes/Date/泰然Agent`，停在 `main`，只放代码、CI 配置、`evals/` 和开源必备文件。
 - 内部文档（`CLAUDE.md`、`PRD.md`、`docs/` 全部）只在 **`docs` 分支**上，检出在 `根目录/work/docs/`（下称"文档目录"）。本文件里的文档路径都相对文档目录。
-- 根目录的 `CLAUDE.md` 是指向 `work/docs/CLAUDE.md` 的链接，不入库。
+- 本机根目录的 `CLAUDE.md` 和 `AGENTS.md` 共用 `work/docs/CLAUDE.md`，两个入口均为本地链接。
 
 ## 必读顺序
 1. `PRD.md`
@@ -16,8 +16,10 @@
 3. `docs/tasks/M<n>.md`：当前里程碑的任务说明
 4. `docs/adr/`：已定决策，**不得擅自推翻**；确需修改时先提新的 ADR 等用户确认
 5. `docs/contracts/`：接口、数据契约和依赖白名单（`dependencies.md`）
-6. `docs/spec/`：当前任务涉及的模块规格
+6. 打开任务列出的“调研必读”章节，对照本任务的模块规格，再写测试或实现。没有列章节时，从[模块规格与调研索引](docs/spec/README.md)按模块查找。纯仓库或排版维护可在任务里注明调研不适用。
 7. `docs/conventions.md`：编码、测试、提交与 PR 约定
+
+开工时用一句话说明读到的具体做法、本期采用的决定及对应验收项。调研中的参数、分期和候选依赖按现行 ADR、PRD、规格和契约核对。遇到调研建议与定稿不同，按定稿实施；值得重议的差异记入已有待办。例：记忆调研 §5.5 建议单轮 1,500 token，当前记忆规格定为 800，验收用 800。
 
 ## 技术栈与目录（main 分支）
 - Rust（Cargo workspace）+ Tauri 2 + React/TypeScript（pnpm）
@@ -44,10 +46,10 @@ cargo run -p thalion-cli -- eval run evals/tasks
 ## 硬性规则（产品）
 1. 界面文案一律走 i18n（前端 i18next，Rust 侧 rust-i18n），禁止写死；zh-CN 和 en 同时补全。
 2. 工具执行前必须经过唯一的 `PermissionService`；不信任 MCP server 自带的权限声明。
-3. 只能访问工作区白名单内的路径；敏感文件（`.env`、密钥、`~/.ssh`）默认不发给模型。
+3. 工具拒绝访问工作区外路径和敏感文件（`.env`、密钥、`~/.ssh`），规则见 `docs/spec/permissions.md`。
 4. 日志默认脱敏：不记录 API Key、完整 prompt、完整文件内容。
 5. 凭据只存 keyring，禁止写入 SQLite 或日志。
-6. 修改文件前先备份，撤销不依赖 Git。
+6. 内置文件工具修改前建立恢复点，撤销不依赖 Git；命令和外部服务的副作用在批准前提示。
 7. 历史 append-only；tools 按名称稳定排序，保证前缀缓存命中。
 8. **禁止复制** `charmbracelet/crush`、`anthropics/claude-code` 的代码；其他参考仓库见 PRD 附录 A，借鉴时按第 27 条登记。
 9. 依赖只能从 `docs/contracts/dependencies.md` 白名单里选；名单外的先提出、等用户同意后再加；新依赖必须通过 `cargo deny`，不许为了通过而改 `deny.toml`。
