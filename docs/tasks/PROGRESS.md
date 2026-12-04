@@ -1,0 +1,39 @@
+# 进度
+
+当前里程碑：M0
+下一个任务：M0-T01 仓库骨架
+
+| 任务 | 状态 | PR |
+|---|---|---|
+| M0-T01 仓库骨架与 CI | 未开始 | |
+| M0-T02 核心契约（trait 与类型） | 未开始 | |
+| M0-T03 中转站 Provider、连接测试与自检 | 未开始 | |
+| M0-T04 PermissionService 与工作区白名单 | 未开始 | |
+| M0-T05 内置工具（读、写、列目录、命令） | 未开始 | |
+| M0-T06 文件备份与撤销 | 未开始 | |
+| M0-T07 Agent 循环与循环上限 | 未开始 | |
+| M0-T08 脱敏日志 | 未开始 | |
+| M0-T09 CLI 与首批 Eval | 未开始 | |
+
+## 交接
+任务做到一半要停下或换对话时，在这里写（完成后清空）：
+```
+任务：M?-T??    分支：m?/t??-…    worktree：work/m?-t??-…
+已完成：
+下一步：
+卡点 / 需要用户决定：
+最后一次检查结果：fmt __ clippy __ test __ eval __%
+```
+（当前无）
+
+## 待办（范围外发现）
+- 上一级目录 `/Volumes/Date/` 下有 `.thalion-secrets`、`.thalion-tmp`，位置不符合 `work/` 规则，可能是以前留下的。未动，等用户决定保留、移入 `work/` 还是删除（含密钥的话不要放进仓库目录）。
+- 契约：`usage_records` 缺 `turn` 列（telemetry.md 提议），需改 `schema.sql`。
+- 契约：`memories_fts` 未指定 `tokenize='trigram'`，中文召回效果差；建议补上。
+- 契约：记忆的 `supersedes` / `valid_to` 字段及 `memory_event` / `memory_link` / `memory_embedding` 扩展表为提议，M3 前定 ADR。
+- 契约：`jobs.status` 取值未加 CHECK 约束；定时任务定义的存放位置（新表或 `payload_json`）M3 前确定。
+- 记忆单轮注入上限：调研建议 1,500 token，PRD 为 800，暂按 800，M3 评测后再定。
+- 规矩（M4 前定）：版本号与 CHANGELOG 规则、发布流程、外部贡献者审核流程。
+- CI 现状与新规矩不一致（M0-T01 / T09 验收已列出，届时修改）：用 `@stable` 而不是 `rust-toolchain.toml`；Eval 没有基线比较，也没有单独的 safety 100% 门禁；eval job 只在 macOS 上跑。
+- 内部文档已按用户选择（B2）放到 `docs` 分支（`work/docs/`），永不合并进 main。
+- main 还没有任何提交，无法从 main 开任务分支。建议 M0-T01 用 `git worktree add --orphan -b m0/t01-skeleton work/m0-t01-skeleton` 开分支，合并后成为 main 的第一个提交；main 侧现有文件（`.github/`、`deny.toml`、`.gitleaks.toml`、`.gitignore`、`evals/`、`THIRD_PARTY_NOTICES.md`）在 T01 中一起提交。等用户确认。

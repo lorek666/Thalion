@@ -1,0 +1,48 @@
+# 依赖白名单
+
+规则（CLAUDE.md 硬性规则 9）：
+- 只能用下表中的库：要用在"可用于"列出的 crate 里，并且到了"最早"那一列的里程碑才能用。
+- 版本用当时的最新稳定版，由 `Cargo.lock` 锁定。同一个库全 workspace 只用一个版本，统一写在根 `Cargo.toml` 的 `[workspace.dependencies]`。
+- 名单外的库：先在对话或 PR 里提出用途、许可证、替代方案。用户同意后补进本表，和代码放在同一个 PR 提交。
+- 必须通过 `cargo deny`。许可证不在 `deny.toml` 允许列表里时，停下来问，不改 `deny.toml`。
+- TLS 一律用 rustls，不引入 openssl。
+- 禁止 GPL、AGPL、SSPL、FSL、BUSL 许可的库，以及没有许可证的库。
+
+## Rust
+| 库 | 用途 | 可用于 | 最早 |
+|---|---|---|---|
+| serde、serde_json | 序列化 | 全部 | M0 |
+| thiserror | 库的错误类型 | 除 cli 外 | M0 |
+| anyhow | 入口错误处理 | thalion-cli | M0 |
+| tokio | 异步运行时 | 全部 | M0 |
+| async-trait | trait 中的 async 方法 | 全部 | M0 |
+| futures | Stream 工具 | 全部 | M0 |
+| tracing | 日志与 span | 全部 | M0 |
+| tracing-subscriber | 日志输出 | thalion-cli、apps/desktop | M0 |
+| ulid | ID 生成 | core | M0 |
+| time | 时间（RFC 3339） | 全部 | M0 |
+| reqwest（rustls-tls、json、stream） | HTTP | providers、tools | M0 |
+| eventsource-stream | SSE 解析 | providers | M0 |
+| keyring | 凭据 | core、providers | M0 |
+| rust-i18n | Rust 侧文案 | 全部 | M0 |
+| sha2 | 备份哈希 | core | M0 |
+| dunce | Windows 路径规范化 | core、tools | M0 |
+| walkdir | 遍历目录 | tools | M0 |
+| globset | 敏感文件匹配 | core | M0 |
+| regex | 脱敏规则、危险命令识别 | core | M0 |
+| clap（derive） | 命令行参数 | thalion-cli | M0 |
+| toml | 读 task.toml 与配置 | core、cli | M0 |
+| tempfile | 测试临时目录；运行时临时文件 | 全部（dev）；core | M0 |
+| wiremock | mock HTTP server | providers、tools（dev） | M0 |
+| rusqlite（bundled） | SQLite | core | M1 |
+| tiktoken-rs | 本地 token 估算 | core | M1 |
+| rmcp | MCP 客户端 | mcp | M2 |
+| tauri 2 及官方插件 | 桌面应用 | apps/desktop | M2 |
+| zip | 诊断包 | core | M2 |
+| sqlite-vec | 向量召回 | core | P1.2 之后，需用户另行同意 |
+
+## 前端（pnpm，M2 起）
+react、react-dom、typescript、vite、i18next、react-i18next、@tauri-apps/api 及官方插件、vitest、@testing-library/react、eslint、prettier。
+
+## 工具（不作为依赖，CI 使用）
+cargo-deny、gitleaks。
