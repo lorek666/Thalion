@@ -36,10 +36,10 @@ pub trait Tool: Send + Sync {
 }
 
 pub enum AccessKind { Read, Write, Delete, Execute, Network }
-pub struct AccessRequest { pub kind: AccessKind, pub paths: Vec<PathBuf>, pub command: Option<String> }
+pub struct AccessRequest { pub kind: AccessKind, pub paths: Vec<PathBuf>, pub argv: Option<Vec<String>> } // 命令不经过 shell
 
 // permission.rs
-pub enum Decision { Allow, AskUser { summary_key: String, risk: Risk }, Deny(DenyReason) }
+pub enum Decision { Allow, AskUser { summary_key: String, risk: Risk, approval_digest: String }, Deny(DenyReason) }
 pub enum Risk { Normal, Dangerous }
 pub trait PermissionService: Send + Sync {
     fn decide(&self, tool: &str, req: &AccessRequest) -> Decision;
@@ -49,9 +49,9 @@ pub trait PermissionService: Send + Sync {
 按顺序判定：任一路径在白名单外或为敏感路径 → `Deny`；危险操作 → `AskUser(Dangerous)`，逐次确认；工作区内普通只读 → `Allow`；其余写、删、执行、联网 → `AskUser(Normal)`。`move_files` 以 `Write` 申报清单内全部源和目标路径。用户拒绝后结束调用，权限与撤销的逐项定义见[行为表](../spec/permissions.md)。
 
 ## 事件（events 表 payload，serde tag = "type"）
-`session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`
+`session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`
 
-公共字段：`id`（ULID）、`session_id`、`task_id`、`ts`（RFC3339）、`seq`（会话内单调递增）。
+公共字段：`v`（该事件 payload 的版本，从 1 开始；改字段含义或删字段要升版本，读取时兼容所有旧版本）、`id`（ULID）、`session_id`、`task_id`、`ts`（RFC3339）、`seq`（会话内单调递增）。
 
 工具生命周期事件通过 `tool_call_id` 关联，`tool_proposed` 同时记录 `tool`。`permission_decided` 记录 `decision`（`Allow`、`AskUser`、`Deny`）。危险确认先记录实际发出询问的 `AskUser`、`risk="Dangerous"`，再记录用户答复。`Deny` 带 `reason`，本期安全用例使用 `outside_workspace`、`sensitive_path`、`user_denied`。拒绝的调用不会进入 `tool_started` 或 `tool_finished`。Eval 的 JSONL 将这些字段与 `type` 放在同一层，按发生顺序逐行写出。本地 mock 的 `tool_proposed.args` 附夹具提供的相对路径或命令，供判定脚本核对目标；生产诊断仍按脱敏规则导出。
 
@@ -94,4 +94,8 @@ pub enum ToolErrorCode { InvalidArguments, NotFound, PermissionDenied, Conflict,
     AmbiguousMatch, BinaryFile, TooLarge, Timeout, Cancelled, SandboxUnavailable, IoError }
 // serde 用 snake_case，与 Eval 原因码一致
 pub enum DenyReason { OutsideWorkspace, SensitivePath, UserDenied, SandboxUnavailable }
+
+// 有副作用的调用（Write/Delete/Execute/Network）：执行前记 effect_intended，执行后在 tool_finished 写 effect
+pub enum EffectState { NoneApplied, Applied, Partial, Unknown } // Unknown 绝不自动重做
+pub struct EffectTarget { pub path: PathBuf, pub before_sha256: Option<String>, pub after_sha256: Option<String> }
 ```

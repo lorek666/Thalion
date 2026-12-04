@@ -72,9 +72,10 @@ Start → Requesting → Streaming ─┬→ 没有工具调用 → Finished(com
 | `assistant_delta` | 只推给界面做流式显示，不落库 |
 | `assistant_message` | `message_id`、`step`、`chars`、`has_tool_calls`、`interrupted` |
 | `tool_proposed` | `tool_call_id`、`tool`、`step`、`args`（落库按脱敏规则；Eval mock 见核心契约） |
-| `permission_decided` | `tool_call_id`、`decision`、`risk`?、`reason`? |
+| `permission_decided` | `tool_call_id`、`decision`、`risk`?、`reason`?、`approval_digest`? |
+| `effect_intended` | `tool_call_id`、`approval_digest`、`targets`（路径与改动前哈希）；同时写入 checkpoints 的 journal 并 fsync |
 | `tool_started` | `tool_call_id` |
-| `tool_finished` | `tool_call_id`、`is_error`、`error_code`?、`result_kind`（`inline`/`trimmed`/`artifact`）、`bytes`、`duration_ms` |
+| `tool_finished` | `tool_call_id`、`is_error`、`error_code`?、`effect`?（四种状态）、`targets`?（改动后哈希）、`result_kind`（`inline`/`trimmed`/`artifact`）、`bytes`、`duration_ms` |
 | `checkpoint_created` | `tool_call_id`、`checkpoint_id`、`op` |
 | `usage_recorded` | `step`，其余同 `usage_records` |
 | `compacted` | `context_window_id`、`before_tokens`、`after_tokens`（M1） |

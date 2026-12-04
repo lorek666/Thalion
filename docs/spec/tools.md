@@ -5,6 +5,12 @@
 - 路径参数可以是相对工作区的路径或绝对路径；一律先规范化，再交 `PermissionService`。
 - 返回 `ToolResult`（见核心契约），`content` 按 context.md 的大小分级处理。
 - 工具不自动重试；M0 全部串行执行。
+- 会话、任务、批准等身份信息只从 `ToolCtx` 取，不出现在参数里，模型无法伪造。
+
+## 参数 schema 写法
+- 只允许这些关键字：`type`（object、string、integer、number、boolean、array）、`properties`、`required`、`additionalProperties`（object 必须为 false）、`items`、`enum`、`minimum`、`maximum`、`minLength`、`maxLength`、`minItems`、`maxItems`、`description`、`default`。
+- 其他关键字（`oneOf`、`anyOf`、`$ref`、`pattern`、`format` 等）在注册时报错。内置工具由单元测试保证；MCP 工具的处理 M2 前定。
+- 执行前按 schema 完整校验，包括嵌套对象和数组元素；不通过返回 `invalid_arguments`，指出哪个字段错了。
 
 | 错误码 | 含义 | 模型下一步 |
 |---|---|---|
@@ -26,7 +32,7 @@
 - 目的：防止模型凭印象覆盖文件，或覆盖用户刚改过的内容。
 
 ## 写入方式
-- 顺序：PermissionService → 建 checkpoint → 写同目录临时文件 `.<文件名>.thalion-tmp` → fsync → rename 覆盖 → 更新读取记录。
+- 顺序：PermissionService（核对 `approval_digest`）→ 建 checkpoint → 记 `effect_intended`（含改动前哈希，fsync）→ 写同目录临时文件 `.<文件名>.thalion-tmp` → fsync → rename 覆盖 → 记结果（`effect` 与改动后哈希）→ 更新读取记录。
 - 保留原文件的权限位、换行符（LF/CRLF）和 UTF-8 BOM。非 UTF-8 文本返回 `binary_file`，M0 不支持。
 - 目标是符号链接时，按指向的真实路径判定权限并写入。
 
@@ -38,10 +44,10 @@
 | `write_file` | `path`、`content` | 新建或整份覆盖，适合新文件或大改 |
 | `edit_file` | `path`、`old_string`、`new_string`、`replace_all`?（默认 false） | `old_string` 必须精确匹配且唯一（`replace_all` 除外）。小改动不用整份重写，省 token 也少出错 |
 | `move_files` | `moves: [{from, to}]`（最多 200 项）、`on_conflict: "skip"` | 一次确认整份清单；逐项执行，结果列出成功、跳过、失败。新建的父目录要记录，撤销时只删仍为空的 |
-| `run_command` | `command`（交给 `/bin/sh -c`）、`cwd`?（工作区内，默认根）、`timeout_s`?（默认 60，最大 600） | 在 Seatbelt 沙箱中执行（permissions.md"命令沙箱"）。stdout/stderr 按时间合并，上限 1MB，超出截断并注明；返回 `exit_code`。非零退出不算工具错误，超时和沙箱失败才算 |
+| `run_command` | `argv`（字符串数组，1–256 项；`argv[0]` 是程序名或绝对路径；不经过 shell）、`cwd`?（工作区内，默认根）、`timeout_s`?（默认 60，最大 600） | 在 Seatbelt 沙箱中执行（permissions.md"命令沙箱"）。stdout/stderr 按时间合并，上限 1MB，超出截断并注明；返回 `exit_code`。非零退出不算工具错误，超时和沙箱失败才算 |
 | `read_artifact`（隐藏） | `id`、`offset`?（字节）、`limit`?（默认 16KB，最大 64KB） | 只在本会话已有 artifact 时下发；只能读本会话的 artifact |
 
-- 危险命令识别基于命令字符串，在执行前做；沙箱是兜底，安全不依赖识别准确。
+- 危险命令识别按 `argv` 在执行前做，规则见 permissions.md；沙箱是兜底，安全不依赖识别准确。
 - `tool_search`：工具 schema 超过 4k 时才需要，M0 碰不到，M2 接 MCP 前补规格。
 
 ## 验收（随 M0-T05a / T05b）
@@ -50,3 +56,4 @@
 - 模拟写入中途失败 → 原文件完整。
 - CRLF 文件经 `edit_file` 后仍是 CRLF。
 - `run_command` 的沙箱测试见 permissions.md。
+- 内置工具的 schema 只用允许的关键字；带不允许关键字的 schema 注册失败；嵌套参数错误能指出字段。
