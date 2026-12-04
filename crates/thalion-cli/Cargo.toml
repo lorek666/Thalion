@@ -1,0 +1,15 @@
+[package]
+name = "thalion-cli"
+description = "Command-line entry point for Thalion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "thalion"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+id = "f02-rename-dates"
+category = "file_ops"
+prompt = "把 IMG_YYYYMMDD.jpg 格式的照片改名为 YYYY-MM-DD.jpg"
+max_steps = 15
+auto_confirm = "allow"
+
+[setup.files]
+"IMG_20260101.jpg" = "1"
+"IMG_20260215.jpg" = "2"
+"notes.txt" = "keep"

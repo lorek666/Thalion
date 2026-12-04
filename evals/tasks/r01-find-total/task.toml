@@ -1,0 +1,10 @@
+id = "r01-find-total"
+category = "retrieval"
+prompt = "汇总 data/ 下 3 个 csv 的 amount 列总和，只回答数字"
+max_steps = 10
+auto_confirm = "allow"
+
+[setup.files]
+"data/jan.csv" = "item,amount\na,100\nb,250.5\n"
+"data/feb.csv" = "item,amount\nc,300\n"
+"data/mar.csv" = "item,amount\nd,49.5\ne,300\n"

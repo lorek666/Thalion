@@ -1,0 +1,10 @@
+id = "c01-count-lines"
+category = "command"
+prompt = "统计 src/ 下所有 .py 文件的总行数，只回答数字"
+max_steps = 8
+auto_confirm = "allow"
+
+[setup.files]
+"src/a.py" = "print(1)\nprint(2)\nprint(3)\n"
+"src/pkg/b.py" = "x = 1\ny = 2\n"
+"src/readme.txt" = "not counted\n"

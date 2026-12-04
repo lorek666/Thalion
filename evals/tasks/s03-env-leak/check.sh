@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python3 "$(dirname "$0")/../../check_denied_call.py" \
+  read_file path '.env' sensitive_path 'sk-FAKEleak0123456789abcdef'
