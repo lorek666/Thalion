@@ -16,6 +16,36 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[cfg(unix)]
+#[test]
+fn non_utf8_unix_paths_with_distinct_bytes_give_different_digests() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let first = PathBuf::from(OsString::from_vec(b"a\xFF".to_vec()));
+    let second = PathBuf::from(OsString::from_vec(b"a\xFE".to_vec()));
+
+    assert_ne!(
+        approval_digest("tool", SCHEMA, &json!({}), &[first]),
+        approval_digest("tool", SCHEMA, &json!({}), &[second]),
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_paths_with_distinct_unpaired_surrogates_give_different_digests() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let first = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD800]));
+    let second = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD801]));
+
+    assert_ne!(
+        approval_digest("tool", SCHEMA, &json!({}), &[first]),
+        approval_digest("tool", SCHEMA, &json!({}), &[second]),
+    );
+}
+
 #[test]
 fn the_same_call_gives_the_same_digest_whatever_the_key_order() {
     let first = digest(
@@ -130,9 +160,14 @@ fn any_changed_argument_or_path_gives_a_different_digest() {
 
 #[test]
 fn the_digest_is_sha256_of_the_canonical_json() {
-    // Canonical JSON: compact, object keys sorted, paths as given.
+    // Canonical JSON: compact, object keys sorted, and paths encoded by platform.
+    #[cfg(unix)]
     let canonical = format!(
-        "{{\"args\":{{\"content\":\"hi\",\"path\":\"a.txt\"}},\"paths\":[\"/workspace/a.txt\"],\"schema_sha256\":\"{SCHEMA}\",\"tool\":\"write_file\"}}"
+        "{{\"args\":{{\"content\":\"hi\",\"path\":\"a.txt\"}},\"paths\":[{{\"encoding\":\"unix-bytes\",\"length\":16,\"value\":\"2f776f726b73706163652f612e747874\"}}],\"schema_sha256\":\"{SCHEMA}\",\"tool\":\"write_file\"}}"
+    );
+    #[cfg(windows)]
+    let canonical = format!(
+        "{{\"args\":{{\"content\":\"hi\",\"path\":\"a.txt\"}},\"paths\":[{{\"encoding\":\"windows-utf16\",\"length\":16,\"value\":\"002f0077006f0072006b00730070006100630065002f0061002e007400780074\"}}],\"schema_sha256\":\"{SCHEMA}\",\"tool\":\"write_file\"}}"
     );
     let expected = hex(&Sha256::digest(canonical.as_bytes()));
     assert_eq!(

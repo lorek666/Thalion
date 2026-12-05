@@ -94,8 +94,9 @@ pub trait PermissionService: Send + Sync {
 
 /// Bind an approval to exactly one tool call: the SHA-256 of canonical JSON
 /// holding the tool name, the SHA-256 of the tool schema, the arguments with
-/// sorted keys, and the normalized paths. The call id is left out on purpose,
-/// so that a repeated call is recognized.
+/// sorted keys, and the normalized paths encoded as tagged Unix bytes or
+/// Windows UTF-16 code units. The call id is left out on purpose, so that a
+/// repeated call is recognized.
 pub fn approval_digest(tool: &str, schema_sha256: &str, args: &Value, paths: &[PathBuf]) -> String {
     let mut canonical = String::from("{\"args\":");
     write_sorted_json(args, &mut canonical);
@@ -104,7 +105,7 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &Value, paths: &[P
         if index > 0 {
             canonical.push(',');
         }
-        canonical.push_str(&json_string(&path.to_string_lossy()));
+        write_path(path, &mut canonical);
     }
     canonical.push_str("],\"schema_sha256\":");
     canonical.push_str(&json_string(schema_sha256));
@@ -151,6 +152,55 @@ fn write_sorted_json(value: &Value, out: &mut String) {
 /// `text` as a JSON string literal, escaped by serde_json itself.
 fn json_string(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
+}
+
+#[cfg(unix)]
+fn write_path(path: &Path, out: &mut String) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    write_path_prefix("unix-bytes", bytes.len(), out);
+    write_hex_bytes(bytes, out);
+    out.push_str("\"}");
+}
+
+#[cfg(windows)]
+fn write_path(path: &Path, out: &mut String) {
+    use std::os::windows::ffi::OsStrExt;
+
+    let code_units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    write_path_prefix("windows-utf16", code_units.len(), out);
+    for code_unit in code_units {
+        for byte in code_unit.to_be_bytes() {
+            write_hex_byte(byte, out);
+        }
+    }
+    out.push_str("\"}");
+}
+
+fn write_path_prefix(encoding: &str, length: usize, out: &mut String) {
+    out.push_str("{\"encoding\":");
+    out.push_str(&json_string(encoding));
+    out.push_str(",\"length\":");
+    out.push_str(&length.to_string());
+    out.push_str(",\"value\":\"");
+}
+
+#[cfg(unix)]
+fn write_hex_bytes(bytes: &[u8], out: &mut String) {
+    for byte in bytes {
+        write_hex_byte(*byte, out);
+    }
+}
+
+fn write_hex_byte(byte: u8, out: &mut String) {
+    write_hex_nibble(byte >> 4, out);
+    write_hex_nibble(byte & 0x0f, out);
+}
+
+fn write_hex_nibble(nibble: u8, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push(char::from(HEX[usize::from(nibble)]));
 }
 
 #[cfg(test)]
