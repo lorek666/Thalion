@@ -593,15 +593,23 @@ fn is_network_upload(program: &str, args: &[&str]) -> bool {
                 "-T" | "--upload-file"
                     | "-d"
                     | "--data"
+                    | "--data-ascii"
                     | "--data-binary"
+                    | "--data-raw"
                     | "--data-urlencode"
+                    | "--json"
                     | "-F"
                     | "--form"
+                    | "--form-string"
             ) || argument.starts_with("--upload-file=")
                 || argument.starts_with("--data=")
+                || argument.starts_with("--data-ascii=")
                 || argument.starts_with("--data-binary=")
+                || argument.starts_with("--data-raw=")
                 || argument.starts_with("--data-urlencode=")
+                || argument.starts_with("--json=")
                 || argument.starts_with("--form=")
+                || argument.starts_with("--form-string=")
                 || argument.starts_with("-T")
                 || (argument.starts_with("-d") && argument.len() > 2)
                 || (argument.starts_with("-F") && argument.len() > 2)
@@ -609,9 +617,11 @@ fn is_network_upload(program: &str, args: &[&str]) -> bool {
         "wget" => args.iter().any(|argument| {
             *argument == "--post-data"
                 || *argument == "--post-file"
+                || *argument == "--body-data"
                 || *argument == "--body-file"
                 || argument.starts_with("--post-data=")
                 || argument.starts_with("--post-file=")
+                || argument.starts_with("--body-data=")
                 || argument.starts_with("--body-file=")
         }),
         "scp" | "sftp" | "ftp" => true,

@@ -285,6 +285,45 @@ fn decision_for(
     )
 }
 
+fn assert_network_upload_requires_per_call_confirmation(argv: &[&str]) {
+    let workspace = Workspace::new();
+    let service = DefaultPermissionService::with_sandbox_available(true);
+    let args = json!({"argv": argv});
+    let first = decision_for(
+        &service,
+        &workspace,
+        &call("upload-1", "http", args.clone()),
+        AccessKind::Network,
+        &[],
+        Some(argv.to_vec()),
+    );
+    let (risk, approval_digest) = ask_risk_and_digest(first).expect("upload should ask the user");
+    assert_eq!(risk, Risk::Dangerous, "{argv:?} must be dangerous");
+    service.record_answer(
+        &workspace.origin("session-1", "task-1"),
+        &approval_digest,
+        UserAnswer::ApprovedForSession,
+    );
+
+    assert!(
+        matches!(
+            decision_for(
+                &service,
+                &workspace,
+                &call("upload-2", "http", args),
+                AccessKind::Network,
+                &[],
+                Some(argv.to_vec()),
+            ),
+            Decision::AskUser {
+                risk: Risk::Dangerous,
+                ..
+            }
+        ),
+        "{argv:?} must still require confirmation for each tool call"
+    );
+}
+
 #[test]
 fn ordinary_workspace_reads_are_allowed_and_mutations_require_confirmation() {
     let workspace = Workspace::new();
@@ -963,11 +1002,31 @@ fn command_and_network_upload_decisions_carry_the_expected_risk() {
             ..
         }
     ));
+
+    let head = decision_for(
+        &service,
+        &workspace,
+        &call(
+            "head-1",
+            "http",
+            json!({"method":"HEAD","url":"https://example.test"}),
+        ),
+        AccessKind::Network,
+        &[],
+        Some(vec!["curl", "--head", "https://example.test"]),
+    );
+    assert!(matches!(
+        head,
+        Decision::AskUser {
+            risk: Risk::Normal,
+            ..
+        }
+    ));
 }
 
 #[test]
 fn wget_body_file_uploads_are_dangerous_and_require_per_call_confirmation() {
-    for (index, argv) in [
+    for argv in [
         &[
             "wget",
             "--body-file=archive.zip",
@@ -979,56 +1038,152 @@ fn wget_body_file_uploads_are_dangerous_and_require_per_call_confirmation() {
             "archive.zip",
             "https://example.test/upload",
         ][..],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let workspace = Workspace::new();
-        let service = DefaultPermissionService::with_sandbox_available(true);
-        let call_args = json!({"argv": argv});
-        let original = call(&format!("upload-{index}-1"), "http", call_args.clone());
-        let first = decision_for(
-            &service,
-            &workspace,
-            &original,
-            AccessKind::Network,
-            &[],
-            Some(argv.to_vec()),
-        );
-        assert!(
-            matches!(
-                &first,
-                Decision::AskUser {
-                    risk: Risk::Dangerous,
-                    ..
-                }
-            ),
-            "{argv:?} must be a dangerous upload"
-        );
-        let approval_digest = ask_digest(first).expect("dangerous upload should ask");
-        service.record_answer(
-            &workspace.origin("session-1", "task-1"),
-            &approval_digest,
-            UserAnswer::ApprovedForSession,
-        );
+    ] {
+        assert_network_upload_requires_per_call_confirmation(argv);
+    }
+}
 
-        assert!(
-            matches!(
-                decision_for(
-                    &service,
-                    &workspace,
-                    &call(&format!("upload-{index}-2"), "http", call_args),
-                    AccessKind::Network,
-                    &[],
-                    Some(argv.to_vec()),
-                ),
-                Decision::AskUser {
-                    risk: Risk::Dangerous,
-                    ..
-                }
-            ),
-            "{argv:?} must still require confirmation for each call"
-        );
+#[test]
+fn wget_request_body_options_are_dangerous_and_require_per_call_confirmation() {
+    for argv in [
+        &[
+            "wget",
+            "--body-data=@archive.json",
+            "https://example.test/upload",
+        ][..],
+        &[
+            "wget",
+            "--body-data",
+            "@archive.json",
+            "https://example.test/upload",
+        ][..],
+        &["wget", "--post-data=payload", "https://example.test/upload"][..],
+        &[
+            "wget",
+            "--post-data",
+            "payload",
+            "https://example.test/upload",
+        ][..],
+        &[
+            "wget",
+            "--post-file=archive.json",
+            "https://example.test/upload",
+        ][..],
+        &[
+            "wget",
+            "--post-file",
+            "archive.json",
+            "https://example.test/upload",
+        ][..],
+    ] {
+        assert_network_upload_requires_per_call_confirmation(argv);
+    }
+}
+
+#[test]
+fn curl_request_body_options_are_dangerous_and_require_per_call_confirmation() {
+    let uploads: &[&[&str]] = &[
+        &[
+            "curl",
+            "--upload-file=archive.zip",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--upload-file",
+            "archive.zip",
+            "https://example.test/upload",
+        ],
+        &["curl", "-Tarchive.zip", "https://example.test/upload"],
+        &["curl", "-T", "archive.zip", "https://example.test/upload"],
+        &["curl", "--data=payload", "https://example.test/upload"],
+        &["curl", "--data", "payload", "https://example.test/upload"],
+        &["curl", "-dpayload", "https://example.test/upload"],
+        &["curl", "-d", "payload", "https://example.test/upload"],
+        &["curl", "--data-raw=payload", "https://example.test/upload"],
+        &[
+            "curl",
+            "--data-raw",
+            "payload",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--data-binary=@archive.bin",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--data-binary",
+            "@archive.bin",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--data-ascii=@archive.txt",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--data-ascii",
+            "@archive.txt",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--data-urlencode=@archive.txt",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--data-urlencode",
+            "@archive.txt",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--json=@archive.json",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--json",
+            "@archive.json",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--form=file=@archive.zip",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--form",
+            "file=@archive.zip",
+            "https://example.test/upload",
+        ],
+        &["curl", "-Ffile=@archive.zip", "https://example.test/upload"],
+        &[
+            "curl",
+            "-F",
+            "file=@archive.zip",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--form-string=name=value",
+            "https://example.test/upload",
+        ],
+        &[
+            "curl",
+            "--form-string",
+            "name=value",
+            "https://example.test/upload",
+        ],
+    ];
+
+    for argv in uploads {
+        assert_network_upload_requires_per_call_confirmation(argv);
     }
 }
 
