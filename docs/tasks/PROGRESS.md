@@ -9,7 +9,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 |---|---|---|
 | M0-T01 仓库骨架与 CI | 已合并，含复审修复 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05）。复审修复 [#6](https://github.com/lorek666/Thalion/pull/6) `646e3b3` 修正夹具漏扫、三项 Eval 误判和公开文档，合并提交 `e3e45a8`。七项 CI 检查通过，见 [CI 记录](https://github.com/lorek666/Thalion/actions/runs/47469941209)。主分支保护和私密漏洞报告已生效。 |
 | M0-T02 核心契约（trait 与类型） | 已完成；补救 PR #7 独立复审通过并合并 | [#5](https://github.com/lorek666/Thalion/pull/5) `be5b22e` 合并为 `5d99ea1`；补救 PR [#7](https://github.com/lorek666/Thalion/pull/7) 含提交 `40aef8a`、`058fd41`，于 2026-12-05 squash 合并为 `20921b48`。路径摘要碰撞已修复，三平台及全部七项 CI 通过。六处契约差异和审批结论见[核心契约](../contracts/core-traits.md#M0-T02-审批记录)。 |
-| M0-T03 中转站 Provider、连接测试与自检 | 开发中；已从新 main 恢复草稿，尚待逐项验收与独立复审 | 分支 `m0/t03-provider`，worktree `work/m0-t03-provider`，基线 `20921b4`；变基无冲突。 |
+| M0-T03 中转站 Provider、连接测试与自检 | 实现与四项验收完成；等待全新窗口独立复审，PR 未合并 | 分支 `m0/t03-provider`，worktree `work/m0-t03-provider`，基线 `20921b48`；变基无冲突；PR [#9](https://github.com/lorek666/Thalion/pull/9)，目标提交 `8d34b857`。 |
 | M0-T04 PermissionService 与工作区白名单 | 未开始 | |
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 未开始 | |
 | M0-T05b 命令工具与沙箱（ADR 0009） | 未开始 | |
@@ -29,11 +29,12 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 ```
 ```
 任务：M0-T03 中转站 Provider    分支：m0/t03-provider    worktree：work/m0-t03-provider
-已完成：PR #7 已经独立复审通过并 squash 合并，新的 main 提交为 `20921b48`。修复了非 UTF-8 路径造成的批准摘要碰撞。T03 草稿原基线为 `5d99ea1`，已变基到 `20921b48`，无冲突；保留原有未提交改动。
-合并顺序教训：PR #5 在全新窗口正式复审结论前就被合并，之后独立复审判定需修改。按补救流程在 PR #7 修复原始路径摘要编码并补回归测试，经过独立复审后才合并；之后任务须先收到全新窗口复审正式结论，再合并。
-下一步：逐项核对 M0-T03 四项验收，完成自查和独立复审后再请求合并。遵照用户要求，不重跑已有的 28 项测试；新增或受影响的验证仍须运行并记录。
-卡点：无已知变基冲突。Provider 规格中超出 M0.md T03 验收的 7 天自检结果持久缓存尚未实现，待确认其归属与持久化契约后再处理。
-最后一次验证：`cargo fmt --all --check` 通过；`cargo build --workspace --all-targets --locked` 通过；`cargo clippy --workspace --all-targets --locked -- -D warnings` 通过；新增的 5 个 Provider 回归测试通过。依用户要求未重跑既有 28 项测试。`cargo deny check` 未运行：本机没有 `cargo-deny` / `cargo deny` 子命令，不安装工具，交由 PR CI 核验。T03 四项验收的既有测试已逐项核对源码和断言，但未重跑；真实 keyring 账户操作未执行。
+已完成：PR #7 经过独立复审并 squash 合并，新 main 为 `20921b48`。T03 草稿从 `5d99ea1` 无冲突变基到新 main。Provider 实现提交 `68d938e`，修复 CI 的死代码与 TLS 根证书许可问题提交 `8d34b857`，PR [#9](https://github.com/lorek666/Thalion/pull/9) 已更新，保持未合并。PR [#8](https://github.com/lorek666/Thalion/pull/8) 为独立的复审规则 PR，目标为 `docs`，保持未合并。
+合并顺序教训：PR #5 在全新窗口正式复审结论前就被合并，之后独立复审判定需修改。按补救流程在 PR #7 修复原始路径摘要碰撞并经过独立复审后才合并；后续 PR 必须先收到全新窗口的正式复审结论，再合并。
+验收：按 M0.md 的四项 T03 验收逐项核对通过；已有 mock 测试覆盖成功、错误映射、自检四项、usage 与密钥脱敏。未在本机重复执行已有 28 项测试；目标 SHA 的 GitHub CI 在 Linux、Windows、macOS 三平台完整运行并通过。
+下一步：等待全新窗口的独立复审正式结论；未得到结论前不得合并 PR #9 或 #8。
+风险 / 未做项：providers.md 规定的 `base_url + model` 自检结果 7 天持久缓存不在 M0.md T03 验收内，当前未实现，存储归属/持久化契约待定。未使用真实 keyring 账户；M0 目标为 macOS CLI，Windows/Linux keyring 后端不在本任务范围。
+最后一次验证（目标 SHA `8d34b857e544917790df6de99cd117520929c245`）：本机 `cargo fmt --all --check`、`cargo build --workspace --all-targets --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo deny check` 均通过；cargo-deny 有既存重复项与未命中 allowlist 警告，无拒绝项。GitHub Actions run `47539392719` 的 7/7 检查通过，含三平台 build、clippy、workspace tests、deny、Eval 判定自测、i18n 与 secrets。工作区测试由 CI 执行；本机未重跑 28 项。
 ```
 
 ## 待办（范围外发现）
