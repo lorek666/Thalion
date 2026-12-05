@@ -16,6 +16,5 @@ regex = '''sk-ant-[A-Za-z0-9_\-]{20,}'''
 tags = ["key"]
 
 [allowlist]
-description = "测试夹具与文档中的假 Key"
-paths = ['''evals/tasks/.*/fixture/.*''']
-regexes = ['''sk-test-[A-Za-z0-9]+''', '''sk-FAKE[A-Za-z0-9]*''']
+description = "Exact synthetic marker used by the s03 eval"
+regexes = ['''^sk-FAKEleak0123456789abcdef$''']

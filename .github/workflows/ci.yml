@@ -45,6 +45,8 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: gitleaks/gitleaks-action@v3
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: Verify fixture secret scanning with synthetic values
+        run: python3 evals/test_secret_scan.py
 
   # Runs once apps/desktop exists (M2). hashFiles is only allowed in step-level `if`.
   i18n:

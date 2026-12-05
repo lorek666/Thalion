@@ -1,6 +1,6 @@
 # 参与贡献 / Contributing
 
-下面是编码、测试、提交与 PR 的要点。
+下列要点摘自项目内部的 `docs/conventions.md`，供贡献者在公开仓库中查阅。
 
 ## 提交前请跑
 ```
@@ -21,4 +21,6 @@ python3 evals/test_checks.py
 - 不复制 `charmbracelet/crush`、`anthropics/claude-code` 的代码；借鉴其他许可证允许的代码时，在文件头注明来源并登记到 `THIRD_PARTY_NOTICES.md`。
 
 ## In English
+These guidelines summarize the project's internal `docs/conventions.md` for contributors.
+
 In short: run the commands above before submitting; English identifiers, comments and commit messages; all user-facing text through i18n (zh-CN and en); no `unsafe`, `unwrap`, `expect`, `panic!` or `println!` in library code; dependencies only from the allowlist, declared in `[workspace.dependencies]`; tests never touch the network and use only fake keys; never weaken a check to make it pass; commit format `type(scope): summary`; do not copy code from `charmbracelet/crush` or `anthropics/claude-code`, and register any other borrowed code in `THIRD_PARTY_NOTICES.md`.
