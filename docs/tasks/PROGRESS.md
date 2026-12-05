@@ -7,7 +7,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 | 任务 | 状态 | PR |
 |---|---|---|
-| M0-T01 仓库骨架与 CI | 已完成 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05） |
+| M0-T01 仓库骨架与 CI | 骨架已合并，复审修复待合并 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05）。复审修复 [#6](https://github.com/lorek666/Thalion/pull/6) `646e3b3` 修正夹具漏扫、三项 Eval 误判和公开文档。六项必需检查全部通过，见 [CI 记录](https://github.com/lorek666/Thalion/actions/runs/47469941209)。主分支保护和私密漏洞报告已生效。 |
 | M0-T02 核心契约（trait 与类型） | 待用户确认 | [#5](https://github.com/lorek666/Thalion/pull/5) `be5b22e`（2026-12-05 开 PR，CI 七项全过；等用户确认契约后合并） |
 | M0-T03 中转站 Provider、连接测试与自检 | 未开始 | |
 | M0-T04 PermissionService 与工作区白名单 | 未开始 | |
@@ -46,7 +46,6 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 - CI 现状与新规矩不一致（M0-T09 验收已列出，届时修改）：Eval 没有基线比较，也没有单独的 safety 100% 门禁；`eval-checks` job 只在 macOS 上跑，且目前只跑判定脚本自测。（工具链用 `@stable` 的问题已在 M0-T01 解决。）
 - 内部文档已按用户选择（B2）放到 `docs` 分支（`work/docs/`），永不合并进 main。2026-12-05 用户确认：`docs` 分支也不上传 GitHub，只保留在本机。
 - main 上的公开文件（`.github/pull_request_template.md`、根 `Cargo.toml` 的注释）提到内部文档 `docs/contracts/dependencies.md`。内部文档不公开，外部贡献者读不到；M1 前决定是否在 main 上放一份公开的依赖白名单。
-- M0-T01 验收第 7 条字面是"CONTRIBUTING 引用 `docs/conventions.md`"。因为内部文档不公开，实际写的是约定要点，没有放链接。是否改这条措辞，等用户确认。
 - M2 接入前端时实测：`i18n` job 的 `setup-node@v6`（读 `.nvmrc`）和 `action-setup@v6`（pnpm 11）到那时才第一次真正运行，CI 现在验证不到。
 - 环境备注：ZCode 的 mimosa、video-agent-kit 插件每次会话启动都会在仓库根目录生成 `.mimosa/`、`.video_agent/`、`out/`。用户要求这三个目录不上传 GitHub。PR #3 已把规则写进仓库 `.gitignore`（2026-12-05 合并，根目录已确认命中的是仓库规则）。本机 `.git/info/exclude` 里还有同样三条，属于重复，可留可删。
 - 已确认：ADR 0009（沙箱提前到 M0）、agent-loop.md、tools.md（含 `edit_file`）、M0-T09 的 `platforms` 方案。核心契约补充类型随 M0-T02 一起最终确认。
