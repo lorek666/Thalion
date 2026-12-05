@@ -32,7 +32,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 已完成：PR #6 已合并（`e3e45a8`）；PR #5 已合并（`5d99ea1`），独立窗口随后给出“需修改”。六处契约差异及阻塞项已写回 `docs/contracts/core-traits.md`。T01、T02 的任务 worktree 已清理。
 下一步：T02 补救 PR 须修正批准指纹的路径表示，补上可失败的回归测试并独立复审。T03 保留在开发分支，待前置验收完成后继续交付。
 卡点：`crates/thalion-core/src/permission.rs:107` 对路径做有损转换，不同 Unix 路径可能得到相同批准指纹。
-最后一次独立复审结果：T02 的 fmt、clippy 退出 0，Rust 12/12，合并版 Eval 判定脚本自测 7/7，三个合成拒绝场景的 checker 均退出 0。PR CI 7/7（含 deny），本机 cargo-deny 缺失。完整 Eval 等待 T09；前端及 i18n 脚本尚未就绪。T03 验收待办。
+最后一次独立复审结果：T02 的 fmt、clippy 退出 0，Rust 12/12，合并版 Eval 判定脚本自测 7/7，三个合成拒绝场景的 checker 均退出 0。PR CI 7/7（含 deny、secrets），本机 cargo-deny 缺失；gitleaks 未安装，`evals/test_secret_scan.py` 因找不到可执行文件报错。完整 Eval 等待 T09；前端及 i18n 脚本尚未就绪。T03 验收待办。
 ```
 
 ## 待办（范围外发现）
