@@ -100,6 +100,7 @@ impl From<CredentialError> for ProviderInitError {
 struct SecretKey(String);
 
 impl SecretKey {
+    #[cfg(any(target_os = "macos", test))]
     fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
