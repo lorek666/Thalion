@@ -1,1 +1,5 @@
 //! Model providers (Anthropic, OpenAI-compatible, Gemini), capability table and self-check.
+//!
+//! M0 implements the OpenAI-compatible provider; Anthropic and Gemini follow in M1.
+
+pub mod openai;
