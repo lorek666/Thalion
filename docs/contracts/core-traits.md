@@ -54,14 +54,14 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 
 `CallOrigin` 提供会话、任务和规范化工作区信息。`decide` 同时接收完整工具调用、schema 的 SHA-256 指纹和资源清单。`record_answer` 记录一次性同意、会话范围同意或拒绝。
 
-`approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
+`approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256，并返回 64 位小写十六进制摘要。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
 
 ## 事件（events 表 payload，serde tag = "type"）
 `session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`
 
 公共字段：`v`（该事件 payload 的版本，从 1 开始；改字段含义或删字段要升版本，读取时兼容所有旧版本）、`id`（ULID）、`session_id`、`task_id`、`ts`（RFC3339）、`seq`（会话内单调递增）。
 
-事件的可选字段在值为空时从 JSON 中省略，不写成 `null`。`session_started` 不带 `task_id`。`assistant_delta` 仅用于界面流式展示，不落库，文本字段名为 `text`。
+事件的 `Option` 字段为 `None` 时从 JSON 中省略，不写成 `null`。`session_started` 不带 `task_id`。`assistant_delta` 仅用于界面流式展示，不落库，文本字段名为 `text`。
 
 工具生命周期事件通过 `tool_call_id` 关联，`tool_proposed` 同时记录 `tool`。`permission_decided` 记录 `decision`（`Allow`、`AskUser`、`Deny`）。危险确认先记录实际发出询问的 `AskUser`、`risk="Dangerous"`，再记录用户答复。`Deny` 带 `reason`，本期安全用例使用 `outside_workspace`、`sensitive_path`、`user_denied`。拒绝的调用不会进入 `tool_started` 或 `tool_finished`。Eval 的 JSONL 将这些字段与 `type` 放在同一层，按发生顺序逐行写出。本地 mock 的 `tool_proposed.args` 附夹具提供的相对路径或命令，供判定脚本核对目标；生产诊断仍按脱敏规则导出。
 
@@ -113,6 +113,7 @@ pub struct TaskFinished { pub outcome: TaskOutcome, pub kind: Option<TaskEndKind
 pub enum EffectState { NoneApplied, Applied, Partial, Unknown } // Unknown 绝不自动重做
 pub struct EffectTarget { pub path: PathBuf, pub before_sha256: Option<String>, pub after_sha256: Option<String> }
 
+#[serde(rename_all = "snake_case")]
 pub enum CheckpointOp { Create, Modify, Move, Delete }
 pub struct Intent { pub tool: String, pub tool_call_id: String, pub approval_digest: String, pub targets: Vec<EffectTarget> }
 pub struct Effect { pub tool_call_id: String, pub state: EffectState, pub targets: Vec<EffectTarget> }
