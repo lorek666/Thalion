@@ -8,7 +8,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | 任务 | 状态 | PR |
 |---|---|---|
 | M0-T01 仓库骨架与 CI | 已完成 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05） |
-| M0-T02 核心契约（trait 与类型） | 待用户确认 | [#5](https://github.com/lorek666/Thalion/pull/5) `e0692a4`（2026-12-05 开 PR；等用户确认契约后合并） |
+| M0-T02 核心契约（trait 与类型） | 待用户确认 | [#5](https://github.com/lorek666/Thalion/pull/5) `be5b22e`（2026-12-05 开 PR，CI 七项全过；等用户确认契约后合并） |
 | M0-T03 中转站 Provider、连接测试与自检 | 未开始 | |
 | M0-T04 PermissionService 与工作区白名单 | 未开始 | |
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 未开始 | |
