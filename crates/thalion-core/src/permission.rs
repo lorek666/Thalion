@@ -1,13 +1,13 @@
 //! The one place that decides whether a proposed tool call may run.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::provider::ToolCall;
-use crate::tool::{AccessRequest, ToolCtx};
+use crate::tool::AccessRequest;
 
 /// What the permission service says about one proposed tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +58,16 @@ pub enum UserAnswer {
     Refused,
 }
 
+/// Where a proposed call comes from. A refusal is remembered for the task, a
+/// grant lasts for the session, and paths are checked against the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallOrigin<'a> {
+    pub session_id: &'a str,
+    pub task_id: &'a str,
+    /// The workspace root, normalized.
+    pub workspace: &'a Path,
+}
+
 /// Decides every tool call before it runs. Nothing may execute without it.
 ///
 /// Decisions are taken in this order:
@@ -73,13 +83,13 @@ pub trait PermissionService: Send + Sync {
     /// is spent by the call it admits.
     fn decide(
         &self,
-        ctx: &ToolCtx,
+        origin: &CallOrigin<'_>,
         call: &ToolCall,
         schema_sha256: &str,
         req: &AccessRequest,
     ) -> Decision;
     /// Remember the user's answer to an `AskUser` decision.
-    fn record_answer(&self, ctx: &ToolCtx, approval_digest: &str, answer: UserAnswer);
+    fn record_answer(&self, origin: &CallOrigin<'_>, approval_digest: &str, answer: UserAnswer);
 }
 
 /// Bind an approval to exactly one tool call: the SHA-256 of canonical JSON
