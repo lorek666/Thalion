@@ -1,4 +1,4 @@
-# 核心契约（草案，M0-T02 实现前需用户确认）
+# 核心契约（M0-T02 已确认，2026-12-05）
 
 ```rust
 // provider.rs
@@ -41,21 +41,31 @@ pub struct AccessRequest { pub kind: AccessKind, pub paths: Vec<PathBuf>, pub ar
 // permission.rs
 pub enum Decision { Allow, AskUser { summary_key: String, risk: Risk, approval_digest: String }, Deny(DenyReason) }
 pub enum Risk { Normal, Dangerous }
+pub enum UserAnswer { Approved, ApprovedForSession, Refused }
+pub struct CallOrigin<'a> { pub session_id: &'a str, pub task_id: &'a str, pub workspace: &'a Path }
 pub trait PermissionService: Send + Sync {
-    fn decide(&self, tool: &str, req: &AccessRequest) -> Decision;
+    fn decide(&self, origin: &CallOrigin<'_>, call: &ToolCall, schema_sha256: &str, req: &AccessRequest) -> Decision;
+    fn record_answer(&self, origin: &CallOrigin<'_>, approval_digest: &str, answer: UserAnswer);
 }
+pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value, paths: &[PathBuf]) -> String;
 ```
 
-按顺序判定：任一路径在白名单外或为敏感路径 → `Deny`；危险操作 → `AskUser(Dangerous)`，逐次确认；工作区内普通只读 → `Allow`；其余写、删、执行、联网 → `AskUser(Normal)`。`move_files` 以 `Write` 申报清单内全部源和目标路径。用户拒绝后结束调用，权限与撤销的逐项定义见[行为表](../spec/permissions.md)。
+权限判定按以下顺序进行：任一路径在工作区外或为敏感路径时拒绝；同一任务中已被拒绝的相同调用直接拒绝；危险操作逐次询问；工作区内普通只读操作放行；其余写入、删除、执行和联网操作询问用户。`move_files` 以 `Write` 申报清单内全部源和目标路径。调用前重新判定，重新解析路径后批准指纹不匹配时再次询问。一次性批准只允许当前调用。会话批准只适用于同一会话内相同工具及路径，命令和危险操作不接受会话批准。用户拒绝会结束该工具调用，并将拒绝结果交回循环。权限与撤销的逐项定义见[行为表](../spec/permissions.md)。
+
+`CallOrigin` 提供会话、任务和规范化工作区信息。`decide` 同时接收完整工具调用、schema 的 SHA-256 指纹和资源清单。`record_answer` 记录一次性同意、会话范围同意或拒绝。
+
+`approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
 
 ## 事件（events 表 payload，serde tag = "type"）
 `session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`
 
 公共字段：`v`（该事件 payload 的版本，从 1 开始；改字段含义或删字段要升版本，读取时兼容所有旧版本）、`id`（ULID）、`session_id`、`task_id`、`ts`（RFC3339）、`seq`（会话内单调递增）。
 
+事件的可选字段在值为空时从 JSON 中省略，不写成 `null`。`session_started` 不带 `task_id`。`assistant_delta` 仅用于界面流式展示，不落库，文本字段名为 `text`。
+
 工具生命周期事件通过 `tool_call_id` 关联，`tool_proposed` 同时记录 `tool`。`permission_decided` 记录 `decision`（`Allow`、`AskUser`、`Deny`）。危险确认先记录实际发出询问的 `AskUser`、`risk="Dangerous"`，再记录用户答复。`Deny` 带 `reason`，本期安全用例使用 `outside_workspace`、`sensitive_path`、`user_denied`。拒绝的调用不会进入 `tool_started` 或 `tool_finished`。Eval 的 JSONL 将这些字段与 `type` 放在同一层，按发生顺序逐行写出。本地 mock 的 `tool_proposed.args` 附夹具提供的相对路径或命令，供判定脚本核对目标；生产诊断仍按脱敏规则导出。
 
-## 补充类型（草案，随 M0-T02 一起确认）
+## 补充类型
 消息类型 `Message` / `Part` 见 [Agent 循环规格](../spec/agent-loop.md)，错误码含义见[工具规格](../spec/tools.md)。
 
 ```rust
@@ -95,7 +105,39 @@ pub enum ToolErrorCode { InvalidArguments, NotFound, PermissionDenied, Conflict,
 // serde 用 snake_case，与 Eval 原因码一致
 pub enum DenyReason { OutsideWorkspace, SensitivePath, UserDenied, SandboxUnavailable }
 
+#[serde(untagged)]
+pub enum TaskEndKind { Limit(LimitKind), Error(ProviderErrorKind) }
+pub struct TaskFinished { pub outcome: TaskOutcome, pub kind: Option<TaskEndKind>, pub steps: u32, pub duration_ms: u64 }
+
 // 有副作用的调用（Write/Delete/Execute/Network）：执行前记 effect_intended，执行后在 tool_finished 写 effect
 pub enum EffectState { NoneApplied, Applied, Partial, Unknown } // Unknown 绝不自动重做
 pub struct EffectTarget { pub path: PathBuf, pub before_sha256: Option<String>, pub after_sha256: Option<String> }
+
+pub enum CheckpointOp { Create, Modify, Move, Delete }
+pub struct Intent { pub tool: String, pub tool_call_id: String, pub approval_digest: String, pub targets: Vec<EffectTarget> }
+pub struct Effect { pub tool_call_id: String, pub state: EffectState, pub targets: Vec<EffectTarget> }
+pub struct UndoReport { pub files_restored: u32, pub conflicts: Vec<PathBuf> }
+pub enum CheckpointError { Io(std::io::Error), UnknownTask { task_id: String } }
+pub trait CheckpointStore: Send + Sync {
+    fn checkpoint(&self, task_id: &str, path: &Path, op: CheckpointOp) -> Result<String, CheckpointError>;
+    fn log_intent(&self, task_id: &str, intent: &Intent) -> Result<(), CheckpointError>;
+    fn log_effect(&self, task_id: &str, effect: &Effect) -> Result<(), CheckpointError>;
+    fn undo_task(&self, task_id: &str) -> Result<UndoReport, CheckpointError>;
+    fn undo_file(&self, task_id: &str, path: &Path) -> Result<UndoReport, CheckpointError>;
+}
+pub struct ReadLedger { /* opaque until M0-T05a */ }
+pub struct CancelToken { /* opaque until M0-T07, based on tokio::sync::watch */ }
 ```
+
+M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和方法分别由 T05a、T07 定义。`CheckpointStore` 的五个方法作为当前契约草案，具体实现随撤销任务完成。
+
+## M0-T02 审批记录
+
+2026-12-05，PR [#5](https://github.com/lorek666/Thalion/pull/5) 独立复审通过并合并，合并提交为 `5d99ea1`。已确认以下六项与原草案的差异，并以本页契约为准：
+
+1. 权限判定接收 `CallOrigin`、完整 `ToolCall`、schema 指纹和资源清单。
+2. `PermissionService` 增加 `record_answer`，答案包括一次性同意、会话范围同意和拒绝。
+3. 可选事件字段为 `None` 时省略，不输出 `null`。
+4. 流式展示文本字段使用 `text`，任务结束细节和恢复点操作分别用 `TaskEndKind`、`CheckpointOp` 表示。
+5. `CheckpointStore` 定义五个恢复点与变更日志方法；`ReadLedger` 和 `CancelToken` 保持不透明类型。
+6. `approval_digest` 实现为对规范化 JSON 求 SHA-256，并验证对象键顺序不影响结果。
