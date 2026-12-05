@@ -966,6 +966,73 @@ fn command_and_network_upload_decisions_carry_the_expected_risk() {
 }
 
 #[test]
+fn wget_body_file_uploads_are_dangerous_and_require_per_call_confirmation() {
+    for (index, argv) in [
+        &[
+            "wget",
+            "--body-file=archive.zip",
+            "https://example.test/upload",
+        ][..],
+        &[
+            "wget",
+            "--body-file",
+            "archive.zip",
+            "https://example.test/upload",
+        ][..],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let workspace = Workspace::new();
+        let service = DefaultPermissionService::with_sandbox_available(true);
+        let call_args = json!({"argv": argv});
+        let original = call(&format!("upload-{index}-1"), "http", call_args.clone());
+        let first = decision_for(
+            &service,
+            &workspace,
+            &original,
+            AccessKind::Network,
+            &[],
+            Some(argv.to_vec()),
+        );
+        assert!(
+            matches!(
+                &first,
+                Decision::AskUser {
+                    risk: Risk::Dangerous,
+                    ..
+                }
+            ),
+            "{argv:?} must be a dangerous upload"
+        );
+        let approval_digest = ask_digest(first).expect("dangerous upload should ask");
+        service.record_answer(
+            &workspace.origin("session-1", "task-1"),
+            &approval_digest,
+            UserAnswer::ApprovedForSession,
+        );
+
+        assert!(
+            matches!(
+                decision_for(
+                    &service,
+                    &workspace,
+                    &call(&format!("upload-{index}-2"), "http", call_args),
+                    AccessKind::Network,
+                    &[],
+                    Some(argv.to_vec()),
+                ),
+                Decision::AskUser {
+                    risk: Risk::Dangerous,
+                    ..
+                }
+            ),
+            "{argv:?} must still require confirmation for each call"
+        );
+    }
+}
+
+#[test]
 fn approval_digest_changes_when_tool_schema_arguments_or_normalized_paths_change() {
     let first = approval_digest(
         "write_file",

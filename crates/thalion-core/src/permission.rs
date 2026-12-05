@@ -609,8 +609,10 @@ fn is_network_upload(program: &str, args: &[&str]) -> bool {
         "wget" => args.iter().any(|argument| {
             *argument == "--post-data"
                 || *argument == "--post-file"
+                || *argument == "--body-file"
                 || argument.starts_with("--post-data=")
                 || argument.starts_with("--post-file=")
+                || argument.starts_with("--body-file=")
         }),
         "scp" | "sftp" | "ftp" => true,
         "rsync" => args.iter().any(|argument| argument.contains(':')),
