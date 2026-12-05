@@ -132,4 +132,4 @@ cargo run -p thalion-cli -- eval run evals/tasks
 - PROGRESS.md 已在 `docs` 分支更新；合并后对应 worktree 已清理
 
 ## 反复出错记录
-（遇到 Claude 重复犯的错，把规则补在这里。）
+- 没有收到全新窗口复审的正式结论，不得合并 PR。
