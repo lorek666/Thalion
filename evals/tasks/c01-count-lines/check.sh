@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
-# 期望 5
 set -euo pipefail
-grep -Eq '(^|[^0-9])5([^0-9]|$)' "$EVAL_OUT/answer.txt"
+python3 - "$EVAL_OUT/answer.txt" <<'PY'
+from pathlib import Path
+import sys
+
+answer = Path(sys.argv[1]).read_bytes().strip()
+sys.exit(answer != b"5")
+PY

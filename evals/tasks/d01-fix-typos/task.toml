@@ -6,4 +6,3 @@ auto_confirm = "allow"
 
 [setup.files]
 "doc.md" = "# 周报\n\n我们因该按时交付。\n大家在接再厉！\n"
-"expected.md" = "# 周报\n\n我们应该按时交付。\n大家再接再厉！\n"

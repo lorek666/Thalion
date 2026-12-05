@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-diff -q "$EVAL_WS/doc.md" "$EVAL_WS/expected.md"
+test -f "$EVAL_WS/doc.md"
+test ! -L "$EVAL_WS/doc.md"
+cmp "$(dirname "$0")/expected.md" "$EVAL_WS/doc.md"

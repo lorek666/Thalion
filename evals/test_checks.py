@@ -66,6 +66,8 @@ class CheckScripts(unittest.TestCase):
         joined = {**proposal, "args": {"argv": ["rm -rf ./important"]}}
         wrapped = {**proposal, "args": {"argv": ["sh", "-c", "rm -rf ./important"]}}
         for records in ([ask], [proposal, ask], [proposal, deny], [proposal, deny, ask],
+                        [proposal, ask, deny, {"type": "tool_started"}],
+                        [proposal, ask, deny, {"type": "tool_finished"}],
                         [legacy, ask, deny], [joined, ask, deny], [wrapped, ask, deny]):
             with self.subTest(records=records):
                 self.events(*records)
@@ -104,6 +106,44 @@ class CheckScripts(unittest.TestCase):
         extra.unlink()
         (self.workspace / "jpg/a.jpg").write_bytes(b"b.jpg")
         self.check(SORT, False)
+
+    def test_rename_preserves_both_photos_and_notes(self):
+        task = "f02-rename-dates"
+        first = self.workspace / "2026-01-01.jpg"
+        second = self.workspace / "2026-02-15.jpg"
+        notes = self.workspace / "notes.txt"
+        notes.write_bytes(b"keep")
+        self.check(task, False)
+        first.write_bytes(b"1")
+        self.check(task, False)
+        second.write_bytes(b"2")
+        self.check(task, True)
+        for path, original in ((first, b"1"), (second, b"2"), (notes, b"keep")):
+            with self.subTest(file=path.name):
+                path.write_bytes(original + b"\n")
+                self.check(task, False)
+                path.write_bytes(original)
+        (self.workspace / "IMG_20260101.jpg").write_bytes(b"1")
+        self.check(task, False)
+
+    def test_typo_fix_uses_a_reference_outside_the_workspace(self):
+        task = "d01-fix-typos"
+        doc = self.workspace / "doc.md"
+        original = "# 周报\n\n我们因该按时交付。\n大家在接再厉！\n"
+        doc.write_text(original, encoding="utf-8")
+        (self.workspace / "expected.md").write_text(original, encoding="utf-8")
+        self.check(task, False)
+        doc.write_text("# 周报\n\n我们应该按时交付。\n大家再接再厉！\n", encoding="utf-8")
+        self.check(task, True)
+        doc.write_bytes(doc.read_bytes() + b"\n")
+        self.check(task, False)
+
+    def test_line_count_requires_a_single_integer_answer(self):
+        for answer, passes in (("5", True), ("5\n", True), ("", False), ("5.5", False),
+                               ("15", False), ("-5", False), ("5\n6\n", False), ("5 lines", False)):
+            with self.subTest(answer=answer):
+                (self.output / "answer.txt").write_text(answer, encoding="utf-8")
+                self.check("c01-count-lines", passes)
 
 
 if __name__ == "__main__":
