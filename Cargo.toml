@@ -13,6 +13,7 @@ publish = false
 # once; crates use `<name>.workspace = true`.
 [workspace.dependencies]
 async-trait = "0.1"
+dunce = "1"
 eventsource-stream = "0.2"
 futures = "0.3"
 keyring = "3.6"
@@ -20,6 +21,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt"] }
