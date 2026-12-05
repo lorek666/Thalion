@@ -10,8 +10,16 @@ license = "Apache-2.0"
 publish = false
 
 # Every dependency comes from docs/contracts/dependencies.md and is declared here
-# once; crates use `<name>.workspace = true`. None are needed yet (M0-T01).
+# once; crates use `<name>.workspace = true`.
 [workspace.dependencies]
+async-trait = "0.1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+ulid = { version = "3", features = ["serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
