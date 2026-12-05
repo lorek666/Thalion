@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M0
-当前优先事项：M0-T04 PermissionService 与工作区白名单。M0-T03 已经独立复审通过并合并。
+当前优先事项：M0-T04 PermissionService 与工作区白名单；PR #10 等待全新窗口独立复审和 GitHub CI。M0-T03 已经独立复审通过并合并。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -10,7 +10,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T01 仓库骨架与 CI | 已合并，含复审修复 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05）。复审修复 [#6](https://github.com/lorek666/Thalion/pull/6) `646e3b3` 修正夹具漏扫、三项 Eval 误判和公开文档，合并提交 `e3e45a8`。七项 CI 检查通过，见 [CI 记录](https://github.com/lorek666/Thalion/actions/runs/47469941209)。主分支保护和私密漏洞报告已生效。 |
 | M0-T02 核心契约（trait 与类型） | 已完成；补救 PR #7 独立复审通过并合并 | [#5](https://github.com/lorek666/Thalion/pull/5) `be5b22e` 合并为 `5d99ea1`；补救 PR [#7](https://github.com/lorek666/Thalion/pull/7) 含提交 `40aef8a`、`058fd41`，于 2026-12-05 squash 合并为 `20921b48`。路径摘要碰撞已修复，三平台及全部七项 CI 通过。六处契约差异和审批结论见[核心契约](../contracts/core-traits.md#M0-T02-审批记录)。 |
 | M0-T03 中转站 Provider、连接测试与自检 | 已完成；独立复审通过并 squash 合并 | PR [#9](https://github.com/lorek666/Thalion/pull/9)，最终提交 `3d1cfd8`，于 2026-12-06 squash 合并为 `d6835c5`；七项 CI 检查通过。 |
-| M0-T04 PermissionService 与工作区白名单 | 未开始 | |
+| M0-T04 PermissionService 与工作区白名单 | 复审中；等待独立复审与 CI 后再合并 | [#10](https://github.com/lorek666/Thalion/pull/10) `93151dd`。一次性批准绑定获批的 `tool_call_id`，新 ID 同摘要重新询问；拒绝仍跨 ID 生效。 |
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 未开始 | |
 | M0-T05b 命令工具与沙箱（ADR 0009） | 未开始 | |
 | M0-T06 文件备份与撤销 | 未开始 | |
@@ -20,7 +20,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 ## 交接
 任务做到一半要停下或换对话时，在这里写（完成后清空）：
-当前无进行中的任务交接。
+M0-T04 实现已提交并推送到 `m0/t04-permission-service`，PR [#10](https://github.com/lorek666/Thalion/pull/10) 当前 OPEN、未合并。修复红测先在旧逻辑上失败（新 `tool_call_id` 错误得到 `Allow`）；修复后本机 `fmt`、build、clippy、workspace test（53 通过、0 失败）和 `cargo deny check` 均退出码 0。GitHub CI 当前 2/7 通过、5 项待跑。下一步由全新窗口独立复审并等 CI 全绿；两者完成前不要合并。
 
 ## 最近完成：M0-T03 Provider
 
