@@ -7,7 +7,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 | 任务 | 状态 | PR |
 |---|---|---|
-| M0-T01 仓库骨架与 CI | 已完成 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0` 均已 squash 合并；[#4](https://github.com/lorek666/Thalion/pull/4)（CI 的 action 升级到 Node 24）待合并（2026-12-05） |
+| M0-T01 仓库骨架与 CI | 已完成 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05） |
 | M0-T02 核心契约（trait 与类型） | 未开始 | |
 | M0-T03 中转站 Provider、连接测试与自检 | 未开始 | |
 | M0-T04 PermissionService 与工作区白名单 | 未开始 | |
@@ -27,13 +27,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 卡点 / 需要用户决定：
 最后一次检查结果：fmt __ clippy __ test __ eval __%
 ```
-```
-任务：M0-T01 收尾    分支：m0/ci-node24-actions    worktree：work/m0-ci-node24-actions
-已完成：PR #1、#2、#3 已 squash 合并，main 为 4dc15b0。旧 T01 工作树和分支（m0/t01-skeleton，本地和远端）以及 #2、#3 的工作树和分支都已删除，work/tmp 和 work/downloads 已清空。PR #4 把 CI 的 4 个 action 升级到 Node 24 版本，CI 7 个 job 全绿，"Node.js 20 已弃用"提示从 7 条降到 0 条
-下一步：用户确认后 squash 合并 PR #4；合并后删除 work/m0-ci-node24-actions 和分支 m0/ci-node24-actions（本地、远端），根目录拉取 main，清理 work/tmp 里的 recheck-node24/、commit-node24.txt、pr-node24.md
-卡点 / 需要用户决定：PR #4 是否由 Claude 合并
-最后一次检查结果：本地 macOS fmt 通过 clippy 通过 test 通过（骨架 0 个用例）eval-checks 自测 4/4；eval 未跑（运行器在 M0-T09）；CI 三平台全绿
-```
+（当前无）
 
 ## 待办（范围外发现）
 - 上一级目录 `/Volumes/Date/` 下有 `.thalion-secrets`、`.thalion-tmp`，位置不符合 `work/` 规则，可能是以前留下的。未动，等用户决定保留、移入 `work/` 还是删除（含密钥的话不要放进仓库目录）。
@@ -47,7 +41,6 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 - 内部文档已按用户选择（B2）放到 `docs` 分支（`work/docs/`），永不合并进 main。2026-12-05 用户确认：`docs` 分支也不上传 GitHub，只保留在本机。
 - main 上的公开文件（`.github/pull_request_template.md`、根 `Cargo.toml` 的注释）提到内部文档 `docs/contracts/dependencies.md`。内部文档不公开，外部贡献者读不到；M1 前决定是否在 main 上放一份公开的依赖白名单。
 - M0-T01 验收第 7 条字面是"CONTRIBUTING 引用 `docs/conventions.md`"。因为内部文档不公开，实际写的是约定要点，没有放链接。是否改这条措辞，等用户确认。
-- CI 警告：GitHub 的"Node.js 20 已弃用"提示已由 PR #4 处理（`checkout@v6`、`gitleaks-action@v3`、`setup-node@v6`、`action-setup@v6`，都是 Node 24；`rust-cache@v2` 本来就是 Node 24，`install-action@v2` 是组合动作）。PR #4 合并后删掉这一条。
 - M2 接入前端时实测：`i18n` job 的 `setup-node@v6`（读 `.nvmrc`）和 `action-setup@v6`（pnpm 11）到那时才第一次真正运行，CI 现在验证不到。
 - 环境备注：ZCode 的 mimosa、video-agent-kit 插件每次会话启动都会在仓库根目录生成 `.mimosa/`、`.video_agent/`、`out/`。用户要求这三个目录不上传 GitHub。PR #3 已把规则写进仓库 `.gitignore`（2026-12-05 合并，根目录已确认命中的是仓库规则）。本机 `.git/info/exclude` 里还有同样三条，属于重复，可留可删。
 - 已确认：ADR 0009（沙箱提前到 M0）、agent-loop.md、tools.md（含 `edit_file`）、M0-T09 的 `platforms` 方案。核心契约补充类型随 M0-T02 一起最终确认。
