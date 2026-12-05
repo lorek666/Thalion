@@ -1,4 +1,4 @@
-# 核心契约（M0-T02 复审需修改，2026-12-05）
+# 核心契约（M0-T02 补救 PR #7 待独立复审，2026-12-05）
 
 ```rust
 // provider.rs
@@ -55,6 +55,8 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 `CallOrigin` 提供会话、任务和规范化工作区信息。`decide` 同时接收完整工具调用、schema 的 SHA-256 指纹和资源清单。`record_answer` 记录一次性同意、会话范围同意或拒绝。
 
 `approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256，并返回 64 位小写十六进制摘要。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
+
+路径按平台原始表示编码为带类型标签和长度前缀的值。Unix 使用原始字节的小写十六进制，长度按字节计。Windows 使用原始 UTF-16 码元的四位小写十六进制，长度按码元计，并保留未配对代理项，以避免路径有损折叠和拼接歧义。
 
 ## 事件（events 表 payload，serde tag = "type"）
 `session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`
@@ -136,7 +138,7 @@ M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和�
 
 2026-12-05，PR [#5](https://github.com/lorek666/Thalion/pull/5) 已合并到 `main`（`5d99ea1`，PR head `be5b22e`）。合并发生在全新复审窗口给出正式结论之前。该窗口的结论为 **需修改**，M0-T02 验收待补。
 
-阻塞项：`crates/thalion-core/src/permission.rs:107` 对路径调用 `to_string_lossy()`。在 Unix 上，不同的非 UTF-8 路径可得到相同的字符串，因而在其余输入相同时得到同一批准指纹。现有 12 个 Rust 测试全部通过，但路径用例仅覆盖有效 UTF-8。补救 PR 需要保证不同的受支持路径能被区分，并新增覆盖该情况的回归测试，交全新窗口复审。
+复审发现的阻塞项是 `crates/thalion-core/src/permission.rs:107` 对路径调用 `to_string_lossy()`。在 Unix 上，不同的非 UTF-8 路径可得到相同字符串，因而在其余输入相同时得到同一批准指纹。原有路径测试仅覆盖有效 UTF-8。补救 PR [#7](https://github.com/lorek666/Thalion/pull/7) 已为 Unix 原始字节和 Windows UTF-16 码元加入编码与回归测试，修复前红测复现相同摘要。三平台及其余六项 CI 检查通过，等待独立复审与合并。
 
 以下为 PR 实现与原草案的六处差异，供后续复审核对：
 

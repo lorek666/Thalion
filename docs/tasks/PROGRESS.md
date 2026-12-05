@@ -1,14 +1,14 @@
 # 进度
 
 当前里程碑：M0
-当前优先事项：M0-T02 批准指纹路径修复与独立补审。M0-T03 已派发。
+当前优先事项：M0-T02 批准指纹路径修复 PR #7 等待独立复审与合并。M0-T03 保持暂停。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
 | 任务 | 状态 | PR |
 |---|---|---|
 | M0-T01 仓库骨架与 CI | 已合并，含复审修复 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05）。复审修复 [#6](https://github.com/lorek666/Thalion/pull/6) `646e3b3` 修正夹具漏扫、三项 Eval 误判和公开文档，合并提交 `e3e45a8`。七项 CI 检查通过，见 [CI 记录](https://github.com/lorek666/Thalion/actions/runs/47469941209)。主分支保护和私密漏洞报告已生效。 |
-| M0-T02 核心契约（trait 与类型） | 已合并；合并后独立复审需修改 | [#5](https://github.com/lorek666/Thalion/pull/5) `be5b22e`，合并提交 `5d99ea1`（2026-12-05，CI 七项全过）；未通过项为非 UTF-8 路径的批准指纹；六处契约差异和审批结论见[核心契约](../contracts/core-traits.md#M0-T02-审批记录)。 |
+| M0-T02 核心契约（trait 与类型） | PR #5 已合并；补救 PR #7 CI 通过，等待独立复审与合并 | [#5](https://github.com/lorek666/Thalion/pull/5) `be5b22e` 合并为 `5d99ea1`；[补救 PR #7](https://github.com/lorek666/Thalion/pull/7) 提交 `40aef8a`、`058fd41`，三平台和全部七项 CI 通过。非 UTF-8 路径摘要碰撞已修正。六处契约差异和审批结论见[核心契约](../contracts/core-traits.md#M0-T02-审批记录)。 |
 | M0-T03 中转站 Provider、连接测试与自检 | 已派发后暂停，开发窗口已停止；未提交草稿保存在工作树，等待 T02 补审 | 分支 `m0/t03-provider`，worktree `work/m0-t03-provider`，基线 `5d99ea1` |
 | M0-T04 PermissionService 与工作区白名单 | 未开始 | |
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 未开始 | |
@@ -28,11 +28,11 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 最后一次检查结果：fmt __ clippy __ test __ eval __%
 ```
 ```
-任务：M0-T03 中转站 Provider、连接测试与自检    分支：m0/t03-provider    worktree：work/m0-t03-provider
-已完成：PR #6 已合并（`e3e45a8`）；PR #5 已合并（`5d99ea1`），独立窗口随后给出“需修改”。六处契约差异及阻塞项已写回 `docs/contracts/core-traits.md`。T01、T02 的任务 worktree 已清理。
-下一步：T02 补救 PR 须修正批准指纹的路径表示，补上可失败的回归测试并独立复审。T03 保留在开发分支，待前置验收完成后继续交付。
-卡点：`crates/thalion-core/src/permission.rs:107` 对路径做有损转换，不同 Unix 路径可能得到相同批准指纹。
-最后一次独立复审结果：T02 的 fmt、clippy 退出 0，Rust 12/12，合并版 Eval 判定脚本自测 7/7，三个合成拒绝场景的 checker 均退出 0。PR CI 7/7（含 deny、secrets），本机 cargo-deny 缺失；gitleaks 未安装，`evals/test_secret_scan.py` 因找不到可执行文件报错。完整 Eval 等待 T09；前端及 i18n 脚本尚未就绪。T03 验收待办。
+任务：M0-T02 批准指纹路径修复    分支：m0/t02-digest-path-fix    worktree：work/m0-t02-digest-path-fix
+已完成：提交 `40aef8a` 增加平台原始路径编码与回归测试，提交 `058fd41` 修复 Windows 下 Unix hex helper 未使用的 clippy 警告。红测在旧实现上失败，两条非 UTF-8 路径生成相同摘要。PR #7 的三平台 Rust、deny、secrets、i18n、eval-checks 七项全部通过。docs 分支补充了路径编码规则并更新本进度。
+下一步：等待 PR #7 独立复审与合并。M0-T03 的未提交 Provider 草稿保留在 `work/m0-t03-provider`，继续暂停。
+卡点：本机固定 Rust 工具链未安装 Windows target，未本地运行 Windows 代理项测试；PR Windows CI 已通过。
+最后一次验证：`cargo fmt --all --check` 通过；`cargo build --workspace --all-targets --locked` 通过；`cargo clippy --workspace --all-targets --locked -- -D warnings` 通过；`cargo test --workspace --locked` 13/13；`python3 evals/test_checks.py -v` 7/7。完整 CLI Eval 属于 M0-T09，未运行。PR CI 记录见 [运行记录](https://github.com/lorek666/Thalion/actions/runs/47520549489)。
 ```
 
 ## 待办（范围外发现）
