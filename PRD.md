@@ -200,6 +200,8 @@ thalion/
 | M4 | 第 15~18 周 | Windows 和 Linux 手测、签名与公证、自动更新、文档站、公开内测 |
 | M5 | 之后 | 子 Agent、动态界面、计算机操控、Agent 自建工具 |
 
+v1 采用直接下载安装包的分发方式，不要求上架 App Store。macOS 仍需 Developer ID 签名与公证，Windows 仍需 Authenticode 签名，用于通过 Gatekeeper 和 SmartScreen 并保护安装包完整性。自动更新包单独签名。
+
 ## 9. 成功指标
 
 - M2 起，已备好地址、Key 和安装包的新用户，从开始安装到正确整理 5 个样例文件并看到撤销入口 **≤ 3 分钟**。测试员现场记录，包含连接测试、模型等待和用户确认的用时。
@@ -224,7 +226,7 @@ Eval 分层、规模（M0 10 个 → M1 20–30 个 → M2 50+ 个）和判定�
 | MCP server 返回恶意工具描述 | 一律走 Thalion 权限层，不信任 server 自带声明 |
 | 借鉴代码的许可证问题 | 见附录 A 的许可证提醒 |
 | 项目名重名 | 发布前查 GitHub、域名、商标 |
-| macOS 公证约 99 美元/年 | 早点申请 |
+| macOS 的 Developer ID 与公证需要 Apple Developer Program，约 99 美元/年 | 早点申请，这项费用与 App Store 上架无关 |
 | 你不写代码，PR 审查压力 | PR 必须通过 CI 和 Eval，并让 Claude 协助审查 |
 
 ## 附录 A：参考仓库与许可证
