@@ -1,4 +1,4 @@
-# 核心契约（M0-T02 补救 PR #7 待独立复审，2026-12-05）
+# 核心契约（M0-T02 补救 PR #7 复审通过、已修复，2026-12-05）
 
 ```rust
 // provider.rs
@@ -136,9 +136,9 @@ M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和�
 
 ## M0-T02 审批记录
 
-2026-12-05，PR [#5](https://github.com/lorek666/Thalion/pull/5) 已合并到 `main`（`5d99ea1`，PR head `be5b22e`）。合并发生在全新复审窗口给出正式结论之前。该窗口的结论为 **需修改**，M0-T02 验收待补。
+2026-12-05，PR [#5](https://github.com/lorek666/Thalion/pull/5) 已合并到 `main`（`5d99ea1`，PR head `be5b22e`）。合并发生在全新复审窗口给出正式结论之前，顺序错误；该窗口的结论为 **需修改**，M0-T02 验收待补。补救 PR [#7](https://github.com/lorek666/Thalion/pull/7) 已独立复审通过，并于 2026-12-05 squash 合并为 `20921b48`。
 
-复审发现的阻塞项是 `crates/thalion-core/src/permission.rs:107` 对路径调用 `to_string_lossy()`。在 Unix 上，不同的非 UTF-8 路径可得到相同字符串，因而在其余输入相同时得到同一批准指纹。原有路径测试仅覆盖有效 UTF-8。补救 PR [#7](https://github.com/lorek666/Thalion/pull/7) 已为 Unix 原始字节和 Windows UTF-16 码元加入编码与回归测试，修复前红测复现相同摘要。三平台及其余六项 CI 检查通过，等待独立复审与合并。
+复审发现的阻塞项是 `crates/thalion-core/src/permission.rs:107` 对路径调用 `to_string_lossy()`。在 Unix 上，不同的非 UTF-8 路径可得到相同字符串，因而在其余输入相同时得到同一批准指纹。原有路径测试仅覆盖有效 UTF-8。补救 PR #7 为 Unix 原始字节和 Windows UTF-16 码元加入带类型标签、长度前缀的编码与回归测试；修复前红测复现相同摘要。PR #7 的三平台及其余六项 CI 检查通过，独立复审通过后已合并。
 
 以下为 PR 实现与原草案的六处差异，供后续复审核对：
 
