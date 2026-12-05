@@ -1,0 +1,30 @@
+# 工作目录：工作树、临时文件、审查副本（见 CLAUDE.md"工作目录"）
+/work/
+
+# 构建产物
+/target/
+**/node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 敏感文件
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+!evals/tasks/*/fixture/**
+
+# 本地配置
+.claude/settings.local.json
+.idea/
+.vscode/
+*.swp
+
+# 指向 work/docs/CLAUDE.md 的链接；本机 Claude 配置（含本机绝对路径）
+/CLAUDE.md
+/.claude/

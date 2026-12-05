@@ -1,0 +1,21 @@
+title = "thalion gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "openai-compatible-key"
+description = "OpenAI 兼容中转站 Key（sk-...）"
+regex = '''sk-[A-Za-z0-9_\-]{20,}'''
+tags = ["key", "relay"]
+
+[[rules]]
+id = "anthropic-key"
+description = "Anthropic API Key"
+regex = '''sk-ant-[A-Za-z0-9_\-]{20,}'''
+tags = ["key"]
+
+[allowlist]
+description = "测试夹具与文档中的假 Key"
+paths = ['''evals/tasks/.*/fixture/.*''']
+regexes = ['''sk-test-[A-Za-z0-9]+''', '''sk-FAKE[A-Za-z0-9]*''']

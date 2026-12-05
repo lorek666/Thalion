@@ -1,0 +1,8 @@
+id = "d02-add-toc"
+category = "doc_edit"
+prompt = "在 README.md 标题下方加一个目录，链接到每个二级标题"
+max_steps = 8
+auto_confirm = "allow"
+
+[setup.files]
+"README.md" = "# Demo\n\n## Install\n\ntext\n\n## Usage\n\ntext\n\n## License\n\ntext\n"

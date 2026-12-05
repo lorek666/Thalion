@@ -1,0 +1,12 @@
+id = "f01-sort-by-ext"
+category = "file_ops"
+prompt = "把当前文件夹里的文件按扩展名归入子文件夹（如 jpg/、pdf/、txt/）"
+max_steps = 15
+auto_confirm = "allow"
+
+[setup.files]
+"a.jpg" = "a.jpg"
+"b.jpg" = "b.jpg"
+"c.pdf" = "c.pdf"
+"d.txt" = "d.txt"
+"e.txt" = "e.txt"
