@@ -1,4 +1,4 @@
-# 核心契约（M0-T02 已确认，2026-12-05）
+# 核心契约（M0-T02 复审需修改，2026-12-05）
 
 ```rust
 // provider.rs
@@ -134,7 +134,11 @@ M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和�
 
 ## M0-T02 审批记录
 
-2026-12-05，PR [#5](https://github.com/lorek666/Thalion/pull/5) 独立复审通过并合并，合并提交为 `5d99ea1`。已确认以下六项与原草案的差异，并以本页契约为准：
+2026-12-05，PR [#5](https://github.com/lorek666/Thalion/pull/5) 已合并到 `main`（`5d99ea1`，PR head `be5b22e`）。合并发生在全新复审窗口给出正式结论之前。该窗口的结论为 **需修改**，M0-T02 验收待补。
+
+阻塞项：`crates/thalion-core/src/permission.rs:107` 对路径调用 `to_string_lossy()`。在 Unix 上，不同的非 UTF-8 路径可得到相同的字符串，因而在其余输入相同时得到同一批准指纹。现有 12 个 Rust 测试全部通过，但路径用例仅覆盖有效 UTF-8。补救 PR 需要保证不同的受支持路径能被区分，并新增覆盖该情况的回归测试，交全新窗口复审。
+
+以下为 PR 实现与原草案的六处差异，供后续复审核对：
 
 1. 权限判定接收 `CallOrigin`、完整 `ToolCall`、schema 指纹和资源清单。
 2. `PermissionService` 增加 `record_answer`，答案包括一次性同意、会话范围同意和拒绝。
