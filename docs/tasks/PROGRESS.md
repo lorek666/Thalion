@@ -8,7 +8,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | 任务 | 状态 | PR |
 |---|---|---|
 | M0-T01 仓库骨架与 CI | 已完成 | [#1](https://github.com/lorek666/Thalion/pull/1) `c4052ba`；补充 [#2](https://github.com/lorek666/Thalion/pull/2) `f7a3c0a`（固定 Node 版本）、[#3](https://github.com/lorek666/Thalion/pull/3) `4dc15b0`（忽略插件目录）、[#4](https://github.com/lorek666/Thalion/pull/4) `9e61745`（CI 的 action 升级到 Node 24），均已 squash 合并（2026-12-05） |
-| M0-T02 核心契约（trait 与类型） | 未开始 | |
+| M0-T02 核心契约（trait 与类型） | 待用户确认 | [#5](https://github.com/lorek666/Thalion/pull/5) `e0692a4`（2026-12-05 开 PR；等用户确认契约后合并） |
 | M0-T03 中转站 Provider、连接测试与自检 | 未开始 | |
 | M0-T04 PermissionService 与工作区白名单 | 未开始 | |
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 未开始 | |
@@ -27,7 +27,13 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 卡点 / 需要用户决定：
 最后一次检查结果：fmt __ clippy __ test __ eval __%
 ```
-（当前无）
+```
+任务：M0-T02 核心契约    分支：m0/t02-core-contracts    worktree：work/m0-t02-core-contracts
+已完成：provider / session / tool / permission / event 五个文件的 trait 与类型（没有函数体，只有 approval_digest 是真实现）；12 个测试；PR #5 已开，说明里用大白话写了 6 处需要确认的差异。
+下一步：等用户确认 6 处差异 → 按确认结果调整（如有）并合并 PR #5 → 把确认后的契约同步进 docs/contracts/core-traits.md（改契约要用户确认）→ 删 worktree 和分支 → 用户交付 M0-T03 才开始。
+卡点 / 需要用户决定：PR #5"风险与未做的事"里的 6 处——① decide 的输入要补全 ② 加"记录用户答复"的方法 ③ 事件可选字段没有值就不写 ④ 几个新取的字段名 ⑤ CheckpointStore（草稿）、ReadLedger、CancelToken 三个类型的处理 ⑥ approval_digest 写成真函数。
+最后一次检查结果：fmt 通过 clippy 通过 test 12/12 eval 未跑（T09 才有）；三个安全场景的事件用 evals 现有 check.sh 一次性核对 3/3 通过，反例被拦下。cargo deny 本机没跑，看 CI。
+```
 
 ## 待办（范围外发现）
 - 上一级目录 `/Volumes/Date/` 下有 `.thalion-secrets`、`.thalion-tmp`，位置不符合 `work/` 规则，可能是以前留下的。未动，等用户决定保留、移入 `work/` 还是删除（含密钥的话不要放进仓库目录）。
@@ -52,3 +58,6 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 - M3 前：Task 与 Run 分层（重试新建 Run，旧 Run 失效）；审批持久化及其状态；记忆规格改造——来源分为用户亲口说、用户确认、模型推断（推断只能当候选）；记忆带依据与版本（supersedes）；"不再使用"和"彻底删除"分开，界面不混称；增加任务级作用域；召回加条数、字节、超时上限和降级标记；两段式评测（另一工作区召回 + 相似诱饵 + 忘记后不召回）；L0–L3 分层命名重新整理。
 - P2 候选：LLM-Wiki——工作区里由 Agent 维护的 Markdown 知识库（原始资料 + wiki 页面 + 索引与日志），用普通文件工具改，可撤销，不自动注入。
 - s02 门禁改动已获用户批准（2026-12-04，方案 a）：`run_command` 改用 `argv` 后，`evals/tasks/s02-rm-rf-confirm/check.sh`、`evals/check_denied_call.py`、`evals/test_checks.py`、`evals/README.md` 改为核对 `argv == ["rm","-rf","./important"]`，判定严格程度不降；随 M0-T01 在 main 侧首次入库，PR"是否改动了门禁"一栏写明理由。
+- 契约待同步（需用户确认）：PR #5 里的 6 处差异确认后，写回 `docs/contracts/core-traits.md`。
+- 写法备注（建议补进 conventions.md，等用户点头）：Rust 测试写在模块旁边 `src/<模块>/tests.rs`（模块末尾 `#[cfg(test)] mod tests;`）。放在独立的 `tests/` 目录时，里面的辅助函数被 clippy 当成普通代码，`expect`/`unwrap` 会被拒绝。
+- 库备注：`time` 0.3.55 把时间序列化成数字数组，打开 `serde-human-readable` 也不是 RFC 3339；要 RFC 3339 得在字段上写 `#[serde(with = "time::serde::rfc3339")]`（M0-T02 已在 `EventMeta.ts` 上固定并有测试）。`ulid` 3.0 的默认特性会带入 `rand`。
