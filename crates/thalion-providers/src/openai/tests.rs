@@ -293,6 +293,32 @@ async fn timeout_maps_to_timeout() {
 }
 
 #[tokio::test]
+async fn reqwest_timeout_maps_to_timeout_without_retrying() {
+    let server = WiremockMockServer::start().await;
+    let delayed_models = Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(250)))
+        .expect(1);
+    delayed_models.mount(&server).await;
+
+    let source = StaticKeySource::new(TEST_KEY);
+    let provider = OpenAiCompatibleProvider::connect_with_source(
+        config(server.uri(), Duration::from_millis(25)),
+        &source,
+    )
+    .expect("provider should connect to the mock relay");
+
+    assert_eq!(
+        provider
+            .test_connection()
+            .await
+            .expect_err("request must time out"),
+        ProviderError::Timeout
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn address_errors_map_to_bad_url() {
     let server = MockServer::start(|_request| {
         Ok(ProviderResponse::mock(
@@ -313,6 +339,58 @@ async fn address_errors_map_to_bad_url() {
         &source,
     );
     assert!(matches!(result, Err(ProviderInitError::BadUrl)));
+}
+
+#[tokio::test]
+async fn malformed_provider_responses_return_generic_errors() {
+    let server = MockServer::start(|_request| {
+        Ok(ProviderResponse::mock(
+            200,
+            "application/json",
+            b"malformed-model-list-sentinel".to_vec(),
+        ))
+    });
+    let model_provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let model_error = model_provider
+        .test_connection()
+        .await
+        .expect_err("malformed model list must fail");
+    assert!(matches!(
+        &model_error,
+        ProviderError::Network(detail) if !detail.contains("malformed-model-list-sentinel")
+    ));
+
+    let completion_server = MockServer::start(|_request| {
+        Ok(ProviderResponse::mock(
+            200,
+            "application/json",
+            b"malformed-completion-sentinel".to_vec(),
+        ))
+    });
+    let completion_provider = provider(&completion_server, TEST_KEY, Duration::from_secs(5));
+    let completion_result = completion_provider
+        .stream(chat_request("gpt-4o-mini"))
+        .await;
+    assert!(matches!(
+        &completion_result,
+        Err(ProviderError::Network(detail)) if !detail.contains("malformed-completion-sentinel")
+    ));
+
+    let stream_server =
+        MockServer::start(|_request| Ok(sse("data: malformed-stream-sentinel\n\n")));
+    let stream_provider = provider(&stream_server, TEST_KEY, Duration::from_secs(5));
+    let stream_events = collect(
+        stream_provider
+            .stream(chat_request("gpt-4o-mini"))
+            .await
+            .expect("stream request should start"),
+    )
+    .await;
+    assert!(matches!(
+        stream_events.as_slice(),
+        [Err(ProviderError::Network(detail))]
+            if !detail.contains("malformed-stream-sentinel")
+    ));
 }
 
 #[tokio::test]
@@ -604,28 +682,35 @@ async fn self_check_reports_four_passing_items_and_updates_capabilities() {
             let body = request.body_json();
             let body_text = body.to_string();
             if body_text.contains(LONG_CONTEXT_MARKER) {
-                let mut response = String::new();
-                response.push_str(&data(
-                    json!({"choices": [{"delta": {"content": LONG_CONTEXT_MARKER}}]}),
+                return Ok(ProviderResponse::mock_json(
+                    200,
+                    json!({
+                        "choices": [{
+                            "message": {"content": LONG_CONTEXT_MARKER},
+                            "finish_reason": "stop"
+                        }]
+                    }),
                 ));
-                response.push_str(&data(
-                    json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
-                ));
-                response.push_str(done());
-                return Ok(sse(response));
             }
             if body.get("tools").is_some() {
-                let mut response = String::new();
-                response.push_str(&data(json!({
-                    "choices": [{"delta": {"tool_calls": [
-                        {"index": 0, "id": "call_self_check", "type": "function", "function": {"name": "echo", "arguments": "{\"text\":\"thalion-tools-ok\"}"}}
-                    ]}}]
-                })));
-                response.push_str(&data(
-                    json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+                return Ok(ProviderResponse::mock_json(
+                    200,
+                    json!({
+                        "choices": [{
+                            "message": {
+                                "tool_calls": [{
+                                    "id": "call_self_check",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "echo",
+                                        "arguments": "{\"text\":\"thalion-tools-ok\"}"
+                                    }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }]
+                    }),
                 ));
-                response.push_str(done());
-                return Ok(sse(response));
             }
             if body_text.contains("Thalion prompt cache prefix") {
                 let cached = if cache_calls.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -633,17 +718,20 @@ async fn self_check_reports_four_passing_items_and_updates_capabilities() {
                 } else {
                     128
                 };
-                let mut response = String::new();
-                response.push_str(&data(json!({"choices": [{"delta": {"content": "OK"}}]})));
-                response.push_str(&data(
-                    json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+                return Ok(ProviderResponse::mock_json(
+                    200,
+                    json!({
+                        "choices": [{
+                            "message": {"content": "OK"},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 256,
+                            "prompt_tokens_details": {"cached_tokens": cached},
+                            "completion_tokens": 1
+                        }
+                    }),
                 ));
-                response.push_str(&data(json!({
-                    "choices": [],
-                    "usage": {"prompt_tokens": 256, "prompt_tokens_details": {"cached_tokens": cached}, "completion_tokens": 1}
-                })));
-                response.push_str(done());
-                return Ok(sse(response));
             }
             let mut response = String::new();
             response.push_str(&data(json!({"choices": [{"delta": {"content": "one"}}]})));
@@ -684,6 +772,14 @@ async fn self_check_reports_four_passing_items_and_updates_capabilities() {
     assert_eq!(capabilities.context_window, 128_000);
     assert_eq!(cache_calls.load(Ordering::SeqCst), 2);
     let requests = server.requests();
+    assert_eq!(requests[0].body_json()["stream"], false);
+    assert!(requests[0].body_json()["tools"].is_array());
+    assert_eq!(requests[1].body_json()["stream"], true);
+    assert_eq!(requests[2].body_json()["stream"], false);
+    assert_eq!(requests[3].body_json()["stream"], false);
+    assert!(requests[3].body_json()["prompt_cache_key"].is_string());
+    assert_eq!(requests[4].body_json()["stream"], false);
+    assert!(requests[4].body_json()["prompt_cache_key"].is_string());
     let long_request = requests
         .iter()
         .find(|request| {
@@ -762,6 +858,141 @@ async fn self_check_failures_degrade_capabilities() {
     assert!(!capabilities.streaming);
     assert!(!capabilities.prompt_cache);
     assert_eq!(capabilities.context_window, 32_000);
+}
+
+#[tokio::test]
+async fn failed_capabilities_disable_features_but_self_checks_can_retry_them() {
+    let tool_probe_requests = Arc::new(AtomicUsize::new(0));
+    let cache_probe_requests = Arc::new(AtomicUsize::new(0));
+    let responder = {
+        let tool_probe_requests = Arc::clone(&tool_probe_requests);
+        let cache_probe_requests = Arc::clone(&cache_probe_requests);
+        move |request: &RecordedRequest| {
+            let body = request.body_json();
+            let body_text = body.to_string();
+
+            if body_text.contains("post-check-probe") {
+                if body["stream"] != false {
+                    return Ok(ProviderResponse::mock_json(
+                        400,
+                        json!({"error": {"message": "streaming is not supported"}}),
+                    ));
+                }
+                return Ok(ProviderResponse::mock_json(
+                    200,
+                    json!({
+                        "choices": [{
+                            "message": {"content": "fallback response"},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {"prompt_tokens": 6, "completion_tokens": 2}
+                    }),
+                ));
+            }
+            if body_text.contains(LONG_CONTEXT_MARKER) {
+                return Ok(ProviderResponse::mock_json(
+                    200,
+                    json!({
+                        "choices": [{
+                            "message": {"content": "wrong"},
+                            "finish_reason": "stop"
+                        }]
+                    }),
+                ));
+            }
+            if body["tools"].as_array().is_some() {
+                tool_probe_requests.fetch_add(1, Ordering::SeqCst);
+                return Ok(ProviderResponse::mock_json(
+                    200,
+                    json!({
+                        "choices": [{
+                            "message": {"content": "no tool call"},
+                            "finish_reason": "stop"
+                        }]
+                    }),
+                ));
+            }
+            if body_text.contains("Thalion prompt cache prefix") {
+                if body["prompt_cache_key"].as_str().is_some() {
+                    cache_probe_requests.fetch_add(1, Ordering::SeqCst);
+                }
+                return Ok(ProviderResponse::mock_json(
+                    200,
+                    json!({
+                        "choices": [{
+                            "message": {"content": "OK"},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 256,
+                            "prompt_tokens_details": {"cached_tokens": 0},
+                            "completion_tokens": 1
+                        }
+                    }),
+                ));
+            }
+
+            let mut response = String::new();
+            response.push_str(&data(json!({"choices": [{"delta": {"content": "one"}}]})));
+            response.push_str(&data(
+                json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            ));
+            response.push_str(done());
+            Ok(sse(response))
+        }
+    };
+    let server = MockServer::start(responder);
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(10));
+
+    for _ in 0..2 {
+        let report = provider.run_self_check("gpt-4o-mini").await;
+        assert!(report.items.iter().all(|item| !item.passed));
+    }
+    assert_eq!(tool_probe_requests.load(Ordering::SeqCst), 2);
+    assert_eq!(cache_probe_requests.load(Ordering::SeqCst), 4);
+
+    let mut request = chat_request("gpt-4o-mini");
+    request.messages = vec![Message {
+        role: Role::User,
+        parts: vec![Part::Text("post-check-probe".to_owned())],
+        interrupted: false,
+    }];
+    request.tools = vec![ToolSpec {
+        name: "echo".to_owned(),
+        description: "Return the supplied text unchanged.".to_owned(),
+        schema: json!({"type": "object"}),
+    }];
+    let events = collect(
+        provider
+            .stream(request)
+            .await
+            .expect("request should start"),
+    )
+    .await;
+    assert_eq!(
+        events,
+        vec![
+            Ok(StreamEvent::TextDelta("fallback response".to_owned())),
+            Ok(StreamEvent::Usage(Usage {
+                input: 6,
+                cached_input: 0,
+                cache_write_input: 0,
+                output: 2,
+                reasoning_output: 0,
+            })),
+            Ok(StreamEvent::Done(StopReason::EndTurn)),
+        ]
+    );
+
+    let requests = server.requests();
+    let follow_up = requests
+        .last()
+        .expect("follow-up request should be recorded");
+    let body = follow_up.body_json();
+    assert_eq!(body["stream"], false);
+    assert!(body["stream_options"].is_null());
+    assert!(body["tools"].is_null());
+    assert!(body["prompt_cache_key"].is_null());
 }
 
 #[tokio::test]

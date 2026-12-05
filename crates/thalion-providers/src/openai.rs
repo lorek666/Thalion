@@ -298,7 +298,17 @@ impl OpenAiCompatibleProvider {
         &self,
         request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
-        let wire = build_request(request);
+        let capabilities = self.resolve_capabilities(&request.model);
+        self.open_stream_with_mode(request, RequestMode::from_capabilities(&capabilities))
+            .await
+    }
+
+    async fn open_stream_with_mode(
+        &self,
+        request: ChatRequest,
+        mode: RequestMode,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
+        let wire = build_request(request, mode);
         let body = serde_json::to_vec(&wire).map_err(|_| {
             ProviderError::Unsupported("the request could not be serialized".to_owned())
         })?;
@@ -447,7 +457,17 @@ impl OpenAiCompatibleProvider {
             max_output: 128,
             cache_key: None,
         };
-        let mut events = match self.open_stream(request).await {
+        let mut events = match self
+            .open_stream_with_mode(
+                request,
+                RequestMode {
+                    streaming: false,
+                    tools: true,
+                    prompt_cache: false,
+                },
+            )
+            .await
+        {
             Ok(events) => events,
             Err(_) => return false,
         };
@@ -475,7 +495,17 @@ impl OpenAiCompatibleProvider {
             max_output: 32,
             cache_key: None,
         };
-        let mut events = match self.open_stream(request).await {
+        let mut events = match self
+            .open_stream_with_mode(
+                request,
+                RequestMode {
+                    streaming: true,
+                    tools: false,
+                    prompt_cache: false,
+                },
+            )
+            .await
+        {
             Ok(events) => events,
             Err(_) => return false,
         };
@@ -507,7 +537,17 @@ impl OpenAiCompatibleProvider {
             max_output: 32,
             cache_key: None,
         };
-        let mut events = match self.open_stream(request).await {
+        let mut events = match self
+            .open_stream_with_mode(
+                request,
+                RequestMode {
+                    streaming: false,
+                    tools: false,
+                    prompt_cache: false,
+                },
+            )
+            .await
+        {
             Ok(events) => events,
             Err(_) => return false,
         };
@@ -526,14 +566,32 @@ impl OpenAiCompatibleProvider {
     async fn check_prompt_cache(&self, model: &str) -> bool {
         let prefix = cache_prefix();
         if self
-            .sample_usage(model, &prefix, "Reply with OK.", true)
+            .sample_usage(
+                model,
+                &prefix,
+                "Reply with OK.",
+                RequestMode {
+                    streaming: false,
+                    tools: false,
+                    prompt_cache: true,
+                },
+            )
             .await
             .is_err()
         {
             return false;
         }
         match self
-            .sample_usage(model, &prefix, "Reply with OK.", true)
+            .sample_usage(
+                model,
+                &prefix,
+                "Reply with OK.",
+                RequestMode {
+                    streaming: false,
+                    tools: false,
+                    prompt_cache: true,
+                },
+            )
             .await
         {
             Ok(usage) => usage.cached_input > 0,
@@ -546,7 +604,7 @@ impl OpenAiCompatibleProvider {
         model: &str,
         system: &str,
         user: &str,
-        cache: bool,
+        mode: RequestMode,
     ) -> Result<Usage, ProviderError> {
         let request = ChatRequest {
             model: model.to_owned(),
@@ -554,9 +612,11 @@ impl OpenAiCompatibleProvider {
             messages: vec![user_message(user.to_owned())],
             tools: Vec::new(),
             max_output: 8,
-            cache_key: cache.then(|| "thalion-self-check-cache".to_owned()),
+            cache_key: mode
+                .prompt_cache
+                .then(|| "thalion-self-check-cache".to_owned()),
         };
-        let mut events = self.open_stream(request).await?;
+        let mut events = self.open_stream_with_mode(request, mode).await?;
         let mut usage = None;
         while let Some(event) = events.next().await {
             match event {
@@ -804,6 +864,23 @@ impl Provider for OpenAiCompatibleProvider {
 struct CapabilityStore {
     self_checked: RwLock<HashMap<String, ModelCapabilities>>,
     overrides: RwLock<HashMap<String, ModelCapabilities>>,
+}
+
+#[derive(Clone, Copy)]
+struct RequestMode {
+    streaming: bool,
+    tools: bool,
+    prompt_cache: bool,
+}
+
+impl RequestMode {
+    fn from_capabilities(capabilities: &ModelCapabilities) -> Self {
+        Self {
+            streaming: capabilities.streaming,
+            tools: capabilities.tools,
+            prompt_cache: capabilities.prompt_cache,
+        }
+    }
 }
 
 fn user_message(text: String) -> Message {
@@ -1173,8 +1250,8 @@ struct WireToolCallFunction {
     arguments: String,
 }
 
-fn build_request(request: ChatRequest) -> WireRequest {
-    let tools = if request.tools.is_empty() {
+fn build_request(request: ChatRequest, mode: RequestMode) -> WireRequest {
+    let tools = if request.tools.is_empty() || !mode.tools {
         None
     } else {
         let mut tools = request.tools;
@@ -1205,12 +1282,16 @@ fn build_request(request: ChatRequest) -> WireRequest {
     WireRequest {
         model: request.model,
         messages,
-        stream: true,
+        stream: mode.streaming,
         max_tokens: request.max_output,
         tools,
         tool_choice,
-        prompt_cache_key: request.cache_key,
-        stream_options: Some(WireStreamOptions {
+        prompt_cache_key: if mode.prompt_cache {
+            request.cache_key
+        } else {
+            None
+        },
+        stream_options: mode.streaming.then_some(WireStreamOptions {
             include_usage: true,
         }),
     }
