@@ -186,6 +186,7 @@ fn write_path_prefix(encoding: &str, length: usize, out: &mut String) {
     out.push_str(",\"value\":\"");
 }
 
+#[cfg(unix)]
 fn write_hex_bytes(bytes: &[u8], out: &mut String) {
     for byte in bytes {
         write_hex_byte(*byte, out);
