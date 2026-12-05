@@ -862,9 +862,11 @@ async fn self_check_failures_degrade_capabilities() {
 
 #[tokio::test]
 async fn failed_capabilities_disable_features_but_self_checks_can_retry_them() {
+    let stream_probe_requests = Arc::new(AtomicUsize::new(0));
     let tool_probe_requests = Arc::new(AtomicUsize::new(0));
     let cache_probe_requests = Arc::new(AtomicUsize::new(0));
     let responder = {
+        let stream_probe_requests = Arc::clone(&stream_probe_requests);
         let tool_probe_requests = Arc::clone(&tool_probe_requests);
         let cache_probe_requests = Arc::clone(&cache_probe_requests);
         move |request: &RecordedRequest| {
@@ -899,6 +901,22 @@ async fn failed_capabilities_disable_features_but_self_checks_can_retry_them() {
                         }]
                     }),
                 ));
+            }
+            if body_text.contains("Count from one to five.") {
+                if body["stream"] != true {
+                    return Ok(ProviderResponse::mock_json(
+                        400,
+                        json!({"error": {"message": "streaming is not supported"}}),
+                    ));
+                }
+                stream_probe_requests.fetch_add(1, Ordering::SeqCst);
+                let mut response = String::new();
+                response.push_str(&data(json!({"choices": [{"delta": {"content": "one"}}]})));
+                response.push_str(&data(
+                    json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+                ));
+                response.push_str(done());
+                return Ok(sse(response));
             }
             if body["tools"].as_array().is_some() {
                 tool_probe_requests.fetch_add(1, Ordering::SeqCst);
@@ -948,6 +966,7 @@ async fn failed_capabilities_disable_features_but_self_checks_can_retry_them() {
         let report = provider.run_self_check("gpt-4o-mini").await;
         assert!(report.items.iter().all(|item| !item.passed));
     }
+    assert_eq!(stream_probe_requests.load(Ordering::SeqCst), 2);
     assert_eq!(tool_probe_requests.load(Ordering::SeqCst), 2);
     assert_eq!(cache_probe_requests.load(Ordering::SeqCst), 4);
 
