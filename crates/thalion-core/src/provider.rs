@@ -1,0 +1,182 @@
+//! The model-facing contract: what a provider is asked and what it returns.
+
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use serde::{Deserialize, Serialize};
+
+use crate::session::Message;
+
+/// A model service that completes a conversation.
+#[async_trait]
+pub trait Provider: Send + Sync {
+    /// Stable name, as recorded in usage and events.
+    fn id(&self) -> &str;
+    /// Capability table entry for `model`.
+    fn capabilities(&self, model: &str) -> ModelCapabilities;
+    /// The models the endpoint offers.
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError>;
+    /// The four compatibility checks, in a fixed order.
+    async fn self_check(&self, model: &str) -> SelfCheckReport;
+    /// Stream one completion. The arguments of a tool call arrive fully assembled.
+    async fn stream(
+        &self,
+        req: ChatRequest,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError>;
+}
+
+/// What one model can do, and where that knowledge comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCapabilities {
+    pub context_window: u32,
+    pub max_output: u32,
+    pub tools: bool,
+    pub streaming: bool,
+    pub thinking: bool,
+    pub image_input: bool,
+    pub pdf_input: bool,
+    pub prompt_cache: bool,
+    pub source: CapabilitySource,
+}
+
+/// Where a capability entry came from. A user override beats a self-check,
+/// which beats the built-in table, which beats the conservative default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilitySource {
+    Builtin,
+    SelfCheck,
+    UserOverride,
+    /// The conservative default: 128k context, 4k output, everything off but streaming.
+    Default,
+}
+
+/// One item a completion stream produces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamEvent {
+    TextDelta(String),
+    ToolCall(ToolCall),
+    Usage(Usage),
+    Done(StopReason),
+}
+
+/// Token counts of one model call, as the provider reports them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: u64,
+    pub cached_input: u64,
+    pub cache_write_input: u64,
+    pub output: u64,
+    pub reasoning_output: u64,
+}
+
+/// Why a model call failed. Never carries the API key.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    #[error("the base URL is not a valid endpoint")]
+    BadUrl,
+    #[error("the API key was rejected")]
+    InvalidKey,
+    #[error("the account has no remaining balance")]
+    InsufficientBalance,
+    #[error("the provider is rate limiting requests")]
+    RateLimited,
+    #[error("the request timed out")]
+    Timeout,
+    #[error("the provider does not support this: {0}")]
+    Unsupported(String),
+    /// The status code, with a detail that is not shown to users.
+    #[error("the provider answered with HTTP {0}")]
+    Http(u16, String),
+    #[error("the connection failed: {0}")]
+    Network(String),
+}
+
+/// The category of a [`ProviderError`], without any detail, safe to keep in events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderErrorKind {
+    BadUrl,
+    InvalidKey,
+    InsufficientBalance,
+    RateLimited,
+    Timeout,
+    Unsupported,
+    Http,
+    Network,
+}
+
+/// One completion request, assembled in cache-friendly order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatRequest {
+    pub model: String,
+    pub system: String,
+    pub messages: Vec<Message>,
+    /// Already sorted by name.
+    pub tools: Vec<ToolSpec>,
+    pub max_output: u32,
+    /// OpenAI's `prompt_cache_key`, set to the session id.
+    pub cache_key: Option<String>,
+}
+
+/// One tool offered to the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub schema: serde_json::Value,
+}
+
+/// One tool call the model proposed. `id` is the one the provider gave, or a
+/// generated one when the provider gave none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// Complete arguments.
+    pub args: serde_json::Value,
+}
+
+/// Why the model stopped answering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    ContentFilter,
+    Other(String),
+}
+
+/// One entry of the model list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub context_window: Option<u32>,
+}
+
+/// The result of the four compatibility checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfCheckReport {
+    /// Exactly four items: tools, streaming, long context, prompt cache.
+    pub items: Vec<SelfCheckItem>,
+}
+
+/// The result of one compatibility check. `detail_key` names the text shown
+/// to the user; the raw error stays out of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfCheckItem {
+    pub kind: SelfCheckKind,
+    pub passed: bool,
+    pub detail_key: String,
+}
+
+/// The four compatibility checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelfCheckKind {
+    Tools,
+    Streaming,
+    LongContext,
+    PromptCache,
+}

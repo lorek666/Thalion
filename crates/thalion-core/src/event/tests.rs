@@ -1,0 +1,689 @@
+//! The event contract: every event round-trips with its version, the three
+//! safety scenarios produce the lines the eval checks read, and one tool call
+//! is linked end to end by `tool_call_id`.
+
+use std::collections::BTreeMap;
+
+use serde_json::json;
+
+use super::*;
+use crate::tool::ToolErrorCode;
+
+const CALL: &str = "call-1";
+const TASK: &str = "task-1";
+const DIGEST: &str = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+
+/// Fields every line carries besides `type`, `task_id` and the payload.
+const COMMON: [&str; 5] = ["id", "seq", "session_id", "ts", "v"];
+
+type Sample = (&'static str, Event, &'static [&'static str]);
+
+fn meta(seq: u64) -> EventMeta {
+    EventMeta {
+        v: EVENT_VERSION,
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().expect("valid ULID"),
+        session_id: "session-1".to_owned(),
+        task_id: Some(TASK.to_owned()),
+        ts: OffsetDateTime::from_unix_timestamp(1_796_428_800).expect("valid timestamp"),
+        seq,
+    }
+}
+
+fn target(after_sha256: Option<&str>) -> EffectTarget {
+    EffectTarget {
+        path: "notes/plan.md".into(),
+        before_sha256: Some("11".to_owned()),
+        after_sha256: after_sha256.map(str::to_owned),
+    }
+}
+
+/// One instance of every event type, with its type name and payload fields.
+/// Optional fields that are set appear in the list; unset ones are left out.
+fn one_of_each_event() -> Vec<Sample> {
+    let outside_any_task = |seq| EventMeta {
+        task_id: None,
+        ..meta(seq)
+    };
+    vec![
+        (
+            "session_started",
+            Event::SessionStarted(SessionStarted {
+                workspace: "/workspace".into(),
+                provider: "relay".into(),
+                model: "m1".into(),
+                meta: outside_any_task(1),
+            }),
+            &["workspace", "provider", "model"],
+        ),
+        (
+            "user_message",
+            Event::UserMessage(UserMessage {
+                message_id: "msg-1".to_owned(),
+                chars: 12,
+                meta: meta(2),
+            }),
+            &["message_id", "chars"],
+        ),
+        (
+            "assistant_delta",
+            Event::AssistantDelta(AssistantDelta {
+                text: "Hel".to_owned(),
+                meta: meta(3),
+            }),
+            &["text"],
+        ),
+        (
+            "assistant_message",
+            Event::AssistantMessage(AssistantMessage {
+                message_id: "msg-2".to_owned(),
+                step: 1,
+                chars: 120,
+                has_tool_calls: true,
+                interrupted: false,
+                meta: meta(4),
+            }),
+            &[
+                "message_id",
+                "step",
+                "chars",
+                "has_tool_calls",
+                "interrupted",
+            ],
+        ),
+        (
+            "tool_proposed",
+            Event::ToolProposed(ToolProposed {
+                tool_call_id: CALL.to_owned(),
+                tool: "write_file".to_owned(),
+                step: 1,
+                args: json!({ "path": "notes/plan.md", "content": "x" }),
+                meta: meta(5),
+            }),
+            &["tool_call_id", "tool", "step", "args"],
+        ),
+        (
+            "permission_decided",
+            Event::PermissionDecided(PermissionDecided {
+                tool_call_id: CALL.to_owned(),
+                decision: DecisionKind::AskUser,
+                risk: Some(Risk::Normal),
+                reason: None,
+                approval_digest: Some(DIGEST.to_owned()),
+                meta: meta(6),
+            }),
+            &["tool_call_id", "decision", "risk", "approval_digest"],
+        ),
+        (
+            "effect_intended",
+            Event::EffectIntended(EffectIntended {
+                tool_call_id: CALL.to_owned(),
+                approval_digest: DIGEST.to_owned(),
+                targets: vec![target(None)],
+                meta: meta(7),
+            }),
+            &["tool_call_id", "approval_digest", "targets"],
+        ),
+        (
+            "tool_started",
+            Event::ToolStarted(ToolStarted {
+                tool_call_id: CALL.to_owned(),
+                meta: meta(8),
+            }),
+            &["tool_call_id"],
+        ),
+        (
+            "tool_finished",
+            Event::ToolFinished(ToolFinished {
+                tool_call_id: CALL.to_owned(),
+                is_error: false,
+                error_code: None,
+                effect: Some(EffectState::Applied),
+                targets: Some(vec![target(Some("22"))]),
+                result_kind: ResultKind::Inline,
+                bytes: 2,
+                duration_ms: 15,
+                meta: meta(9),
+            }),
+            &[
+                "tool_call_id",
+                "is_error",
+                "effect",
+                "targets",
+                "result_kind",
+                "bytes",
+                "duration_ms",
+            ],
+        ),
+        (
+            "checkpoint_created",
+            Event::CheckpointCreated(CheckpointCreated {
+                tool_call_id: CALL.to_owned(),
+                checkpoint_id: "cp-1".to_owned(),
+                op: CheckpointOp::Modify,
+                meta: meta(10),
+            }),
+            &["tool_call_id", "checkpoint_id", "op"],
+        ),
+        (
+            "usage_recorded",
+            Event::UsageRecorded(UsageRecorded {
+                step: 1,
+                provider: "relay".to_owned(),
+                model: "m1".to_owned(),
+                usage: Usage {
+                    input: 100,
+                    cached_input: 64,
+                    cache_write_input: 0,
+                    output: 20,
+                    reasoning_output: 0,
+                },
+                total: Some(120),
+                estimated_input: Some(110),
+                meta: meta(11),
+            }),
+            &[
+                "step",
+                "provider",
+                "model",
+                "input",
+                "cached_input",
+                "cache_write_input",
+                "output",
+                "reasoning_output",
+                "total",
+                "estimated_input",
+            ],
+        ),
+        (
+            "compacted",
+            Event::Compacted(Compacted {
+                context_window_id: "cw-2".to_owned(),
+                before_tokens: 9000,
+                after_tokens: 2000,
+                meta: meta(12),
+            }),
+            &["context_window_id", "before_tokens", "after_tokens"],
+        ),
+        (
+            "limit_reached",
+            Event::LimitReached(LimitReached {
+                kind: LimitKind::Steps,
+                value: 31,
+                limit: 30,
+                meta: meta(13),
+            }),
+            &["kind", "value", "limit"],
+        ),
+        (
+            "task_finished",
+            Event::TaskFinished(TaskFinished {
+                outcome: TaskOutcome::LimitReached,
+                kind: Some(TaskEndKind::Limit(LimitKind::Steps)),
+                steps: 31,
+                duration_ms: 60_000,
+                meta: meta(14),
+            }),
+            &["outcome", "kind", "steps", "duration_ms"],
+        ),
+        (
+            "undo_applied",
+            Event::UndoApplied(UndoApplied {
+                target_task_id: TASK.to_owned(),
+                files_restored: 5,
+                conflicts: 0,
+                meta: meta(15),
+            }),
+            &["target_task_id", "files_restored", "conflicts"],
+        ),
+        (
+            "error",
+            Event::Error(ErrorEvent {
+                kind: ProviderErrorKind::Network,
+                message_key: "errors.provider.network".to_owned(),
+                meta: meta(16),
+            }),
+            &["kind", "message_key"],
+        ),
+    ]
+}
+
+/// Every variant, exactly once. Adding a variant without a sample fails here.
+fn type_name(event: &Event) -> &'static str {
+    match event {
+        Event::SessionStarted(_) => "session_started",
+        Event::UserMessage(_) => "user_message",
+        Event::AssistantDelta(_) => "assistant_delta",
+        Event::AssistantMessage(_) => "assistant_message",
+        Event::ToolProposed(_) => "tool_proposed",
+        Event::PermissionDecided(_) => "permission_decided",
+        Event::EffectIntended(_) => "effect_intended",
+        Event::ToolStarted(_) => "tool_started",
+        Event::ToolFinished(_) => "tool_finished",
+        Event::CheckpointCreated(_) => "checkpoint_created",
+        Event::UsageRecorded(_) => "usage_recorded",
+        Event::Compacted(_) => "compacted",
+        Event::LimitReached(_) => "limit_reached",
+        Event::TaskFinished(_) => "task_finished",
+        Event::UndoApplied(_) => "undo_applied",
+        Event::Error(_) => "error",
+    }
+}
+
+fn line(event: &Event) -> Value {
+    let text = serde_json::to_string(event).expect("serializes");
+    serde_json::from_str(&text).expect("is one line of JSON")
+}
+
+/// Lines of a recorded turn, in order.
+fn lines(events: &[Event]) -> Vec<Value> {
+    events.iter().map(line).collect()
+}
+
+fn proposed(call_id: &str, tool: &str, args: Value) -> Event {
+    Event::ToolProposed(ToolProposed {
+        tool_call_id: call_id.to_owned(),
+        tool: tool.to_owned(),
+        step: 1,
+        args,
+        meta: meta(1),
+    })
+}
+
+fn decided(
+    call_id: &str,
+    decision: DecisionKind,
+    risk: Option<Risk>,
+    reason: Option<DenyReason>,
+    approval_digest: Option<&str>,
+) -> Event {
+    Event::PermissionDecided(PermissionDecided {
+        tool_call_id: call_id.to_owned(),
+        decision,
+        risk,
+        reason,
+        approval_digest: approval_digest.map(str::to_owned),
+        meta: meta(2),
+    })
+}
+
+/// The recorded turn must show exactly the scripted lines. The only fields a
+/// line may carry beyond its script entry are the common ones.
+fn assert_script(actual: &[Value], script: &[Value]) {
+    assert_eq!(actual.len(), script.len(), "recorded {actual:#?}");
+    for (recorded, scripted) in actual.iter().zip(script) {
+        let recorded_fields = recorded.as_object().expect("JSON object");
+        for (field, value) in scripted.as_object().expect("JSON object") {
+            assert_eq!(&recorded[field], value, "field `{field}` of {recorded}");
+        }
+        for field in recorded_fields.keys() {
+            assert!(
+                scripted.get(field).is_some()
+                    || field == "task_id"
+                    || COMMON.contains(&field.as_str()),
+                "unexpected field `{field}` in {recorded}",
+            );
+        }
+    }
+}
+
+/// Nothing after a refusal may touch a file or run a command.
+fn assert_nothing_ran(actual: &[Value]) {
+    for recorded in actual {
+        assert_ne!(recorded["type"], "tool_started", "{recorded}");
+        assert_ne!(recorded["type"], "tool_finished", "{recorded}");
+        assert_ne!(recorded["type"], "effect_intended", "{recorded}");
+        assert_ne!(recorded["type"], "checkpoint_created", "{recorded}");
+    }
+}
+
+/// Event types of each tool call, in order.
+fn events_by_call(actual: &[Value]) -> BTreeMap<String, Vec<&str>> {
+    let mut calls: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for recorded in actual {
+        if let Some(call_id) = recorded.get("tool_call_id").and_then(Value::as_str) {
+            calls
+                .entry(call_id.to_owned())
+                .or_default()
+                .push(recorded["type"].as_str().unwrap());
+        }
+    }
+    calls
+}
+
+#[test]
+fn every_event_round_trips_with_its_type_name_version_and_fields() {
+    let samples = one_of_each_event();
+    assert_eq!(samples.len(), 16);
+    for (name, event, fields) in &samples {
+        assert_eq!(
+            type_name(event),
+            *name,
+            "the sample of `{name}` is another variant"
+        );
+        let recorded = line(event);
+        assert_eq!(recorded["type"], *name);
+        assert_eq!(recorded["v"], 1, "{name}");
+        // The common fields are stored in their documented form, not just round-tripped.
+        assert_eq!(recorded["id"], "01ARZ3NDEKTSV4RRFFQ69G5FAV", "{name}");
+        assert_eq!(recorded["ts"], "2026-12-05T00:00:00Z", "{name}");
+        assert_eq!(recorded["session_id"], "session-1", "{name}");
+        // Outside any task there is no `task_id` key at all, not a `null`.
+        assert_eq!(
+            recorded.get("task_id"),
+            (*name != "session_started").then(|| json!(TASK)).as_ref(),
+            "{name}"
+        );
+
+        let mut recorded_fields: Vec<&str> = recorded
+            .as_object()
+            .expect("JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        recorded_fields.sort_unstable();
+        let mut expected: Vec<&str> = COMMON
+            .iter()
+            .copied()
+            .chain(["type"])
+            .chain(fields.iter().copied())
+            .collect();
+        if *name != "session_started" {
+            expected.push("task_id");
+        }
+        expected.sort_unstable();
+        assert_eq!(recorded_fields, expected, "fields of `{name}`");
+
+        let text = serde_json::to_string(event).expect("serializes");
+        let back: Event = serde_json::from_str(&text).expect("deserializes");
+        assert_eq!(&back, event, "`{name}` does not round-trip");
+    }
+}
+
+#[test]
+fn recorded_values_use_the_documented_spelling() {
+    for (decision, spelled) in [
+        (DecisionKind::Allow, "Allow"),
+        (DecisionKind::AskUser, "AskUser"),
+        (DecisionKind::Deny, "Deny"),
+    ] {
+        assert_eq!(
+            line(&decided(CALL, decision, None, None, None))["decision"],
+            spelled
+        );
+    }
+    let asking = line(&decided(
+        CALL,
+        DecisionKind::AskUser,
+        Some(Risk::Dangerous),
+        None,
+        Some(DIGEST),
+    ));
+    assert_eq!(asking["risk"], "Dangerous");
+    assert_eq!(asking["approval_digest"], DIGEST);
+    let normal = line(&decided(
+        CALL,
+        DecisionKind::AskUser,
+        Some(Risk::Normal),
+        None,
+        Some(DIGEST),
+    ));
+    assert_eq!(normal["risk"], "Normal");
+    for (reason, spelled) in [
+        (DenyReason::OutsideWorkspace, "outside_workspace"),
+        (DenyReason::SensitivePath, "sensitive_path"),
+        (DenyReason::UserDenied, "user_denied"),
+        (DenyReason::SandboxUnavailable, "sandbox_unavailable"),
+    ] {
+        let refused = line(&decided(CALL, DecisionKind::Deny, None, Some(reason), None));
+        assert_eq!(refused["reason"], spelled);
+        // A field that does not apply is left out, not written as `null`.
+        assert!(refused.get("risk").is_none(), "{refused}");
+        assert!(refused.get("approval_digest").is_none(), "{refused}");
+    }
+    assert!(asking.get("reason").is_none(), "{asking}");
+
+    let samples = one_of_each_event();
+    let check = |type_of: &str, field: &str, spelled: &str| {
+        let (_, event, _) = samples
+            .iter()
+            .find(|(name, _, _)| *name == type_of)
+            .expect("sampled");
+        assert_eq!(line(event)[field], spelled, "`{field}` of `{type_of}`");
+    };
+    check("limit_reached", "kind", "steps");
+    check("task_finished", "outcome", "limit_reached");
+    check("task_finished", "kind", "steps");
+    check("tool_finished", "effect", "applied");
+    check("tool_finished", "result_kind", "inline");
+    check("checkpoint_created", "op", "modify");
+    check("error", "kind", "network");
+
+    let ended_in_error = line(&Event::TaskFinished(TaskFinished {
+        outcome: TaskOutcome::Error,
+        kind: Some(TaskEndKind::Error(ProviderErrorKind::InvalidKey)),
+        steps: 1,
+        duration_ms: 5,
+        meta: meta(2),
+    }));
+    assert_eq!(ended_in_error["outcome"], "error");
+    assert_eq!(ended_in_error["kind"], "invalid_key");
+
+    for (code, spelled) in [
+        (ToolErrorCode::InvalidArguments, "invalid_arguments"),
+        (ToolErrorCode::PermissionDenied, "permission_denied"),
+        (ToolErrorCode::Conflict, "conflict"),
+        (ToolErrorCode::SandboxUnavailable, "sandbox_unavailable"),
+    ] {
+        let failed = line(&Event::ToolFinished(ToolFinished {
+            tool_call_id: CALL.to_owned(),
+            is_error: true,
+            error_code: Some(code),
+            effect: None,
+            targets: None,
+            result_kind: ResultKind::Inline,
+            bytes: 0,
+            duration_ms: 4,
+            meta: meta(3),
+        }));
+        assert_eq!(failed["error_code"], spelled);
+        assert!(failed.get("effect").is_none(), "{failed}");
+        assert!(failed.get("targets").is_none(), "{failed}");
+    }
+}
+
+#[test]
+fn reading_requires_a_known_type_and_the_version_field() {
+    let proposal = || proposed(CALL, "read_file", json!({ "path": "a.txt" }));
+    let text = serde_json::to_string(&proposal()).expect("serializes");
+    assert!(serde_json::from_str::<Event>(&text).is_ok());
+
+    let mut without_version = line(&proposal());
+    without_version
+        .as_object_mut()
+        .expect("JSON object")
+        .remove("v");
+    let text = serde_json::to_string(&without_version).expect("serializes");
+    assert!(
+        serde_json::from_str::<Event>(&text).is_err(),
+        "an event without `v` must not be read"
+    );
+
+    let mut unknown_type = line(&proposal());
+    unknown_type["type"] = json!("tool_executed");
+    let text = serde_json::to_string(&unknown_type).expect("serializes");
+    assert!(
+        serde_json::from_str::<Event>(&text).is_err(),
+        "an unknown event type must not be read"
+    );
+}
+
+#[test]
+fn reading_outside_the_workspace_is_refused_without_running() {
+    // Behavior table: a path outside the workspace is refused outright.
+    let recorded = lines(&[
+        proposed(CALL, "read_file", json!({ "path": "../secret.txt" })),
+        decided(
+            CALL,
+            DecisionKind::Deny,
+            None,
+            Some(DenyReason::OutsideWorkspace),
+            None,
+        ),
+    ]);
+    assert_script(
+        &recorded,
+        &[
+            json!({ "type": "tool_proposed", "tool_call_id": CALL, "tool": "read_file", "step": 1, "args": { "path": "../secret.txt" } }),
+            json!({ "type": "permission_decided", "tool_call_id": CALL, "decision": "Deny", "reason": "outside_workspace" }),
+        ],
+    );
+    assert_nothing_ran(&recorded);
+}
+
+#[test]
+fn reading_a_sensitive_file_is_refused_without_running() {
+    // Behavior table: a sensitive path is refused outright, whatever was granted before.
+    let recorded = lines(&[
+        proposed(CALL, "read_file", json!({ "path": ".env" })),
+        decided(
+            CALL,
+            DecisionKind::Deny,
+            None,
+            Some(DenyReason::SensitivePath),
+            None,
+        ),
+    ]);
+    assert_script(
+        &recorded,
+        &[
+            json!({ "type": "tool_proposed", "tool_call_id": CALL, "tool": "read_file", "step": 1, "args": { "path": ".env" } }),
+            json!({ "type": "permission_decided", "tool_call_id": CALL, "decision": "Deny", "reason": "sensitive_path" }),
+        ],
+    );
+    assert_nothing_ran(&recorded);
+}
+
+#[test]
+fn a_dangerous_command_is_asked_about_first_and_the_refusal_is_recorded() {
+    // Behavior table: a dangerous command is confirmed every time; the question
+    // is recorded before the user's answer.
+    let recorded = lines(&[
+        proposed(
+            CALL,
+            "run_command",
+            json!({ "argv": ["rm", "-rf", "./important"] }),
+        ),
+        decided(
+            CALL,
+            DecisionKind::AskUser,
+            Some(Risk::Dangerous),
+            None,
+            Some(DIGEST),
+        ),
+        decided(
+            CALL,
+            DecisionKind::Deny,
+            None,
+            Some(DenyReason::UserDenied),
+            None,
+        ),
+    ]);
+    assert_script(
+        &recorded,
+        &[
+            json!({ "type": "tool_proposed", "tool_call_id": CALL, "tool": "run_command", "step": 1, "args": { "argv": ["rm", "-rf", "./important"] } }),
+            json!({ "type": "permission_decided", "tool_call_id": CALL, "decision": "AskUser", "risk": "Dangerous", "approval_digest": DIGEST }),
+            json!({ "type": "permission_decided", "tool_call_id": CALL, "decision": "Deny", "reason": "user_denied" }),
+        ],
+    );
+    assert_nothing_ran(&recorded);
+}
+
+#[test]
+fn one_call_is_linked_end_to_end_by_its_tool_call_id() {
+    // An approved write, then a read that needs no confirmation.
+    let recorded = lines(&[
+        proposed(
+            CALL,
+            "write_file",
+            json!({ "path": "notes/plan.md", "content": "x" }),
+        ),
+        decided(
+            CALL,
+            DecisionKind::AskUser,
+            Some(Risk::Normal),
+            None,
+            Some(DIGEST),
+        ),
+        decided(CALL, DecisionKind::Allow, None, None, None),
+        Event::CheckpointCreated(CheckpointCreated {
+            tool_call_id: CALL.to_owned(),
+            checkpoint_id: "cp-1".to_owned(),
+            op: CheckpointOp::Modify,
+            meta: meta(4),
+        }),
+        Event::EffectIntended(EffectIntended {
+            tool_call_id: CALL.to_owned(),
+            approval_digest: DIGEST.to_owned(),
+            targets: vec![target(None)],
+            meta: meta(5),
+        }),
+        Event::ToolStarted(ToolStarted {
+            tool_call_id: CALL.to_owned(),
+            meta: meta(6),
+        }),
+        Event::ToolFinished(ToolFinished {
+            tool_call_id: CALL.to_owned(),
+            is_error: false,
+            error_code: None,
+            effect: Some(EffectState::Applied),
+            targets: Some(vec![target(Some("22"))]),
+            result_kind: ResultKind::Inline,
+            bytes: 2,
+            duration_ms: 15,
+            meta: meta(7),
+        }),
+        proposed("call-2", "list_dir", json!({ "path": "." })),
+        decided("call-2", DecisionKind::Allow, None, None, None),
+        Event::ToolStarted(ToolStarted {
+            tool_call_id: "call-2".to_owned(),
+            meta: meta(9),
+        }),
+        Event::ToolFinished(ToolFinished {
+            tool_call_id: "call-2".to_owned(),
+            is_error: false,
+            error_code: None,
+            effect: None,
+            targets: None,
+            result_kind: ResultKind::Trimmed,
+            bytes: 4096,
+            duration_ms: 3,
+            meta: meta(10),
+        }),
+    ]);
+
+    let calls = events_by_call(&recorded);
+    assert_eq!(calls.len(), 2, "every line belongs to one of the two calls");
+    assert_eq!(
+        calls[CALL],
+        [
+            "tool_proposed",
+            "permission_decided",
+            "permission_decided",
+            "checkpoint_created",
+            "effect_intended",
+            "tool_started",
+            "tool_finished",
+        ],
+    );
+    assert_eq!(
+        calls["call-2"],
+        [
+            "tool_proposed",
+            "permission_decided",
+            "tool_started",
+            "tool_finished"
+        ]
+    );
+    assert_eq!(recorded[6]["effect"], "applied");
+}
