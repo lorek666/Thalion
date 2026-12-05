@@ -15,7 +15,7 @@ jobs:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install
       - run: rustc --version
@@ -28,7 +28,7 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install
       - uses: taiki-e/install-action@v2
@@ -41,22 +41,22 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
 
   # Runs once apps/desktop exists (M2). hashFiles is only allowed in step-level `if`.
   i18n:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - if: hashFiles('apps/desktop/package.json') != ''
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
       - if: hashFiles('apps/desktop/package.json') != ''
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
       - if: hashFiles('apps/desktop/package.json') != ''
         run: pnpm install --frozen-lockfile
       - if: hashFiles('apps/desktop/package.json') != ''
@@ -68,5 +68,5 @@ jobs:
   eval-checks:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: python3 evals/test_checks.py
