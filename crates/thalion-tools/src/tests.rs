@@ -279,7 +279,7 @@ async fn small_read_returns_line_numbers_and_records_only_its_task_snapshot() {
         error_or_result.content,
         "     1\tfirst\n     2\tsecond\n\n2 lines total"
     );
-    let path = workspace.path().join("notes.txt");
+    let path = ctx.workspace.join("notes.txt");
     let snapshot = ctx.ledger.get("task-1", &path).unwrap();
     assert_eq!(snapshot.len, 13);
     assert_eq!(
@@ -772,7 +772,10 @@ async fn large_file_can_be_read_in_requested_line_segments_and_is_fully_hashed()
 
     assert!(!read.is_error);
     assert_eq!(read.content, "     1\tfirst\n\n3 lines total");
-    let snapshot = ctx.ledger.get("task-1", &path).unwrap();
+    let snapshot = ctx
+        .ledger
+        .get("task-1", &ctx.workspace.join("paged.txt"))
+        .unwrap();
     assert_eq!(snapshot.len, bytes.len() as u64);
     assert_eq!(snapshot.sha256.len(), 64);
 }
@@ -824,22 +827,22 @@ async fn move_files_authorizes_the_manifest_once_and_preserves_collisions() {
     assert!(checkpoints.iter().any(|entry| entry
         == &format!(
             "checkpoint:Move:{}:task-1",
-            workspace.path().join("source.txt").display()
+            ctx.workspace.join("source.txt").display()
         )));
     assert!(checkpoints.iter().any(|entry| entry
         == &format!(
             "checkpoint:Create:{}:task-1",
-            workspace.path().join("archive").display()
+            ctx.workspace.join("archive").display()
         )));
     assert!(checkpoints.iter().any(|entry| entry
         == &format!(
             "checkpoint:Create:{}:task-1",
-            workspace.path().join("archive/2026").display()
+            ctx.workspace.join("archive/2026").display()
         )));
     assert!(checkpoints.iter().any(|entry| entry
         == &format!(
             "checkpoint:Create:{}:task-1",
-            workspace.path().join("archive/2026/source.txt").display()
+            ctx.workspace.join("archive/2026/source.txt").display()
         )));
     assert_eq!(store.intents.lock().unwrap()[0].tool_call_id, "move");
     assert_eq!(
@@ -929,7 +932,7 @@ async fn registered_writes_record_checkpoint_intent_effect_and_refresh_the_ledge
         [
             format!(
                 "checkpoint:Create:{}:task-1",
-                workspace.path().join("new.txt").display()
+                ctx.workspace.join("new.txt").display()
             ),
             "intent".to_owned(),
             "effect".to_owned()
