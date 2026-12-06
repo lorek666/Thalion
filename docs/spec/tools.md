@@ -34,7 +34,7 @@
 ## 写入方式
 - 顺序：PermissionService（核对 `approval_digest`）→ 建 checkpoint → 记 `effect_intended`（含改动前哈希，fsync）→ 写同目录临时文件 `.<文件名>.thalion-tmp` → fsync → rename 覆盖 → 记结果（`effect` 与改动后哈希）→ 更新读取记录。
 - 保留原文件的权限位、换行符（LF/CRLF）和 UTF-8 BOM。非 UTF-8 文本返回 `binary_file`，M0 不支持。
-- 目标是符号链接时，按指向的真实路径判定权限并写入。
+- 目标在解析时是符号链接时，按指向的真实路径判定权限并写入。提交时最终目录项若被替换成符号链接，原子 `rename` 只替换链接项自身，不解引用或修改链接目标；父目录仍必须通过固定工作区句柄逐组件 no-follow 打开。
 
 ## 工具
 | 工具 | 参数 | 说明 |
