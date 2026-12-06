@@ -202,3 +202,81 @@ async fn interrupted_move_undo_reports_the_retained_entry_and_preserves_both_nam
 async fn interrupted_creation_removal_reports_the_retained_entry_and_preserves_the_occupant() {
     check_retained_undo_entry(false).await;
 }
+
+#[tokio::test]
+async fn interrupted_undo_copy_preserves_its_stage_until_the_user_moves_it() {
+    for copied in [false, true] {
+        let fixture = Fixture::new();
+        let note = fixture.ctx.workspace.join("note");
+        let edited = fixture.ctx.workspace.join("edited-link");
+        fs::write(&note, b"original bytes").unwrap();
+        write_note(&fixture, "write", "edited bytes").await;
+        fs::hard_link(&note, &edited).unwrap();
+        assert_eq!(fixture.store.undo_task("task").unwrap().files_restored, 1);
+        let Fixture {
+            workspace: _workspace,
+            home,
+            ctx,
+            store,
+            ..
+        } = fixture;
+        let root = ctx.workspace.clone();
+        drop(ctx);
+        drop(store);
+
+        let journal = home.path().join("checkpoints/task/journal.jsonl");
+        let log = fs::read_to_string(&journal).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        let starts: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                let frame: Value = serde_json::from_str(line).unwrap();
+                (frame["type"] == "undo_started").then_some((i, frame))
+            })
+            .collect();
+        assert_eq!(
+            starts.len(),
+            2,
+            "expected an intent followed by the synced copy's identity"
+        );
+        let (intent_end, intent) = &starts[0];
+        let (proof_end, proof) = &starts[1];
+        let stage = PathBuf::from(intent["staged"].as_str().unwrap());
+        assert_eq!(stage.parent(), Some(root.as_path()));
+        assert_ne!(stage, note);
+        assert!(intent["expected"].is_null());
+        assert_eq!(proof["staged"], intent["staged"]);
+        assert!(!proof["expected"].is_null());
+        let end = if copied { *proof_end } else { *intent_end };
+        fs::write(&journal, format!("{}\n", lines[..=end].join("\n"))).unwrap();
+        // Recreate a stop during copying, or after the identity was recorded but
+        // before publication. Keep the actual edited inode at the public name.
+        fs::rename(&note, &stage).unwrap();
+        fs::rename(&edited, &note).unwrap();
+        if !copied {
+            fs::write(&stage, b"ori").unwrap();
+        }
+        let content: &[u8] = if copied { b"original bytes" } else { b"ori" };
+        for _ in 0..2 {
+            let store = FileCheckpointStore::open(home.path(), &root).unwrap();
+            let reports = store.recover_interrupted().unwrap();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].state, EffectState::Unknown);
+            assert!(reports[0].targets.contains(&stage));
+            assert!(reports[0].targets.contains(&note));
+            let report = store.undo_file("task", &note).unwrap();
+            assert_eq!(report.files_restored, 0);
+            assert!(report.conflicts.contains(&stage));
+            assert_eq!(fs::read(&note).unwrap(), b"edited bytes");
+            assert_eq!(fs::read(&stage).unwrap(), content);
+        }
+        fs::rename(&stage, root.join("retained-by-user")).unwrap();
+        let store = FileCheckpointStore::open(home.path(), &root).unwrap();
+        let report = store.undo_task("task").unwrap();
+        assert!(report.conflicts.is_empty());
+        assert_eq!(report.files_restored, 1);
+        assert_eq!(fs::read(&note).unwrap(), b"original bytes");
+        assert_eq!(fs::read(root.join("retained-by-user")).unwrap(), content);
+    }
+}

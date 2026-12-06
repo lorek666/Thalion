@@ -275,7 +275,7 @@ impl FileCheckpointStore {
                 }
                 match self.reverse(&action, &dir, &known, previous, |expected, staged| {
                     let attempt = UndoAttempt {
-                        expected: Some(expected.clone()),
+                        expected: expected.cloned(),
                         staged: staged.map(NativePath::from),
                     };
                     if previous == Some(&attempt) {
@@ -347,7 +347,7 @@ impl FileCheckpointStore {
         journal_dir: &Dir,
         known: &BTreeMap<PathBuf, RestoredFile>,
         previous: Option<&UndoAttempt>,
-        start: impl FnOnce(&Stamp, Option<&Path>) -> io::Result<()>,
+        mut start: impl FnMut(Option<&Stamp>, Option<&Path>) -> io::Result<()>,
     ) -> io::Result<Outcome> {
         let workspace = self.workspace();
         let prepared = previous.and_then(|attempt| attempt.expected.as_ref());
@@ -362,7 +362,7 @@ impl FileCheckpointStore {
                     return Ok(Outcome::AlreadyRestored(current));
                 }
                 if previous.is_none() && backup.before.is_none() && current == Stamp::Missing {
-                    start(&current, None)?;
+                    start(Some(&current), None)?;
                     return Ok(Outcome::AlreadyRestored(current));
                 }
                 verify_after(path, &current, after, known)?;
@@ -378,10 +378,13 @@ impl FileCheckpointStore {
                     source.rewind()?;
                     let (parent, name) = workspace.parent_and_name(path)?;
                     let permissions = restored_permissions(&parent, &name, before)?;
+                    let staged = super::super::write_stage_path(path);
+                    // A crash during the copy must leave its exact location discoverable.
+                    start(None, Some(&staged))?;
                     workspace
                         .atomic_write_prepared(
                             path,
-                            &super::super::write_stage_path(path),
+                            &staged,
                             Some(permissions),
                             current.snapshot().as_ref(),
                             |temporary| {
@@ -394,14 +397,14 @@ impl FileCheckpointStore {
                                 if stamp.hash() != before.hash() || self.observe(path)? != current {
                                     return Err(conflict());
                                 }
-                                start(&stamp, None)?;
+                                start(Some(&stamp), Some(&staged))?;
                                 Ok(stamp)
                             },
                         )
                         .map_err(|failure| failure.error)?
                 } else {
                     let staging = path.with_file_name(format!(".thalion-undo-{}", new_tool_id()));
-                    start(&Stamp::Missing, Some(&staging.join(STAGED_ENTRY)))?;
+                    start(Some(&Stamp::Missing), Some(&staging.join(STAGED_ENTRY)))?;
                     self.remove_created(path, &current, &staging)?;
                     Stamp::Missing
                 };
@@ -431,7 +434,7 @@ impl FileCheckpointStore {
                 if inspect_file(&mut file, None)? != moved {
                     return Err(conflict());
                 }
-                start(&moved, Some(&staging.join(STAGED_ENTRY)))?;
+                start(Some(&moved), Some(&staging.join(STAGED_ENTRY)))?;
                 move_preserving_permissions(
                     &workspace, current, source, &metadata, &expected, &staging,
                 )
@@ -451,7 +454,7 @@ impl FileCheckpointStore {
             Action::Directory { path, stamp } => {
                 let current = self.observe(path)?;
                 if current == Stamp::Missing {
-                    start(&Stamp::Missing, None)?;
+                    start(Some(&Stamp::Missing), None)?;
                     return Ok(Outcome::AlreadyRestored(current));
                 }
                 if stamp.as_ref() != Some(&current) || !matches!(current, Stamp::Directory { .. }) {
@@ -464,7 +467,7 @@ impl FileCheckpointStore {
                 if directory.entries()?.next().transpose()?.is_some() {
                     return Ok(Outcome::Kept);
                 }
-                start(&Stamp::Missing, None)?;
+                start(Some(&Stamp::Missing), None)?;
                 match directory.remove_open_dir() {
                     Ok(()) => {
                         sync_directory(&workspace.parent_and_name(path)?.0)?;
