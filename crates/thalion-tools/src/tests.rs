@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use thalion_core::permission::{
     CallOrigin, Decision, DefaultPermissionService, DenyReason, PermissionService, UserAnswer,
+    normalize_path,
 };
 use thalion_core::provider::ToolCall;
 use thalion_core::tool::{
@@ -133,7 +134,8 @@ fn context(workspace: &TempDir, session_id: &str, task_id: &str) -> ToolCtx {
     ToolCtx {
         session_id: session_id.to_owned(),
         task_id: task_id.to_owned(),
-        workspace: workspace.path().to_path_buf(),
+        workspace: normalize_path(workspace.path(), workspace.path())
+            .expect("temporary workspace path should normalize"),
         cancel: CancelToken::new(),
         ledger: Arc::new(ReadLedger::default()),
         checkpoints: Arc::new(RecordingCheckpointStore::default()),
