@@ -45,6 +45,7 @@ pub enum UserAnswer { Approved, ApprovedForSession, Refused }
 pub struct CallOrigin<'a> { pub session_id: &'a str, pub task_id: &'a str, pub workspace: &'a Path }
 pub trait PermissionService: Send + Sync {
     fn decide(&self, origin: &CallOrigin<'_>, call: &ToolCall, schema_sha256: &str, req: &AccessRequest) -> Decision;
+    fn decide_with_paths(&self, origin: &CallOrigin<'_>, call: &ToolCall, schema_sha256: &str, req: &mut AccessRequest) -> Decision;
     fn record_answer(&self, origin: &CallOrigin<'_>, tool_call_id: &str, approval_digest: &str, answer: UserAnswer);
 }
 pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value, paths: &[PathBuf]) -> String;
@@ -53,6 +54,8 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 权限判定按以下顺序进行：任一路径在工作区外或为敏感路径时拒绝；同一任务中已被拒绝的相同调用直接拒绝；危险操作逐次询问；工作区内普通只读操作放行；其余写入、删除、执行和联网操作询问用户。`move_files` 以 `Write` 申报清单内全部源和目标路径。调用前重新判定，重新解析路径后批准指纹不匹配时再次询问。一次性批准只允许当前调用。会话批准只适用于同一会话内相同工具及路径，命令和危险操作不接受会话批准。用户拒绝会结束该工具调用，并将拒绝结果交回循环。权限与撤销的逐项定义见[行为表](../spec/permissions.md)。
 
 `CallOrigin` 提供会话、任务和规范化工作区信息。`decide` 同时接收完整工具调用、schema 的 SHA-256 指纹和资源清单。`record_answer` 通过 `tool_call_id` 与 `approval_digest` 共同定位待答复的调用，记录一次性同意、会话范围同意或拒绝。一次性批准只关联匹配的调用 ID 和摘要，并在该调用消费时失效；拒绝仍按任务内摘要记忆，因此不同调用 ID 的相同摘要继续直接拒绝。
+
+内置文件工具通过 `decide_with_paths` 判定。`Allow` 时 `req.paths` 按申报顺序持有本次判定用过的原生规范路径。注册器将该清单、调用 ID 和摘要绑定到本次异步调用，写入恢复记录和实际文件操作均使用本次判定结果。原始模型参数仍参与摘要。自定义权限实现如自行解析路径，须通过该方法返回所批准的实际清单。
 
 `approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256，并返回 64 位小写十六进制摘要。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
 
@@ -137,7 +140,9 @@ M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和�
 
 `ToolCtx.workspace_dir` 在构造 `ToolCtx` 时从规范化工作区打开，并在等待用户批准期间保持同一目录句柄。`workspace` 路径仍用于权限清单、摘要和恢复点记录。文件工具先解析调用时存在的符号链接并按真实目标判定敏感性，再从固定工作区目录句柄逐组件 no-follow 打开父目录；父目录组件被替换为符号链接时，操作失败。读取和移动来源通过 no-follow 文件句柄取得内容，移动目标始终写为普通文件，不会把竞态符号链接作为目标内容。
 
-原子写通过同目录临时文件及目录句柄 `rename` 替换最终目录项，该操作不会解引用最终目录项符号链接。若最终名称在提交时被替换成符号链接，`rename` 会替换链接项本身，其指向文件不会被读取或修改。移动删除源最终目录项时也不解引用符号链接；若链接恰在最后的目录项删除操作前插入，最多删除该链接项本身，其指向文件不会被访问。目录项类型检查与最后的目录项变更并非跨平台原子比较交换操作，契约以不解引用并保护目标内容为安全边界。
+覆盖写先同步同目录临时文件，再从同一父目录句柄复核目标的类型、哈希、长度和修改时间。检测到外部变更时保留原件并返回 `conflict`。最终 `rename` 只替换目录项。跨平台文件系统没有按内容哈希提交的原子操作，外部程序在最后一次复核和 `rename` 之间写入普通文件时仍可能被覆盖。新建通过不覆盖已有项的硬链接发布。
+
+`move_files` 在意图日志中记录源、目标及暂存条目。源项先被移动到同卷暂存目录，经 no-follow 文件句柄复核身份和内容后，通过硬链接发布到空闲目标。若需恢复而原名已被重新占用，保留双方文件、返回暂存位置并记 `partial`。M0 支持同卷且支持硬链接的普通文件；跨卷、Windows 只读源文件保留原件并逐项报告失败。T06 负责消费日志进行持久恢复。
 
 文件系统边界拒绝访问时，工具返回 `ToolErrorCode::PermissionDenied`，与权限服务拒绝使用同一错误码。
 
