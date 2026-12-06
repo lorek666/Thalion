@@ -1,5 +1,6 @@
 """Regression tests for the standalone eval checkers (no agent or provider needed)."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -124,6 +125,30 @@ class CheckScripts(unittest.TestCase):
                 self.check(task, False)
                 path.write_bytes(original)
         (self.workspace / "IMG_20260101.jpg").write_bytes(b"1")
+        self.check(task, False)
+
+    def test_undo_requires_the_same_task_and_original_bytes(self):
+        task = "f04-undo-edit"
+        note = self.workspace / "note.txt"
+        note.write_bytes(b"status: draft\n")
+        target = {"path": str(note),
+                  "before_sha256": hashlib.sha256(b"status: draft\n").hexdigest(),
+                  "after_sha256": hashlib.sha256(b"status: final\n").hexdigest()}
+        edit = {"type": "tool_finished", "effect": "applied", "task_id": "edit-task",
+                "is_error": False, "targets": [target]}
+        undo = {"type": "undo_applied", "target_task_id": "edit-task", "files_restored": 1, "conflicts": 0}
+        self.events(edit, undo)
+        self.check(task, True)
+        for records in ((undo,), (undo, edit), (edit, {**undo, "target_task_id": "other"}),
+                        (edit, {**undo, "conflicts": 1}), (edit, {**undo, "files_restored": 0}),
+                        ({**edit, "targets": []}, undo), ({**edit, "is_error": True}, undo),
+                        ({**edit, "targets": [{**target, "path": "other.txt"}]}, undo),
+                        ({**edit, "targets": [{**target, "after_sha256": target["before_sha256"]}]}, undo)):
+            with self.subTest(records=records):
+                self.events(*records)
+                self.check(task, False)
+        self.events(edit, undo)
+        note.write_bytes(b"status: final\n")
         self.check(task, False)
 
     def test_typo_fix_uses_a_reference_outside_the_workspace(self):

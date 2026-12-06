@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::fs::{Dir, File as CapFile, Metadata, OpenOptions, Permissions};
 use cap_std::time::SystemTime as CapSystemTime;
 use serde_json::{Value, json};
@@ -132,23 +133,7 @@ impl<'a> WorkspaceFs<'a> {
         }
     }
 
-    fn create_dir(&self, path: &Path) -> io::Result<()> {
-        let (parent, file_name) = self.parent_and_name(path)?;
-        parent.create_dir(file_name)
-    }
-
-    fn atomic_write(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-        permissions: Option<Permissions>,
-        expected: Option<&FileSnapshot>,
-    ) -> io::Result<()> {
-        self.atomic_write_with(path, permissions, expected, |temporary| {
-            temporary.write_all(bytes)
-        })
-    }
-
+    #[cfg(test)]
     fn atomic_write_with<F>(
         &self,
         path: &Path,
@@ -159,34 +144,99 @@ impl<'a> WorkspaceFs<'a> {
     where
         F: FnOnce(&mut CapFile) -> io::Result<()>,
     {
+        let stage = write_stage_path(path);
+        self.atomic_write_prepared(path, &stage, permissions, expected, write_bytes, |_| Ok(()))
+            .map_err(|failure| failure.error)
+    }
+
+    fn atomic_write_prepared<T>(
+        &self,
+        path: &Path,
+        stage: &Path,
+        permissions: Option<Permissions>,
+        expected: Option<&FileSnapshot>,
+        write_bytes: impl FnOnce(&mut CapFile) -> io::Result<()>,
+        before_publish: impl FnOnce(&mut CapFile) -> io::Result<T>,
+    ) -> Result<T, WriteFailure> {
         let (parent, file_name) = self.parent_and_name(path)?;
-        let temporary_name = format!(".thalion-tmp-{}", new_tool_id());
+        let stage_name = Path::new(
+            stage
+                .file_name()
+                .ok_or_else(|| io::Error::other("missing write stage name"))?,
+        );
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create_new(true);
         #[cfg(unix)]
         cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut temporary = parent.open_with(&temporary_name, &options)?;
-
-        let result = (|| {
-            write_bytes(&mut temporary)?;
+        let mut file = parent.open_with(stage_name, &options)?;
+        let publish: io::Result<T> = (|| {
+            write_bytes(&mut file)?;
             if let Some(permissions) = permissions {
-                temporary.set_permissions(permissions)?;
+                file.set_permissions(permissions)?;
             }
-            temporary.sync_all()?;
+            file.sync_all()?;
+            let proof = before_publish(&mut file)?;
             if let Some(expected) = expected {
                 verify_write_target(&parent, &file_name, expected)?;
-                parent.rename(&temporary_name, &parent, file_name)
-            } else {
-                parent.hard_link(&temporary_name, &parent, file_name)?;
-                let _ = parent.remove_file(&temporary_name);
-                Ok(())
             }
+            verify_stage_name(&parent, stage_name, &file)?;
+            if expected.is_some() {
+                parent.rename(stage_name, &parent, file_name)?;
+            } else {
+                parent.hard_link(stage_name, &parent, file_name)?;
+            }
+            Ok(proof)
         })();
-        drop(temporary);
-        if result.is_err() {
-            let _ = parent.remove_file(&temporary_name);
+        let proof = publish.map_err(|error| {
+            if verify_stage_name(&parent, stage_name, &file).is_ok() {
+                let _ = parent.remove_file(stage_name);
+            }
+            WriteFailure::from(error)
+        })?;
+        let finish = || {
+            if expected.is_none() {
+                verify_stage_name(&parent, stage_name, &file)?;
+                parent.remove_file(stage_name)?;
+            }
+            // Make the published name durable before recording success where directory fsync exists.
+            checkpoints::sync_directory(&parent)
+        };
+        finish().map_err(|error| WriteFailure {
+            error,
+            published: true,
+        })?;
+        Ok(proof)
+    }
+}
+
+fn write_stage_path(target: &Path) -> PathBuf {
+    target.with_file_name(format!(
+        "{}{}",
+        checkpoints::WRITE_STAGE_PREFIX,
+        new_tool_id()
+    ))
+}
+
+fn verify_stage_name(parent: &Dir, name: &Path, file: &CapFile) -> io::Result<()> {
+    let named = open_regular(parent, name)?.metadata()?;
+    let written = file.metadata()?;
+    if written.dev() != named.dev() || written.ino() != named.ino() {
+        return Err(io::Error::other("write staging entry was replaced"));
+    }
+    Ok(())
+}
+
+struct WriteFailure {
+    error: io::Error,
+    published: bool,
+}
+
+impl From<io::Error> for WriteFailure {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            published: false,
         }
-        result
     }
 }
 
@@ -715,7 +765,7 @@ impl Tool for MoveFilesTool {
                     EffectTarget {
                         path: to.clone(),
                         before_sha256: None,
-                        after_sha256: None,
+                        after_sha256: Some(snapshot.sha256.clone()),
                     },
                     EffectTarget {
                         path: staging.join(STAGED_ENTRY),
@@ -783,7 +833,7 @@ impl Tool for MoveFilesTool {
         }
 
         let mut moved = Vec::new();
-        let mut created_directories = Vec::new();
+        let mut created_directories = BTreeMap::new();
         let mut partial_targets = Vec::new();
         for ((from, snapshot, metadata, staging), to) in sources.iter().zip(&targets) {
             if ctx.cancel.is_cancelled() {
@@ -807,7 +857,7 @@ impl Tool for MoveFilesTool {
                 }
             }
             match move_preserving_permissions(&workspace, from, to, metadata, snapshot, staging) {
-                Ok(()) => moved.push((from.clone(), to.clone(), snapshot.clone())),
+                Ok(()) => moved.push((from.clone(), to.clone(), snapshot.clone(), staging.clone())),
                 Err(MoveFailure::Unchanged(error))
                     if error.kind() == io::ErrorKind::AlreadyExists =>
                 {
@@ -825,7 +875,7 @@ impl Tool for MoveFilesTool {
         }
         let effect_targets = moved
             .iter()
-            .flat_map(|(from, to, snapshot)| {
+            .flat_map(|(from, to, snapshot, staging)| {
                 [
                     EffectTarget {
                         path: from.clone(),
@@ -837,13 +887,18 @@ impl Tool for MoveFilesTool {
                         before_sha256: None,
                         after_sha256: Some(snapshot.sha256.clone()),
                     },
+                    EffectTarget {
+                        path: staging.join(STAGED_ENTRY),
+                        before_sha256: None,
+                        after_sha256: None,
+                    },
                 ]
             })
             .collect::<Vec<_>>();
         let has_partial = !partial_targets.is_empty();
         let mut effect_targets = effect_targets;
         effect_targets.extend(partial_targets);
-        effect_targets.extend(created_directories.iter().map(|path| EffectTarget {
+        effect_targets.extend(created_directories.keys().map(|path| EffectTarget {
             path: path.clone(),
             before_sha256: None,
             after_sha256: None,
@@ -856,14 +911,15 @@ impl Tool for MoveFilesTool {
             } else {
                 EffectState::Partial
             };
-        if let Err(checkpoint_error) = ctx.checkpoints.log_effect(
-            &ctx.task_id,
-            &Effect {
-                tool_call_id: invocation.0,
-                state,
-                targets: effect_targets,
-            },
-        ) {
+        let effect = Effect {
+            tool_call_id: invocation.0,
+            state,
+            targets: effect_targets,
+        };
+        if let Err(checkpoint_error) =
+            ctx.checkpoints
+                .log_move_effect(&ctx.task_id, &effect, &created_directories)
+        {
             return error(
                 ToolErrorCode::IoError,
                 format!("Could not record move results: {checkpoint_error}"),
@@ -878,7 +934,7 @@ impl Tool for MoveFilesTool {
         lines.extend(
             moved
                 .iter()
-                .map(|(from, to, _)| format!("moved {} -> {}", from.display(), to.display())),
+                .map(|(from, to, _, _)| format!("moved {} -> {}", from.display(), to.display())),
         );
         lines.extend(skipped.iter().map(|(from, to)| {
             format!(
@@ -888,7 +944,7 @@ impl Tool for MoveFilesTool {
             )
         }));
         lines.extend(failures);
-        for (from, to, snapshot) in &moved {
+        for (from, to, snapshot, _) in &moved {
             ctx.ledger.remove(&ctx.task_id, from);
             let mut moved_snapshot = snapshot.clone();
             let modified = workspace
@@ -1390,32 +1446,77 @@ fn persist_write(
                 format!("Could not create restore point: {checkpoint_error}"),
             )
         })?;
-    let before_hash = before.clone();
+    let after_hash = sha256_hex(bytes);
+    let stage = write_stage_path(path);
     let intent = Intent {
         tool: tool.to_owned(),
         tool_call_id: tool_call_id.clone(),
         approval_digest,
-        targets: vec![EffectTarget {
-            path: path.to_path_buf(),
-            before_sha256: before,
-            after_sha256: None,
-        }],
+        targets: vec![
+            EffectTarget {
+                path: path.to_owned(),
+                before_sha256: before.clone(),
+                after_sha256: Some(after_hash.clone()),
+            },
+            EffectTarget {
+                path: stage.clone(),
+                before_sha256: None,
+                after_sha256: None,
+            },
+        ],
     };
     ctx.checkpoints
         .log_intent(&ctx.task_id, &intent)
-        .map_err(|checkpoint_error| {
+        .map_err(|cause| {
             error(
                 ToolErrorCode::IoError,
-                format!("Could not record the intended write: {checkpoint_error}"),
+                format!("Could not record file write intent: {cause}"),
             )
         })?;
-    if ctx.cancel.is_cancelled() {
-        record_no_effect(ctx, &tool_call_id, path, before_hash.clone());
-        return Err(error(ToolErrorCode::Cancelled, "File write was cancelled."));
-    }
-    let write_result = workspace.atomic_write(path, bytes, permissions, expected.as_ref());
-    if let Err(write_error) = write_result {
-        record_no_effect(ctx, &tool_call_id, path, before_hash);
+    let write_result = workspace.atomic_write_prepared(
+        path,
+        &stage,
+        permissions,
+        expected.as_ref(),
+        |temporary| temporary.write_all(bytes),
+        |file| {
+            ctx.checkpoints
+                .log_write_stage(&ctx.task_id, &tool_call_id, &stage, file)
+                .map_err(io::Error::other)?;
+            if ctx.cancel.is_cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "write cancelled",
+                ));
+            }
+            Ok(())
+        },
+    );
+    if let Err(WriteFailure {
+        error: write_error,
+        published,
+    }) = write_result
+    {
+        if published || !matches!(workspace.exists(&stage), Ok(false)) {
+            let effect = Effect {
+                tool_call_id,
+                state: EffectState::Unknown,
+                targets: intent.targets,
+            };
+            let _ = ctx.checkpoints.log_effect(&ctx.task_id, &effect);
+            return Err(error(
+                ToolErrorCode::IoError,
+                format!(
+                    "Uncertain file write; inspect {} and {}: {write_error}",
+                    path.display(),
+                    stage.display()
+                ),
+            ));
+        }
+        record_no_effect(ctx, &tool_call_id, path, before);
+        if write_error.kind() == io::ErrorKind::Interrupted && ctx.cancel.is_cancelled() {
+            return Err(error(ToolErrorCode::Cancelled, "File write was cancelled."));
+        }
         if write_error.kind() == io::ErrorKind::AlreadyExists {
             return Err(error(
                 ToolErrorCode::Conflict,
@@ -1424,7 +1525,6 @@ fn persist_write(
         }
         return Err(io_error(write_error, path));
     }
-    let after_hash = sha256_hex(bytes);
     ctx.checkpoints
         .log_effect(
             &ctx.task_id,
@@ -1433,7 +1533,7 @@ fn persist_write(
                 state: EffectState::Applied,
                 targets: vec![EffectTarget {
                     path: path.to_path_buf(),
-                    before_sha256: before_hash,
+                    before_sha256: before,
                     after_sha256: Some(after_hash),
                 }],
             },
@@ -1535,12 +1635,16 @@ fn missing_directories(workspace: &WorkspaceFs<'_>, target: &Path) -> io::Result
 fn create_missing_directories(
     workspace: &WorkspaceFs<'_>,
     target: &Path,
-    created_directories: &mut Vec<PathBuf>,
+    created_directories: &mut BTreeMap<PathBuf, Option<Metadata>>,
 ) -> io::Result<()> {
     let missing = missing_directories(workspace, target)?;
     for directory in missing.iter().rev() {
-        match workspace.create_dir(directory) {
-            Ok(()) => created_directories.push(directory.clone()),
+        let (parent, name) = workspace.parent_and_name(directory)?;
+        match parent.create_dir(&name) {
+            Ok(()) => {
+                let entry = created_directories.entry(directory.clone()).or_default();
+                *entry = Some(parent.open_dir_nofollow(&name)?.dir_metadata()?);
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if !workspace.metadata(directory)?.is_dir() {
                     return Err(io::Error::new(
@@ -1554,6 +1658,9 @@ fn create_missing_directories(
     }
     Ok(())
 }
+
+mod checkpoints;
+pub use checkpoints::{FileCheckpointStore, RecoveryReport};
 
 mod movement;
 use movement::{MoveFailure, STAGED_ENTRY, move_preserving_permissions};
@@ -1657,7 +1764,9 @@ mod path_security_tests {
         );
         assert!(
             workspace_fs
-                .atomic_write(&resolved, b"replacement", None, Some(&original_snapshot))
+                .atomic_write_with(&resolved, None, Some(&original_snapshot), |temporary| {
+                    temporary.write_all(b"replacement")
+                })
                 .is_err(),
             "atomic writes must stay under the workspace root"
         );

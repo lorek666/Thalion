@@ -1,12 +1,13 @@
 //! The execution-facing contract: what a tool may touch and what it returns.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, Metadata};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -183,8 +184,30 @@ pub trait CheckpointStore: Send + Sync {
     /// Record what a call is about to change, and flush it to disk before
     /// anything changes.
     fn log_intent(&self, task_id: &str, intent: &Intent) -> Result<(), CheckpointError>;
+    /// Bind the synced staging file to a pending write before it is published.
+    /// A store without staging evidence must treat an interrupted publication conservatively.
+    fn log_write_stage(
+        &self,
+        _task_id: &str,
+        _tool_call_id: &str,
+        _path: &Path,
+        _file: &cap_std::fs::File,
+    ) -> Result<(), CheckpointError> {
+        Ok(())
+    }
     /// Record what the same call changed once it finished.
     fn log_effect(&self, task_id: &str, effect: &Effect) -> Result<(), CheckpointError>;
+    /// Record a move result with the directories this invocation created. Each
+    /// observation comes from a no-follow directory handle opened immediately
+    /// after creation. Missing metadata cannot establish ownership for undo.
+    fn log_move_effect(
+        &self,
+        task_id: &str,
+        effect: &Effect,
+        _created_directories: &BTreeMap<PathBuf, Option<Metadata>>,
+    ) -> Result<(), CheckpointError> {
+        self.log_effect(task_id, effect)
+    }
     /// Undo every change the task made.
     fn undo_task(&self, task_id: &str) -> Result<UndoReport, CheckpointError>;
     /// Undo the changes the task made to one file.

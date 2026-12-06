@@ -24,7 +24,7 @@ impl From<io::Error> for MoveFailure {
     }
 }
 
-fn create_staging(parent: &Dir, name: &Path) -> io::Result<Dir> {
+pub(super) fn create_staging(parent: &Dir, name: &Path) -> io::Result<Dir> {
     #[cfg(unix)]
     let builder = {
         use cap_std::fs::DirBuilderExt;
@@ -176,6 +176,7 @@ pub(super) fn move_preserving_permissions(
             Ok(()) => {
                 targets.push(target(from, Some(&expected.sha256), None));
                 targets.push(target(to, None, Some(&expected.sha256)));
+                targets.push(target(&staged_path, None, None));
                 "destination published".to_owned()
             }
             Err(failure) => format!("move failed: {failure:?}"),

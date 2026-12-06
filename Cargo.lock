@@ -1445,6 +1445,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "nix",
+ "serde",
  "serde_json",
  "tempfile",
  "thalion-core",
