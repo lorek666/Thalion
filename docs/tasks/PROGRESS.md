@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M0
-当前优先事项：M0-T06 文件备份与撤销。M0-T05b 命令工具与沙箱已合并。
+当前优先事项：M0-T07 Agent 循环。M0-T06 文件备份与撤销已合并。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -13,14 +13,24 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T04 PermissionService 与工作区白名单 | 已完成；并发审批修复经独立复审通过并合并 | [#10](https://github.com/lorek666/Thalion/pull/10) 最终 head `c83c0b8`，于 2026-12-06 squash 合并为 `dcff8a0`。 |
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 已完成，独立复审通过并 squash 合并 | [#11](https://github.com/lorek666/Thalion/pull/11) `c20b55a` |
 | M0-T05b 命令工具与沙箱（ADR 0009） | 五项验收通过，已 squash 合并 | [#13](https://github.com/lorek666/Thalion/pull/13) `1411d9c` |
-| M0-T06 文件备份与撤销 | 开发任务，基线 `1411d9c` | |
-| M0-T07 Agent 循环与循环上限 | 未开始 | |
+| M0-T06 文件备份与撤销 | 六项验收通过，已 squash 合并 | [#14](https://github.com/lorek666/Thalion/pull/14) `afcb5fd` |
+| M0-T07 Agent 循环与循环上限 | 开发任务，基线 `afcb5fd` | |
 | M0-T08 脱敏日志 | 未开始 | |
 | M0-T09 CLI 与首批 Eval | 未开始 | |
 
 ## 交接
 任务做到一半要停下或换对话时，在这里写（完成后清空）：
-M0-T06 开发分支为 `m0/t06-checkpoints`，工作树为 `work/m0-t06-checkpoints`，基线 `1411d9c8e090a8d55cfa6694fb7b70620922f3fb`。验收见 M0 的六项清单，重点包括真实文件工具的备份与撤销、非 Git 目录批量移动和崩溃恢复。等开发窗口一次性回报 PR、最终 SHA、逐项验收与 CI 后，由负责人独立复审。
+M0-T07 使用 `m0/t07-agent-loop` 和 `work/m0-t07-agent-loop`，基线 `afcb5fde9a6d7c6266fa8399dc0807e9ddb26d13`。开发窗口一次交付 mock Provider 循环、四种上限、Ctrl-C 与只追加历史。完整回报后由负责人独立复审。
+
+## 最近完成：M0-T06 文件备份与撤销
+
+2026-12-07，[PR #14](https://github.com/lorek666/Thalion/pull/14) 的基线为 `1411d9c8e090a8d55cfa6694fb7b70620922f3fb`，最终复审 head `156b6a9a3262d0b881414c511929120ea0a7d173`，squash 合并为 `afcb5fde9a6d7c6266fa8399dc0807e9ddb26d13`。合并树与复审提交一致。六项验收已在 M0 清单勾选，逐项证据在 PR 正文。
+
+负责人在独立 worktree 重跑 Rust 格式、全目标构建、Clippy、全工作区测试（156 通过，0 失败）、依赖许可、判定器（8/8）、秘密扫描夹具（1/1）、Gitleaks（目录及 14 个提交，0 泄漏）和差异检查，均退出 0。最终 [CI](https://github.com/lorek666/Thalion/actions/runs/47672272940) 七项通过，含 macOS、Windows 和 Ubuntu。证据在 `work/evidence/pr14-owner/156b6a9/`。本地契约 `0fcedaf` 记录两个有默认实现的文件身份取证方法，M0 使用文件日志，M1 起建 SQLite 库。
+
+初次复审直接修复跨代同字节文件误认、移动及目录归属、撤销和正向写入暂存、备份隔离与清理、Eval 误通过。最终只读复审在旧单目标日志遇到外部替换时得到 `unknown` 和 1 个冲突，原文件及替换文件均完整。复制 48 MiB 备份中途终止撤销，连续两次重启均报告准确的暂存名和目标，重试保留现场；移开残片后恢复的字节与原件哈希一致。证据在 `work/evidence/pr14-final-review/156b6a9/`。
+
+风险：未决备份可能超过清理目标；目录创建至取得首个句柄、最后复核至文件改名之间仍有并发窗口。Windows 使用文件同步，目录同步在 Unix 执行。测试模拟进程中断，未做物理断电测试。用户可见恢复提示及完整 CLI Eval 由 T09 接入。PR #8 已关闭，内部文档继续只在本地 `docs` 分支维护；M1 前仍需核对 `usage_records.turn` 与 `usage_recorded.step` 及下列契约待办。
 
 ## 最近完成：M0-T05b 命令工具与沙箱
 
