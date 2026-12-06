@@ -169,7 +169,7 @@ impl<'a> WorkspaceFs<'a> {
         #[cfg(unix)]
         cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = parent.open_with(stage_name, &options)?;
-        let publish = (|| {
+        let publish: io::Result<T> = (|| {
             write_bytes(&mut file)?;
             if let Some(permissions) = permissions {
                 file.set_permissions(permissions)?;
