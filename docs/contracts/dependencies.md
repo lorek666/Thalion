@@ -27,8 +27,8 @@
 | rust-i18n | Rust 侧文案 | 全部 | M0 |
 | sha2 | 备份哈希 | core | M0 |
 | dunce | Windows 路径规范化 | core、tools | M0 |
-| walkdir | 遍历目录 | tools | M0 |
-| cap-std | 以目录句柄为边界的安全文件系统访问 | tools | M0 |
+| cap-fs-ext | cap-std 的 no-follow 目录与文件操作扩展 | tools | M0 |
+| cap-std | 以目录句柄为边界的安全文件系统访问 | core、tools | M0 |
 | globset | 敏感文件匹配 | core | M0 |
 | regex | 脱敏规则、危险命令识别 | core | M0 |
 | clap（derive） | 命令行参数 | thalion-cli | M0 |

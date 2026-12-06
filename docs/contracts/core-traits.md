@@ -92,6 +92,7 @@ pub struct ToolCtx {
     pub session_id: String,
     pub task_id: String,
     pub workspace: PathBuf,                      // 已规范化
+    pub workspace_dir: Arc<cap_std::fs::Dir>,    // 已打开并固定的工作区根句柄
     pub cancel: CancelToken,                     // 基于 tokio::sync::watch
     pub ledger: Arc<ReadLedger>,                 // 读取记录
     pub checkpoints: Arc<dyn CheckpointStore>,
@@ -133,6 +134,10 @@ pub struct CancelToken { /* opaque until M0-T07, based on tokio::sync::watch */ 
 ```
 
 M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和方法分别由 T05a、T07 定义。`CheckpointStore` 的五个方法作为当前契约草案，具体实现随撤销任务完成。
+
+`ToolCtx.workspace_dir` 在构造 `ToolCtx` 时从规范化工作区打开，并在等待用户批准期间保持同一目录句柄。文件工具先解析符号链接并按真实目标判定敏感性，再从该目录句柄逐段打开路径，每段均拒绝符号链接；检查后路径组件若被替换为链接，操作会失败。`workspace` 路径仍用于权限清单、摘要和恢复点记录。
+
+文件系统边界拒绝访问时，工具返回 `ToolErrorCode::PermissionDenied`，与权限服务拒绝使用同一错误码。
 
 ## M0-T02 审批记录
 
