@@ -177,6 +177,21 @@ impl<'a> WorkspaceFs<'a> {
         permissions: Option<Permissions>,
         replace_existing: bool,
     ) -> io::Result<()> {
+        self.atomic_write_with(path, permissions, replace_existing, |temporary| {
+            temporary.write_all(bytes)
+        })
+    }
+
+    fn atomic_write_with<F>(
+        &self,
+        path: &Path,
+        permissions: Option<Permissions>,
+        replace_existing: bool,
+        write_bytes: F,
+    ) -> io::Result<()>
+    where
+        F: FnOnce(&mut CapFile) -> io::Result<()>,
+    {
         let (parent, file_name) = self.parent_and_name(path)?;
         let temporary_name = format!(".thalion-tmp-{}", new_tool_id());
         let mut options = OpenOptions::new();
@@ -184,7 +199,7 @@ impl<'a> WorkspaceFs<'a> {
         let mut temporary = parent.open_with(&temporary_name, &options)?;
 
         let result = (|| {
-            temporary.write_all(bytes)?;
+            write_bytes(&mut temporary)?;
             if let Some(permissions) = permissions {
                 temporary.set_permissions(permissions)?;
             }
@@ -197,6 +212,7 @@ impl<'a> WorkspaceFs<'a> {
                 Ok(())
             }
         })();
+        drop(temporary);
         if result.is_err() {
             let _ = parent.remove_file(&temporary_name);
         }
@@ -1611,6 +1627,7 @@ fn with_context(mut result: ToolResult, context: &str) -> ToolResult {
 #[cfg(all(test, unix))]
 mod path_security_tests {
     use std::fs;
+    use std::io::Write;
     use std::path::Path;
 
     use cap_std::{ambient_authority, fs::Dir};
@@ -1739,6 +1756,33 @@ mod path_security_tests {
         assert!(
             opened.is_err(),
             "a replaced parent directory must not redirect access into a sensitive directory"
+        );
+    }
+
+    #[test]
+    fn failed_atomic_write_keeps_the_original_file_and_cleans_up_temporary_file() {
+        let workspace = tempdir().unwrap();
+        let target = workspace.path().join("document.txt");
+        fs::write(&target, b"original contents").unwrap();
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let resolved = normalize_path(Path::new("document.txt"), &root_path).unwrap();
+        let root = Dir::open_ambient_dir(workspace.path(), ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+
+        let write = workspace_fs.atomic_write_with(&resolved, None, true, |temporary| {
+            temporary.write_all(b"partial replacement")?;
+            Err(std::io::Error::other("injected write failure"))
+        });
+
+        assert!(write.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"original contents");
+        assert_eq!(
+            fs::read_dir(workspace.path()).unwrap().count(),
+            1,
+            "failed writes must remove their temporary file"
         );
     }
 }
