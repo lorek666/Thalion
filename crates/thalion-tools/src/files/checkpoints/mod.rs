@@ -209,8 +209,10 @@ impl FileCheckpointStore {
             .ok_or_else(|| denied("invalid checkpoint workspace"))?;
         let canonical_home =
             normalize_path(home, home).ok_or_else(|| denied("invalid checkpoint home"))?;
-        if canonical_home.starts_with(&workspace) {
-            return Err(denied("checkpoint home is inside the workspace").into());
+        if canonical_home.starts_with(&workspace)
+            || workspace.starts_with(canonical_home.join("checkpoints"))
+        {
+            return Err(denied("checkpoint storage overlaps the workspace").into());
         }
         fs::create_dir_all(&canonical_home)?;
         let home_dir = Dir::open_ambient_dir(&canonical_home, ambient_authority())?;

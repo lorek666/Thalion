@@ -1,6 +1,7 @@
 use std::io;
 use std::time::{Duration, SystemTime};
 
+use super::journal::{self, Journal, Record};
 use super::{FileCheckpointStore, sync_directory};
 use thalion_core::tool::EffectState;
 
@@ -24,9 +25,14 @@ impl FileCheckpointStore {
                 Ok::<_, io::Error>(size.saturating_add(len))
             })?;
             total = total.saturating_add(size);
-            let Some(journal) = self.load(&dir, false)? else {
+            // Retention covers the entire application home. It only needs journal
+            // metadata and never opens the files in another workspace.
+            let (records, end) = journal::read(&dir)?;
+            let mut records = records.into_iter();
+            if !matches!(records.next(), Some(Record::Workspace { .. })) {
                 continue;
-            };
+            }
+            let journal = Journal::parse(records.collect(), end)?;
             if journal.calls.iter().any(|call| {
                 call.effect
                     .as_ref()
@@ -50,5 +56,47 @@ impl FileCheckpointStore {
             }
         }
         sync_directory(&self.root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use thalion_core::tool::{CheckpointOp, CheckpointStore};
+
+    #[test]
+    fn opening_a_different_workspace_prunes_expired_backups() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let store = FileCheckpointStore::open(home.path(), first.path()).unwrap();
+        let path = first.path().join("note");
+        fs::write(&path, b"old").unwrap();
+        store
+            .checkpoint("old", &path, CheckpointOp::Modify)
+            .unwrap();
+        drop(store);
+        let task = home.path().join("checkpoints/old");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(task.join("journal.jsonl"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        let _store = FileCheckpointStore::open(home.path(), second.path()).unwrap();
+        assert!(!task.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+
+    #[test]
+    fn checkpoint_storage_cannot_be_selected_as_a_workspace() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("checkpoints");
+        let sub = root.join("another-task");
+        fs::create_dir_all(&sub).unwrap();
+        for path in [&root, &sub] {
+            assert!(FileCheckpointStore::open(home.path(), path).is_err());
+        }
     }
 }
