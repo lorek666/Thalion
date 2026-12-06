@@ -834,11 +834,14 @@ async fn move_files_authorizes_the_manifest_once_and_preserves_collisions() {
             "checkpoint:Create:{}:task-1",
             ctx.workspace.join("archive").display()
         )));
-    assert!(checkpoints.iter().any(|entry| entry
-        == &format!(
-            "checkpoint:Create:{}:task-1",
-            ctx.workspace.join("archive/2026").display()
-        )));
+    assert!(
+        checkpoints.iter().any(|entry| entry
+            == &format!(
+                "checkpoint:Create:{}:task-1",
+                ctx.workspace.join("archive/2026").display()
+            )),
+        "recorded checkpoints: {checkpoints:?}"
+    );
     assert!(checkpoints.iter().any(|entry| entry
         == &format!(
             "checkpoint:Create:{}:task-1",
@@ -947,7 +950,7 @@ async fn registered_writes_record_checkpoint_intent_effect_and_refresh_the_ledge
     assert_eq!(store.effects.lock().unwrap().len(), 1);
     assert!(
         ctx.ledger
-            .get("task-1", &workspace.path().join("new.txt"))
+            .get("task-1", &ctx.workspace.join("new.txt"))
             .is_some()
     );
 }
