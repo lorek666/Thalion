@@ -22,6 +22,8 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 任务做到一半要停下或换对话时，在这里写（完成后清空）：
 M0-T07 使用 `m0/t07-agent-loop` 和 `work/m0-t07-agent-loop`，基线 `afcb5fde9a6d7c6266fa8399dc0807e9ddb26d13`。开发窗口一次交付 mock Provider 循环、四种上限、Ctrl-C 与只追加历史。完整回报后由负责人独立复审。
 
+2026-12-07，负责人核对 OpenAI HTTP 错误和 JSON/SSE 用量转换，裁定 T07 同步透传 `Retry-After` 与实报 `total_tokens`。结果未知的请求超时结束本步，只有已确认可重试的错误才进入退避。预算优先使用实报总量，缺失时用输入加输出。旧版用量事件保持兼容。实现、红绿回归与全新只读复审待交付。见[核心契约](../contracts/core-traits.md#provider-重试与用量)和[循环规格](../spec/agent-loop.md#重试)。
+
 ## 最近完成：M0-T06 文件备份与撤销
 
 2026-12-07，[PR #14](https://github.com/lorek666/Thalion/pull/14) 的基线为 `1411d9c8e090a8d55cfa6694fb7b70620922f3fb`，最终复审 head `156b6a9a3262d0b881414c511929120ea0a7d173`，squash 合并为 `afcb5fde9a6d7c6266fa8399dc0807e9ddb26d13`。合并树与复审提交一致。六项验收已在 M0 清单勾选，逐项证据在 PR 正文。
@@ -83,7 +85,7 @@ PR [#9](https://github.com/lorek666/Thalion/pull/9) 的最终提交为 `3d1cfd8b
 - 环境备注：ZCode 的 mimosa、video-agent-kit 插件每次会话启动都会在仓库根目录生成 `.mimosa/`、`.video_agent/`、`out/`。用户要求这三个目录不上传 GitHub。PR #3 已把规则写进仓库 `.gitignore`（2026-12-05 合并，根目录已确认命中的是仓库规则）。本机 `.git/info/exclude` 里还有同样三条，属于重复，可留可删。
 - 已确认：ADR 0009（沙箱提前到 M0）、agent-loop.md、tools.md（含 `edit_file`）、M0-T09 的 `platforms` 方案。核心契约补充类型随 M0-T02 一起最终确认。
 - 契约：`tasks` 表方案已确认（见 agent-loop.md），M1 建全表时写入 `schema.sql`。
-- M1 前补：崩溃恢复、数据库迁移规则、只读工具能否并发、Provider 重试细节随 T03 核对。M2 前补：`tool_search` 规格、嵌套目录的 AGENTS.md/THALION.md 规则、系统提示版本管理。
+- M1 前补：崩溃恢复、数据库迁移规则、只读工具能否并发。Provider 重试口径已在 T07 裁定，M1 接手前核对该任务的验收证据。M2 前补：`tool_search` 规格、嵌套目录的 AGENTS.md/THALION.md 规则、系统提示版本管理。
 - 借鉴天枢 Agent（只借思路，不拷代码；拷代码前先核许可证并按第 27 条登记）。已纳入 M0：命令改用 argv、改动前后记录与四种结果状态、批准绑定参数指纹、事件版本号、schema 关键字白名单。
 - M1 前：事件日志作为唯一事实源，messages、tasks、审批状态都能从事件重建；回放（不调模型、不重做副作用）与故障注入测试，每个修复配反向验证。
 - M2 前：界面按 `seq` 断线补齐；请求超时视为"结果未知"，不能当失败直接重试。

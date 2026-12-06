@@ -34,6 +34,7 @@ Start → Requesting → Streaming ─┬→ 没有工具调用 → Finished(com
 任意状态 ── 不可重试的错误 ──→ Finished(error)
 ```
 - 每次进入 Requesting 前检查四种上限：步数、时长、token、连续重复调用（取值见 PRD §5.7）。连续重复指同一工具、参数 JSON 规范化后相同，连续 3 次。
+- 每次模型调用的用量只计一次。任务 token 预算优先累加 `Usage.total`，缺失时累加 `input + output`。缓存读写和推理 token 属于明细。加法溢出时饱和到 `u64::MAX`，使上限检查仍然生效。整次调用缺少用量时保留此前累计值，事件中只记录实际收到的用量。
 - M0 同一条回复里的多个工具调用按出现顺序串行执行；只读工具能否并发，M1 前再定。
 - 用户拒绝某个调用不结束任务：拒绝作为 `ToolResult`（`is_error = true`）交回模型，由模型决定下一步。
 
@@ -52,9 +53,10 @@ Start → Requesting → Streaming ─┬→ 没有工具调用 → Finished(com
 - provider 原始停止值到 `StopReason` 的映射在各 Provider 里做。
 
 ## 重试
-- 只在本次请求还没收到任何流事件时重试。已经开始输出后断流不重试：保存已收到的部分（`interrupted`），任务以 `error{network}` 结束。
-- 可重试：`RateLimited`、`Timeout`、`Network`、HTTP 5xx。最多 3 次，间隔 1s、2s、4s；有 `Retry-After` 时按它，超过 30s 就不重试。
-- 不重试：`BadUrl`、`InvalidKey`、`InsufficientBalance`、`Unsupported`、其他 4xx。
+- 收到任一流事件后断流，保存已收到的部分（`interrupted`），按断流规则结束任务。取消和任务时限在等候退避期间同样有效。
+- 首个事件之前，普通限流（429）和仍映射为 `Http` 的 5xx 可重试。`BadUrl`、`InvalidKey`、`InsufficientBalance`（含额度耗尽的 429）、`Unsupported` 和其他永久错误直接结束。HTTP 状态以 Provider 的错误映射为准。
+- `Timeout`、`Network` 单独出现时按结果未知结束。仅当 Provider 能确认请求尚未发出，或服务端明确拒绝处理（例如 HTTP 408）时，才标记相应错误为 `Retryable`。发送后等候响应超时、网关超时（504/524）、成功响应体读取或解析异常均保留原错误类别并结束请求。`Retry-After` 本身不能使这些错误变为可重试。
+- 同一步首次请求后最多重试 3 次。缺少或无法解析 `Retry-After` 时，依次等待 1、2、4 秒。有效提示覆盖本次退避：解析非负整数秒或 HTTP 日期，用响应接收时刻计算日期差，过去的日期取 0。0 到 30 秒（含两端）按提示等待，超过 30 秒直接以原错误结束。大到超出整数表示的有效秒数也超过上限。等待时长和尝试次数由循环统一控制。
 - 工具失败不自动重试，结果交回模型。
 
 ## 取消

@@ -21,10 +21,11 @@ pub struct ModelCapabilities {
 pub enum StreamEvent { TextDelta(String), ToolCall(ToolCall), Usage(Usage), Done(StopReason) }
 
 pub struct Usage { pub input: u64, pub cached_input: u64, pub cache_write_input: u64,
-                   pub output: u64, pub reasoning_output: u64 }
+                   pub output: u64, pub reasoning_output: u64, pub total: Option<u64> }
 
 pub enum ProviderError { BadUrl, InvalidKey, InsufficientBalance, RateLimited, Timeout,
-                         Unsupported(String), Http(u16, String), Network(String) }
+                         Unsupported(String), Http(u16, String), Network(String),
+                         Retryable { source: Box<ProviderError>, retry_after: Option<std::time::Duration> } }
 
 // tool.rs
 #[async_trait]
@@ -60,6 +61,12 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 `approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256，并返回 64 位小写十六进制摘要。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
 
 路径按平台原始表示编码为带类型标签和长度前缀的值。Unix 使用原始字节的小写十六进制，长度按字节计。Windows 使用原始 UTF-16 码元的四位小写十六进制，长度按码元计，并保留未配对代理项，以避免路径有损折叠和拼接歧义。
+
+## Provider 重试与用量
+
+`Provider::stream` 继续使用上面的签名。Provider 在可重试的错误上有服务端等待提示，或需要声明本次超时、网络故障发生在可安全重发的阶段时，使用一层 `Retryable`。`source` 保留原错误分类及原有 `Http` 状态码，事件的 `ProviderErrorKind` 与用户提示均取原类别。`retry_after` 只携带解析后的时长。Provider 负责判断传输阶段，Agent 循环负责调度。可重试条件和时间边界见[循环规格](../spec/agent-loop.md#重试)。
+
+`Usage.total` 保存 Provider 实报的总 token 数。OpenAI 兼容接口的 JSON 回复与 SSE 用量块均取自 `usage.total_tokens`。显式 `0` 保留为 `Some(0)`，缺失或 `null` 读作 `None`。`UsageRecorded` 通过展平 `usage` 输出原有的顶层 `total`，Rust 结构只保留 `Usage.total` 一处来源。有值时顶层只出现一次 `total`，无值时省略。两种旧版 v1 事件均可读回。
 
 ## 事件（events 表 payload，serde tag = "type"）
 `session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`
