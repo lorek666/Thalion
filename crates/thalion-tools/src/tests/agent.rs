@@ -673,8 +673,8 @@ impl Tool for RunningFixture {
 
     fn access(&self, _args: &Value) -> AccessRequest {
         AccessRequest {
-            kind: AccessKind::Read,
-            paths: Vec::new(),
+            kind: AccessKind::Write,
+            paths: vec!["cleaned".into()],
             argv: None,
         }
     }
@@ -751,7 +751,7 @@ async fn cancellation_or_deadline_waits_for_the_running_tools_cleanup() {
                 ("queued", _, true)
             ]
         ));
-        assert!(history.events().iter().any(|event| matches!(event, Event::ToolFinished(done) if done.tool_call_id == "running" && done.error_code == Some(ToolErrorCode::Cancelled))));
+        assert!(history.events().iter().any(|event| matches!(event, Event::ToolFinished(done) if done.tool_call_id == "running" && done.error_code == Some(ToolErrorCode::Cancelled) && done.effect == Some(thalion_core::tool::EffectState::Unknown))));
     }
 }
 

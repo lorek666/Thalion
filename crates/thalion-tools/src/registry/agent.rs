@@ -50,14 +50,11 @@ impl ToolDispatcher for ToolRegistry {
             checkpoints: journal.clone(),
             ..ctx.clone()
         };
+        let journaled_file = self
+            .tools
+            .get(&tool)
+            .is_some_and(|entry| entry.execution == super::Execution::BlockingFile);
         let mut allowed = |digest: &str, kind: AccessKind| {
-            if kind != AccessKind::Read {
-                journal.record_effect(&Effect {
-                    tool_call_id: call_id.clone(),
-                    state: EffectState::NoneApplied,
-                    targets: Vec::new(),
-                });
-            }
             events.emit(|meta| {
                 Event::PermissionDecided(PermissionDecided {
                     tool_call_id: call_id.clone(),
@@ -74,6 +71,19 @@ impl ToolDispatcher for ToolRegistry {
                     meta,
                 })
             });
+            if kind != AccessKind::Read {
+                journal.record_effect(&Effect {
+                    tool_call_id: call_id.clone(),
+                    // File tools persist intent before publishing a change. Other tools
+                    // may have run even when they return no journal evidence.
+                    state: if ctx.cancel.is_cancelled() || journaled_file {
+                        EffectState::NoneApplied
+                    } else {
+                        EffectState::Unknown
+                    },
+                    targets: Vec::new(),
+                });
+            }
             started = Some(tokio::time::Instant::now());
         };
         let (status, kind, bytes, paths) = self
