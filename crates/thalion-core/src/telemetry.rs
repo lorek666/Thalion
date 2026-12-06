@@ -1,6 +1,6 @@
 //! Redaction for values written to logs, traces, and diagnostic exports.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::{Captures, Regex};
@@ -69,16 +69,16 @@ pub fn redact(value: &str, workspace: &Path) -> String {
         .replace_all(&with_masked_env, |captures: &Captures<'_>| {
             format!("{}<ssh-path>", &captures["prefix"])
         });
-    let normalized_workspace = normalize_absolute_path(workspace);
+    let normalized_workspace = normalize_absolute_path(&workspace.to_string_lossy());
     let with_masked_outside_paths =
         absolute_path_pattern.replace_all(&with_masked_ssh, |captures: &Captures<'_>| {
             let prefix = &captures["prefix"];
             let raw_path = &captures["path"];
             let (path, suffix) = trim_path_suffix(raw_path);
-            let is_outside = normalize_absolute_path(Path::new(path)).is_some_and(|path| {
+            let is_outside = normalize_absolute_path(path).is_some_and(|path| {
                 normalized_workspace
                     .as_ref()
-                    .is_none_or(|root| !path.starts_with(root))
+                    .is_none_or(|root| !is_within_workspace(&path, root))
             });
             if is_outside {
                 format!("{prefix}<outside>{suffix}")
@@ -105,23 +105,46 @@ fn pattern(
     cache.get_or_init(|| Regex::new(expression).ok()).as_ref()
 }
 
-fn normalize_absolute_path(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
+fn normalize_absolute_path(path: &str) -> Option<String> {
+    let normalized_separators = path.replace('\\', "/");
+    let bytes = normalized_separators.as_bytes();
+    let is_windows_drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
+    let is_posix = normalized_separators.starts_with('/');
+    if !is_windows_drive && !is_posix {
         return None;
     }
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
+
+    let (root, components) = if is_windows_drive {
+        (
+            normalized_separators[..2].to_ascii_lowercase() + "/",
+            &normalized_separators[3..],
+        )
+    } else {
+        (
+            "/".to_owned(),
+            normalized_separators.trim_start_matches('/'),
+        )
+    };
+    let mut normalized = Vec::new();
+    for component in components.split('/') {
         match component {
-            std::path::Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            std::path::Component::RootDir => normalized.push(component.as_os_str()),
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
+            "" | "." => {}
+            ".." => {
                 normalized.pop();
             }
-            std::path::Component::Normal(part) => normalized.push(part),
+            part => normalized.push(part),
         }
     }
-    Some(normalized)
+    Some(format!("{root}{}", normalized.join("/")))
+}
+
+fn is_within_workspace(path: &str, workspace: &str) -> bool {
+    path == workspace
+        || (workspace == "/" && path.starts_with('/'))
+        || path
+            .strip_prefix(workspace)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 fn trim_path_suffix(path: &str) -> (&str, &str) {
@@ -163,6 +186,30 @@ mod tests {
         assert_eq!(
             redacted,
             "inside: ~/work/project/file.txt\noutside: <outside>\ntraversal: <outside>"
+        );
+
+        let windows_workspace = Path::new(r"C:\Users\alice\work\project");
+        let windows_paths = concat!(
+            r"inside: C:\Users\alice\work\project\file.txt",
+            "\n",
+            r"outside posix: /private/data.txt",
+            "\n",
+            r"outside windows: D:\private\data.txt",
+            "\n",
+            r"traversal: C:\Users\alice\work\project\..\..\private\data.txt"
+        );
+
+        assert_eq!(
+            redact(windows_paths, windows_workspace),
+            concat!(
+                r"inside: ~\work\project\file.txt",
+                "\n",
+                "outside posix: <outside>",
+                "\n",
+                "outside windows: <outside>",
+                "\n",
+                "traversal: <outside>"
+            )
         );
     }
 

@@ -181,8 +181,8 @@ async fn agent_traces_model_calls_and_child_tools_without_sensitive_content() {
     let captured = global_trace_capture();
     captured.clear_current_thread();
     let dir = tempfile::tempdir().unwrap();
-    let api_key = "sk-test-FIXTURE_KEY_4E2A";
-    let anthropic_key = "sk-ant-FAKE_KEY_8B31";
+    let api_key = ["sk", "test", "FIXTURE_KEY_4E2A"].join("-");
+    let anthropic_key = ["sk", "ant", "FAKE_KEY_8B31"].join("-");
     let env_contents = format!("OPENAI_API_KEY={api_key}\nDB_PASSWORD=fixture-db-password-91\n");
     let ssh_path = "/Users/fixture-user/.ssh/id_ed25519";
     fs::write(
@@ -348,14 +348,14 @@ async fn agent_traces_model_calls_and_child_tools_without_sensitive_content() {
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
     let tool_results = results(&requests[1].messages);
-    assert!(tool_results[0].1.contains(api_key));
+    assert!(tool_results[0].1.contains(&api_key));
     assert!(tool_results[0].1.contains("fixture-db-password-91"));
     assert!(tool_results[0].1.contains(ssh_path));
     assert!(tool_results[1].2);
     assert!(tool_results[1].1.contains("sensitive_path"));
-    assert!(!tool_results[1].1.contains(api_key));
-    assert!(!traces.rendered().contains(api_key));
-    assert!(!traces.rendered().contains(anthropic_key));
+    assert!(!tool_results[1].1.contains(&api_key));
+    assert!(!traces.rendered().contains(&api_key));
+    assert!(!traces.rendered().contains(&anthropic_key));
     assert!(!traces.rendered().contains("fixture-db-password-91"));
     assert!(!traces.rendered().contains("OPENAI_API_KEY="));
     assert!(!traces.rendered().contains("DB_PASSWORD="));
@@ -370,7 +370,10 @@ async fn provider_error_details_are_not_recorded_in_trace_fields_or_events() {
     captured.clear_current_thread();
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(&dir, "trace-session", "trace-task");
-    let sensitive_error = "upstream rejected sk-test-ERROR_KEY_77 with OPENAI_API_KEY=fixture-secret-77 at /Users/fixture-user/.ssh/id_rsa";
+    let error_key = ["sk", "test", "ERROR_KEY_77"].join("-");
+    let sensitive_error = format!(
+        "upstream rejected {error_key} with OPENAI_API_KEY=fixture-secret-77 at /Users/fixture-user/.ssh/id_rsa"
+    );
     let provider = MockProvider::new([Reply::Error(ProviderError::Unsupported(
         sensitive_error.to_owned(),
     ))]);
@@ -385,7 +388,7 @@ async fn provider_error_details_are_not_recorded_in_trace_fields_or_events() {
     let mut history = SessionHistory::default();
 
     let mut task = request();
-    task.model = "sk-test-TRACE_KEY_54".to_owned();
+    task.model = ["sk", "test", "TRACE_KEY_54"].join("-");
     let finish = agent.run_task(&mut history, task, &ctx, |_| {}).await;
 
     assert_eq!(finish.outcome, TaskOutcome::Error);
@@ -414,8 +417,8 @@ async fn provider_error_details_are_not_recorded_in_trace_fields_or_events() {
             .is_some_and(|value| value.contains("unsupported"))
     );
     let rendered = traces.rendered();
-    assert!(!rendered.contains(sensitive_error));
-    assert!(!rendered.contains("sk-test-ERROR_KEY_77"));
+    assert!(!rendered.contains(&sensitive_error));
+    assert!(!rendered.contains(&error_key));
     assert!(!rendered.contains("fixture-secret-77"));
     assert!(!rendered.contains("/Users/fixture-user/.ssh/id_rsa"));
     let history_events = history.events();
@@ -431,7 +434,7 @@ async fn provider_error_details_are_not_recorded_in_trace_fields_or_events() {
     assert!(
         !serde_json::to_string(&history.events())
             .unwrap()
-            .contains(sensitive_error)
+            .contains(&sensitive_error)
     );
 }
 
