@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use tokio::time::Instant;
+use tracing::Instrument;
 
 use crate::event::{
     AssistantMessage, ErrorEvent, Event, LimitReached, SessionStarted, TaskFinished, UsageRecorded,
@@ -121,6 +122,19 @@ impl<'a> Agent<'a> {
             let mut response = Response::default();
             let mut specs = self.dispatcher.specs(&ctx.session_id);
             specs.sort_by(|left, right| left.name.cmp(&right.name));
+            let model_span = tracing::info_span!(
+                "model_call",
+                provider = %crate::telemetry::redact(self.provider.id(), &ctx.workspace),
+                model = %crate::telemetry::redact(&request.model, &ctx.workspace),
+                status = tracing::field::Empty,
+                error_kind = tracing::field::Empty,
+                duration_ms = tracing::field::Empty,
+                input_tokens = tracing::field::Empty,
+                output_tokens = tracing::field::Empty,
+                total_tokens = tracing::field::Empty,
+                cache_hit = tracing::field::Empty,
+            );
+            let model_started = Instant::now();
             let result = model::complete(
                 self.provider,
                 ChatRequest {
@@ -135,13 +149,29 @@ impl<'a> Agent<'a> {
                 &events,
                 &mut response,
             )
+            .instrument(model_span.clone())
             .await;
+            let (model_status, model_error_kind) = model_trace_status(&result);
+            let model_duration = millis(model_started.elapsed());
+            model_span.record("status", model_status);
+            model_span.record("error_kind", model_error_kind);
+            model_span.record("duration_ms", model_duration);
+            tracing::debug!(
+                target: "thalion::telemetry",
+                operation = "model_call_finished",
+                status = %model_status,
+                error_kind = %model_error_kind,
+                duration_ms = model_duration,
+            );
             if let Some(usage) = response.usage.take() {
-                tokens = tokens.saturating_add(
-                    usage
-                        .total
-                        .unwrap_or_else(|| usage.input.saturating_add(usage.output)),
-                );
+                let total = usage
+                    .total
+                    .unwrap_or_else(|| usage.input.saturating_add(usage.output));
+                model_span.record("input_tokens", usage.input);
+                model_span.record("output_tokens", usage.output);
+                model_span.record("total_tokens", total);
+                model_span.record("cache_hit", usage.cached_input > 0);
+                tokens = tokens.saturating_add(total);
                 events.emit(|meta| {
                     Event::UsageRecorded(UsageRecorded {
                         step: steps,
@@ -202,21 +232,50 @@ impl<'a> Agent<'a> {
                 if stop.is_none() && repeat.hit(call) {
                     stop = Some(Stop::Repeated);
                 }
-                let result = match stop {
-                    Some(stop) => stop.skipped_tool(),
-                    None => {
-                        tools::execute(
-                            self.dispatcher,
-                            self.permission,
-                            self.approver,
-                            call,
-                            ctx,
-                            &interrupt,
-                            &events,
-                        )
-                        .await
+                let tool_span = tracing::info_span!(
+                    parent: &model_span,
+                    "tool_call",
+                    tool = %crate::telemetry::redact(&call.name, &ctx.workspace),
+                    status = tracing::field::Empty,
+                    error_kind = tracing::field::Empty,
+                    duration_ms = tracing::field::Empty,
+                );
+                let tool_started = Instant::now();
+                let result = async {
+                    match stop {
+                        Some(stop) => stop.skipped_tool(),
+                        None => {
+                            tools::execute(
+                                self.dispatcher,
+                                self.permission,
+                                self.approver,
+                                call,
+                                ctx,
+                                &interrupt,
+                                &events,
+                            )
+                            .await
+                        }
                     }
-                };
+                }
+                .instrument(tool_span.clone())
+                .await;
+                let tool_status = if result.is_error { "error" } else { "success" };
+                let tool_error_kind = result
+                    .error_code
+                    .map(tool_error_kind_name)
+                    .unwrap_or("none");
+                let tool_duration = millis(tool_started.elapsed());
+                tool_span.record("status", tool_status);
+                tool_span.record("error_kind", tool_error_kind);
+                tool_span.record("duration_ms", tool_duration);
+                tracing::debug!(
+                    target: "thalion::telemetry",
+                    operation = "tool_call_finished",
+                    status = %tool_status,
+                    error_kind = %tool_error_kind,
+                    duration_ms = tool_duration,
+                );
                 history.messages.push(tool_message(call, result));
             }
             if let Some(stop) = stop.or_else(|| interrupt.current()) {
@@ -254,6 +313,46 @@ impl<'a> Agent<'a> {
             unreachable!("the finish event was constructed above")
         };
         finish
+    }
+}
+
+fn model_trace_status(result: &Result<StopReason, Stop>) -> (&'static str, &'static str) {
+    match result {
+        Ok(_) => ("success", "none"),
+        Err(Stop::Cancelled) => ("cancelled", "cancelled"),
+        Err(Stop::Duration) => ("error", "timeout"),
+        Err(Stop::Error(kind)) => ("error", provider_error_kind_name(*kind)),
+        Err(_) => ("error", "agent_error"),
+    }
+}
+
+fn provider_error_kind_name(kind: ProviderErrorKind) -> &'static str {
+    match kind {
+        ProviderErrorKind::BadUrl => "bad_url",
+        ProviderErrorKind::InvalidKey => "invalid_key",
+        ProviderErrorKind::InsufficientBalance => "insufficient_balance",
+        ProviderErrorKind::RateLimited => "rate_limited",
+        ProviderErrorKind::Timeout => "timeout",
+        ProviderErrorKind::Unsupported => "unsupported",
+        ProviderErrorKind::Http => "http",
+        ProviderErrorKind::Network => "network",
+    }
+}
+
+fn tool_error_kind_name(kind: ToolErrorCode) -> &'static str {
+    match kind {
+        ToolErrorCode::InvalidArguments => "invalid_arguments",
+        ToolErrorCode::NotFound => "not_found",
+        ToolErrorCode::PermissionDenied => "permission_denied",
+        ToolErrorCode::Conflict => "conflict",
+        ToolErrorCode::NoMatch => "no_match",
+        ToolErrorCode::AmbiguousMatch => "ambiguous_match",
+        ToolErrorCode::BinaryFile => "binary_file",
+        ToolErrorCode::TooLarge => "too_large",
+        ToolErrorCode::Timeout => "timeout",
+        ToolErrorCode::Cancelled => "cancelled",
+        ToolErrorCode::SandboxUnavailable => "sandbox_unavailable",
+        ToolErrorCode::IoError => "io_error",
     }
 }
 
