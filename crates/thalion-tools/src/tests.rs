@@ -838,14 +838,18 @@ async fn move_files_authorizes_the_manifest_once_and_preserves_collisions() {
         checkpoints.iter().any(|entry| entry
             == &format!(
                 "checkpoint:Create:{}:task-1",
-                ctx.workspace.join("archive/2026").display()
+                ctx.workspace.join("archive").join("2026").display()
             )),
         "recorded checkpoints: {checkpoints:?}"
     );
     assert!(checkpoints.iter().any(|entry| entry
         == &format!(
             "checkpoint:Create:{}:task-1",
-            ctx.workspace.join("archive/2026/source.txt").display()
+            ctx.workspace
+                .join("archive")
+                .join("2026")
+                .join("source.txt")
+                .display()
         )));
     assert_eq!(store.intents.lock().unwrap()[0].tool_call_id, "move");
     assert_eq!(
