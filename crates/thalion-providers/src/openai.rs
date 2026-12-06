@@ -1332,8 +1332,7 @@ fn sanitize_sensitive_text(body: &str, api_key: &str) -> String {
     if !api_key.is_empty() {
         text = text.replace(api_key, "[redacted]");
     }
-    let text = text
-        .split_whitespace()
+    text.split_whitespace()
         .map(|token| {
             let trimmed = token.trim_matches(|character: char| {
                 !character.is_ascii_alphanumeric() && character != '-' && character != '_'
@@ -1345,8 +1344,7 @@ fn sanitize_sensitive_text(body: &str, api_key: &str) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join(" ");
-    text
+        .join(" ")
 }
 
 fn map_finish_reason(reason: Option<String>) -> StopReason {
