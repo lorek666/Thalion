@@ -223,17 +223,17 @@ impl ToolRegistry {
         ctx: &ToolCtx,
         permissions: &dyn PermissionService,
     ) -> InvocationStatus {
-        self.invoke_inner(call, ctx, permissions, &mut |_| {})
+        self.invoke_inner(call, ctx, permissions, &mut |_, _| {})
             .await
             .0
     }
 
-    async fn invoke_inner(
+    pub(crate) async fn invoke_inner(
         &self,
         call: ToolCall,
         ctx: &ToolCtx,
         permissions: &dyn PermissionService,
-        allowed: &mut (dyn FnMut(&str) + Send),
+        allowed: &mut (dyn FnMut(&str, thalion_core::tool::AccessKind) + Send),
     ) -> (InvocationStatus, ResultKind, u64, Vec<PathBuf>) {
         let unstarted = |status| (status, ResultKind::Inline, 0, Vec::new());
         let cancelled = || {
@@ -299,7 +299,10 @@ impl ToolRegistry {
                     return cancelled();
                 }
                 let digest = approval_digest(&call.name, &schema_digest, &call.args, &access.paths);
-                allowed(&digest);
+                allowed(&digest, access.kind);
+                if ctx.cancel.is_cancelled() {
+                    return cancelled();
+                }
                 let invocation = ApprovedInvocation {
                     call_id: call.id,
                     digest,

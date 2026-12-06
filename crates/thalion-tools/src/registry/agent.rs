@@ -11,8 +11,8 @@ use thalion_core::event::{
 use thalion_core::permission::{DecisionKind, PermissionService};
 use thalion_core::provider::{ToolCall, ToolSpec};
 use thalion_core::tool::{
-    CheckpointError, CheckpointOp, CheckpointStore, Effect, EffectState, Intent, ToolCtx,
-    UndoReport,
+    AccessKind, CheckpointError, CheckpointOp, CheckpointStore, Effect, EffectState, Intent,
+    ToolCtx, UndoReport,
 };
 
 use super::{InvocationStatus, ToolRegistry};
@@ -50,7 +50,14 @@ impl ToolDispatcher for ToolRegistry {
             checkpoints: journal.clone(),
             ..ctx.clone()
         };
-        let mut allowed = |digest: &str| {
+        let mut allowed = |digest: &str, kind: AccessKind| {
+            if kind != AccessKind::Read {
+                journal.record_effect(&Effect {
+                    tool_call_id: call_id.clone(),
+                    state: EffectState::NoneApplied,
+                    targets: Vec::new(),
+                });
+            }
             events.emit(|meta| {
                 Event::PermissionDecided(PermissionDecided {
                     tool_call_id: call_id.clone(),

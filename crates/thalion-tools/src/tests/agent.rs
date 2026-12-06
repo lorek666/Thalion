@@ -1011,11 +1011,24 @@ async fn cancelling_a_real_file_write_before_publish_preserves_the_original() {
         &Answer(UserAnswer::Approved),
     );
     let mut history = SessionHistory::default();
+    let finish = cancel_at_file_intent(&agent, &mut history, &ctx).await;
+    assert_eq!(fs::read(&note).unwrap(), b"original");
+    assert_eq!(finish.outcome, TaskOutcome::Cancelled);
+    assert_eq!(provider.requests().len(), 1);
+    assert!(history.events().iter().any(|event| matches!(event, Event::ToolFinished(finished)
+        if finished.tool_call_id == "write" && finished.error_code == Some(ToolErrorCode::Cancelled))));
+}
+
+async fn cancel_at_file_intent(
+    agent: &Agent<'_>,
+    history: &mut SessionHistory,
+    ctx: &ToolCtx,
+) -> thalion_core::event::TaskFinished {
     let (intent_recorded, wait_for_intent) = tokio::sync::oneshot::channel();
     let (resume, wait_for_cancel) = std::sync::mpsc::channel();
     let mut intent_recorded = Some(intent_recorded);
     let (finish, ()) = tokio::join!(biased;
-        agent.run_task(&mut history, request(), &ctx, move |event| {
+        agent.run_task(history, request(), ctx, move |event| {
             if matches!(event, Event::EffectIntended(_)) && let Some(recorded) = intent_recorded.take() {
                 recorded.send(()).unwrap();
                 let _ = wait_for_cancel.recv_timeout(Duration::from_secs(2));
@@ -1029,11 +1042,96 @@ async fn cancelling_a_real_file_write_before_publish_preserves_the_original() {
             let _ = resume.send(());
         }
     );
-    assert_eq!(fs::read(&note).unwrap(), b"original");
-    assert_eq!(finish.outcome, TaskOutcome::Cancelled);
-    assert_eq!(provider.requests().len(), 1);
-    assert!(history.events().iter().any(|event| matches!(event, Event::ToolFinished(finished)
-        if finished.tool_call_id == "write" && finished.error_code == Some(ToolErrorCode::Cancelled))));
+    finish
+}
+
+#[tokio::test]
+async fn cancellation_during_move_journaling_returns_cancelled_before_moving_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = context(&dir, "session", "task");
+    fs::write(dir.path().join("source"), b"original").unwrap();
+    fs::write(dir.path().join("another"), b"second").unwrap();
+    let checkpoints = Arc::new(super::RecordingCheckpointStore::default());
+    *checkpoints.cancel_on_intent.lock().unwrap() = Some(ctx.cancel.clone());
+    ctx.checkpoints = checkpoints.clone();
+    let registry = registry();
+    let permissions = DefaultPermissionService::new();
+    let result = result(
+        invoke_approved(
+            &registry,
+            call(
+                "move",
+                "move_files",
+                json!({"moves":[
+            {"from":"source","to":"moved"},
+            {"from":"another","to":"moved2"}
+        ],"on_conflict":"skip"}),
+            ),
+            &ctx,
+            &permissions,
+        )
+        .await,
+    );
+    assert_eq!(result.error_code, Some(ToolErrorCode::Cancelled));
+    assert_eq!(fs::read(dir.path().join("source")).unwrap(), b"original");
+    assert_eq!(fs::read(dir.path().join("another")).unwrap(), b"second");
+    assert!(!dir.path().join("moved").exists());
+    assert!(!dir.path().join("moved2").exists());
+    assert_eq!(
+        checkpoints.effects.lock().unwrap()[0].state,
+        thalion_core::tool::EffectState::NoneApplied
+    );
+}
+
+#[tokio::test]
+async fn unmodified_file_after_a_write_conflict_is_recorded_as_none_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    fs::write(dir.path().join("note"), b"original").unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                proposed(
+                    "write",
+                    "write_file",
+                    json!({"path":"note","content":"changed"}),
+                ),
+                proposed("read", "read_file", json!({"path":"note"})),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let permissions = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permissions,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+    agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+    assert_eq!(fs::read(dir.path().join("note")).unwrap(), b"original");
+    let completed = history
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ToolFinished(done) => Some((done.tool_call_id, done.error_code, done.effect)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        completed,
+        [
+            (
+                "write".into(),
+                Some(ToolErrorCode::Conflict),
+                Some(thalion_core::tool::EffectState::NoneApplied)
+            ),
+            ("read".into(), None, None)
+        ]
+    );
 }
 
 #[tokio::test]

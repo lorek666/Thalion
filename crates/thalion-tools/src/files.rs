@@ -944,6 +944,7 @@ impl Tool for MoveFilesTool {
             )
         }));
         lines.extend(failures);
+        let summary = lines.join("\n");
         for (from, to, snapshot, _) in &moved {
             ctx.ledger.remove(&ctx.task_id, from);
             let mut moved_snapshot = snapshot.clone();
@@ -954,7 +955,11 @@ impl Tool for MoveFilesTool {
             moved_snapshot.set_modified(modified);
             ctx.ledger.record_snapshot(&ctx.task_id, to, moved_snapshot);
         }
-        success(lines.join("\n"))
+        if ctx.cancel.is_cancelled() {
+            error(ToolErrorCode::Cancelled, summary)
+        } else {
+            success(summary)
+        }
     }
 }
 

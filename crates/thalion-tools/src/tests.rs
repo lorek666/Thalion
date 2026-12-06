@@ -24,6 +24,7 @@ struct RecordingCheckpointStore {
     intents: Mutex<Vec<Intent>>,
     effects: Mutex<Vec<Effect>>,
     stage_existed_at_write_intent: Mutex<Vec<bool>>,
+    cancel_on_intent: Mutex<Option<CancelToken>>,
 }
 
 impl CheckpointStore for RecordingCheckpointStore {
@@ -49,6 +50,9 @@ impl CheckpointStore for RecordingCheckpointStore {
         }
         self.sequence.lock().unwrap().push("intent".to_owned());
         self.intents.lock().unwrap().push(intent.clone());
+        if let Some(cancel) = self.cancel_on_intent.lock().unwrap().take() {
+            cancel.cancel();
+        }
         Ok(())
     }
 
@@ -169,6 +173,80 @@ impl Tool for InvalidSchemaTool {
             artifact_id: None,
         }
     }
+}
+
+struct RunCountFixture(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl Tool for RunCountFixture {
+    fn name(&self) -> &str {
+        "run_count_fixture"
+    }
+
+    fn schema(&self) -> Value {
+        json!({"type":"object","properties":{},"required":[],"additionalProperties":false})
+    }
+
+    fn access(&self, _args: &Value) -> AccessRequest {
+        AccessRequest {
+            kind: AccessKind::Write,
+            paths: Vec::new(),
+            argv: None,
+        }
+    }
+
+    async fn run(&self, _args: Value, _ctx: &ToolCtx) -> ToolResult {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ToolResult {
+            content: "ran".into(),
+            is_error: false,
+            error_code: None,
+            artifact_id: None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancellation_after_tool_started_prevents_a_tool_that_ignores_cancellation() {
+    let workspace = tempfile::tempdir().unwrap();
+    let ctx = context(&workspace, "session", "task");
+    let mut registry = registry();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    registry
+        .register(Arc::new(RunCountFixture(runs.clone())))
+        .unwrap();
+    let permissions = DefaultPermissionService::new();
+    let call = call("write", "run_count_fixture", json!({}));
+    let status = registry
+        .invoke_inner(call.clone(), &ctx, &permissions, &mut |_, _| {})
+        .await
+        .0;
+    assert!(matches!(status, InvocationStatus::NeedsApproval { .. }));
+    let InvocationStatus::NeedsApproval {
+        approval_digest, ..
+    } = status
+    else {
+        return;
+    };
+    let origin = CallOrigin {
+        session_id: &ctx.session_id,
+        task_id: &ctx.task_id,
+        workspace: &ctx.workspace,
+    };
+    permissions.record_answer(&origin, &call.id, &approval_digest, UserAnswer::Approved);
+    let status = registry
+        .invoke_inner(call, &ctx, &permissions, &mut |_, _| ctx.cancel.cancel())
+        .await
+        .0;
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(matches!(
+        status,
+        InvocationStatus::Completed(ToolResult {
+            error_code: Some(ToolErrorCode::Cancelled),
+            is_error: true,
+            ..
+        })
+    ));
 }
 
 fn registry() -> ToolRegistry {
