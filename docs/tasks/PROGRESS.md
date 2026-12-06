@@ -24,6 +24,8 @@ M0-T05b 开发分支为 `m0/t05b-command-sandbox`，基线 `c20b55aca4e1ad8e1438
 
 2026-12-06，负责人在 macOS 独立复跑启动对照。无效规则退出 `65`，启动不存在的目标退出 `71`；两例的退出状态、stdout 和 stderr 都与正常启动的对照程序逐字节相同。证据见本机 `work/evidence/m0-t05b-startup-review/comparison.log`。已裁定在 Seatbelt 内使用固定可信启动器及私有启动诊断通道，区分启动失败、目标非零退出及启动结果未知，见[命令沙箱规格](../spec/permissions.md#命令沙箱adr-0009)。原分支继续实现，T05b 五项产品验收均待验证。
 
+同日，负责人在 macOS 27.2.1 独立复测 `wc -l`。根目录无例外、仅加元数据时均收到 `SIGABRT`，精确放行根目录对象的 `file-read-data` 后返回正确行数。受控目录对照中，单独放行目录本身后，一级名称可见，读取子文件和列子目录仍被拒绝。已接受名称可能经命令输出返回所选模型的影响，将例外限定在 macOS 命令沙箱，并在 PRD 和权限规格记录。证据为 `work/evidence/m0-t05b-root-scope-review/comparison.log`。其他 macOS 版本尚未验证，产品回归随 T05b 的 PR 复审。
+
 ## 最近完成：M0-T05a 文件工具
 
 [#11](https://github.com/lorek666/Thalion/pull/11) 的基线为 `dcff8a017d540cc98c0f8bde98c6ed602fc91da9`，最终 head 为 `061fb399d5d738bd7a2eb128eecb578cdce76ec3`，于 2026-12-06 squash 合并为 `c20b55aca4e1ad8e143836c99e471512cf6e4d3c`。负责人和独立只读窗口复验通过，[含三平台在内的七项 CI 检查](https://github.com/lorek666/Thalion/actions/runs/47654059004)全部通过。八项验收的文件行号和红测证据在 PR 正文。
