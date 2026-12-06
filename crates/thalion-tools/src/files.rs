@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -162,12 +162,6 @@ impl<'a> WorkspaceFs<'a> {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         let (parent, file_name) = self.parent_and_name(path)?;
         parent.remove_file(file_name)
-    }
-
-    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
-        let (source_parent, source_name) = self.parent_and_name(from)?;
-        let (target_parent, target_name) = self.parent_and_name(to)?;
-        source_parent.hard_link(source_name, &target_parent, target_name)
     }
 
     fn atomic_write(
@@ -879,7 +873,7 @@ impl Tool for MoveFilesTool {
                 ));
                 continue;
             }
-            match move_preserving_permissions(&workspace, from, to, metadata) {
+            match move_preserving_permissions(&workspace, from, to, metadata, snapshot) {
                 Ok(()) => moved.push((from.clone(), to.clone(), snapshot.clone())),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     skipped.push((from.clone(), to.clone()));
@@ -1561,28 +1555,51 @@ fn move_preserving_permissions(
     from: &Path,
     to: &Path,
     metadata: &Metadata,
+    expected: &FileSnapshot,
 ) -> io::Result<()> {
-    match workspace.hard_link(from, to) {
-        Ok(()) => match workspace.remove_file(from) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let _ = workspace.remove_file(to);
-                Err(error)
-            }
-        },
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            let permissions = metadata.permissions();
-            let source = workspace.open(from)?;
-            workspace.copy_atomically_noclobber(to, source, Some(permissions))?;
-            if let Err(error) = workspace.remove_file(from) {
-                let _ = workspace.remove_file(to);
-                return Err(error);
-            }
-            Ok(())
-        }
-        Err(error) => Err(error),
+    let mut source = workspace.open(from)?;
+    let source_metadata = source.metadata()?;
+    let source_snapshot =
+        snapshot_reader(source.try_clone()?, modified_time(&source_metadata), |_| {})?;
+    if &source_snapshot != expected {
+        return Err(io::Error::other("source changed during move"));
     }
+    source.seek(SeekFrom::Start(0))?;
+
+    workspace.copy_atomically_noclobber(to, source, Some(metadata.permissions()))?;
+
+    let target_snapshot = workspace.metadata(to).and_then(|metadata| {
+        workspace
+            .open(to)
+            .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
+    });
+    if !matches!(
+        &target_snapshot,
+        Ok(snapshot) if snapshot.sha256 == expected.sha256 && snapshot.len == expected.len
+    ) {
+        let _ = workspace.remove_file(to);
+        return Err(target_snapshot
+            .err()
+            .unwrap_or_else(|| io::Error::other("source changed during move")));
+    }
+
+    let current_source = workspace.metadata(from).and_then(|metadata| {
+        workspace
+            .open(from)
+            .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
+    });
+    if !matches!(&current_source, Ok(snapshot) if snapshot == expected) {
+        let _ = workspace.remove_file(to);
+        return Err(current_source
+            .err()
+            .unwrap_or_else(|| io::Error::other("source changed during move")));
+    }
+
+    if let Err(error) = workspace.remove_file(from) {
+        let _ = workspace.remove_file(to);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn success(content: String) -> ToolResult {
@@ -1654,6 +1671,13 @@ mod path_security_tests {
             root: &root,
             root_path: &root_path,
         };
+        let original_metadata = workspace_fs.metadata(&resolved).unwrap();
+        let original_snapshot = super::snapshot_reader(
+            workspace_fs.open(&resolved).unwrap(),
+            super::modified_time(&original_metadata),
+            |_| {},
+        )
+        .unwrap();
         fs::rename(&parent, workspace.path().join("parent-original")).unwrap();
         symlink(outside.path(), &parent).unwrap();
 
@@ -1682,10 +1706,15 @@ mod path_security_tests {
                 .is_err(),
             "atomic writes must stay under the workspace root"
         );
+        let moved = super::move_preserving_permissions(
+            &workspace_fs,
+            &resolved,
+            &workspace.path().join("moved.txt"),
+            &original_metadata,
+            &original_snapshot,
+        );
         assert!(
-            workspace_fs
-                .hard_link(&resolved, &workspace.path().join("moved.txt"))
-                .is_err(),
+            moved.is_err(),
             "file moves must stay under the workspace root"
         );
         assert_eq!(
@@ -1726,6 +1755,92 @@ mod path_security_tests {
             error.error_code,
             Some(ToolErrorCode::PermissionDenied),
             "a replaced file symlink must be reported as a permission denial"
+        );
+    }
+
+    #[test]
+    fn atomic_write_replaces_a_racing_final_symlink_without_following_it() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = tempdir().unwrap();
+        let target = workspace.path().join("document.txt");
+        let sensitive = workspace.path().join(".env");
+        fs::write(&target, b"original contents").unwrap();
+        fs::write(&sensitive, b"secret marker").unwrap();
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let resolved = normalize_path(Path::new("document.txt"), &root_path).unwrap();
+        let root = Dir::open_ambient_dir(workspace.path(), ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+
+        let write = workspace_fs.atomic_write_with(&resolved, None, true, |temporary| {
+            temporary.write_all(b"replacement contents")?;
+            fs::remove_file(&target)?;
+            symlink(".env", &target)?;
+            Ok(())
+        });
+
+        assert!(write.is_ok());
+        assert_eq!(fs::read(&target).unwrap(), b"replacement contents");
+        assert!(
+            !fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&sensitive).unwrap(), b"secret marker");
+    }
+
+    #[test]
+    fn move_does_not_import_a_source_symlink_replaced_after_snapshot() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = tempdir().unwrap();
+        let source = workspace.path().join("source.txt");
+        let target = workspace.path().join("destination.txt");
+        let sensitive = workspace.path().join(".env");
+        fs::write(&source, b"ordinary contents").unwrap();
+        fs::write(&sensitive, b"secret marker").unwrap();
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let resolved_source = normalize_path(Path::new("source.txt"), &root_path).unwrap();
+        let resolved_target = normalize_path(Path::new("destination.txt"), &root_path).unwrap();
+        let root = Dir::open_ambient_dir(workspace.path(), ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+        let metadata = workspace_fs.metadata(&resolved_source).unwrap();
+        let snapshot = super::snapshot_reader(
+            workspace_fs.open(&resolved_source).unwrap(),
+            super::modified_time(&metadata),
+            |_| {},
+        )
+        .unwrap();
+
+        fs::remove_file(&source).unwrap();
+        symlink(".env", &source).unwrap();
+        let moved = super::move_preserving_permissions(
+            &workspace_fs,
+            &resolved_source,
+            &resolved_target,
+            &metadata,
+            &snapshot,
+        );
+
+        assert!(moved.is_err());
+        assert!(!target.exists());
+        assert!(
+            fs::symlink_metadata(&source)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&sensitive).unwrap(), b"secret marker");
+        assert_eq!(
+            snapshot.sha256,
+            thalion_core::tool::sha256_hex(b"ordinary contents")
         );
     }
 
