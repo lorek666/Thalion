@@ -156,24 +156,20 @@ impl PermissionService for DefaultPermissionService {
         schema_sha256: &str,
         req: &AccessRequest,
     ) -> Decision {
-        let Ok(workspace) = canonicalize_path(origin.workspace) else {
-            return Decision::Deny(DenyReason::OutsideWorkspace);
-        };
-        let mut normalized_paths = Vec::with_capacity(req.paths.len());
-        for path in &req.paths {
-            let Some(normalized) = normalize_path(path, &workspace) else {
-                return Decision::Deny(DenyReason::OutsideWorkspace);
-            };
-            if !normalized.starts_with(&workspace) {
-                return Decision::Deny(DenyReason::OutsideWorkspace);
-            }
-            if is_sensitive_path(path) || is_sensitive_path(&normalized) {
-                return Decision::Deny(DenyReason::SensitivePath);
-            }
-            normalized_paths.push(normalized);
-        }
+        self.decide_with_paths(origin, call, schema_sha256, &mut req.clone())
+    }
 
-        let digest = approval_digest(&call.name, schema_sha256, &call.args, &normalized_paths);
+    fn decide_with_paths(
+        &self,
+        origin: &CallOrigin<'_>,
+        call: &ToolCall,
+        schema_sha256: &str,
+        req: &mut AccessRequest,
+    ) -> Decision {
+        if let Err(reason) = resolve_request_paths(origin, req) {
+            return Decision::Deny(reason);
+        }
+        let digest = approval_digest(&call.name, schema_sha256, &call.args, &req.paths);
         let key = CallKey {
             session_id: origin.session_id.to_owned(),
             task_id: origin.task_id.to_owned(),
@@ -231,7 +227,7 @@ impl PermissionService for DefaultPermissionService {
                 &approval_key,
                 call,
                 req.kind,
-                &normalized_paths,
+                &req.paths,
                 risk,
                 digest,
             );
@@ -241,7 +237,7 @@ impl PermissionService for DefaultPermissionService {
             session_id: origin.session_id.to_owned(),
             tool: call.name.clone(),
             kind: req.kind,
-            paths: normalized_paths.clone(),
+            paths: req.paths.clone(),
         };
         if state.session_approvals.contains(&session_grant) {
             return Decision::Allow;
@@ -255,7 +251,7 @@ impl PermissionService for DefaultPermissionService {
             &approval_key,
             call,
             req.kind,
-            &normalized_paths,
+            &req.paths,
             risk,
             digest,
         )
@@ -323,6 +319,25 @@ impl PermissionService for DefaultPermissionService {
     }
 }
 
+fn resolve_request_paths(
+    origin: &CallOrigin<'_>,
+    req: &mut AccessRequest,
+) -> Result<(), DenyReason> {
+    let workspace =
+        canonicalize_path(origin.workspace).map_err(|_| DenyReason::OutsideWorkspace)?;
+    for path in &mut req.paths {
+        let resolved = normalize_path(path, &workspace).ok_or(DenyReason::OutsideWorkspace)?;
+        if !resolved.starts_with(&workspace) {
+            return Err(DenyReason::OutsideWorkspace);
+        }
+        if is_sensitive_path(path) || is_sensitive_path(&resolved) {
+            return Err(DenyReason::SensitivePath);
+        }
+        *path = resolved;
+    }
+    Ok(())
+}
+
 fn ask_user(
     state: &mut PermissionState,
     key: &ApprovalKey,
@@ -349,7 +364,8 @@ fn ask_user(
     }
 }
 
-fn normalize_path(path: &Path, workspace: &Path) -> Option<PathBuf> {
+/// Normalize a workspace-relative or absolute path, resolving existing symlinks.
+pub fn normalize_path(path: &Path, workspace: &Path) -> Option<PathBuf> {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -390,7 +406,8 @@ fn canonicalize_path(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-fn is_sensitive_path(path: &Path) -> bool {
+/// Check whether any path component matches the protected-file rules.
+pub fn is_sensitive_path(path: &Path) -> bool {
     path.components().any(|component| {
         let Component::Normal(name) = component else {
             return false;
@@ -729,6 +746,22 @@ pub trait PermissionService: Send + Sync {
         schema_sha256: &str,
         req: &AccessRequest,
     ) -> Decision;
+    /// Decide and retain the exact native paths used for that decision, in request order.
+    /// Callers may execute only those paths after `Allow`. Implementations with their
+    /// own path resolution must return the paths used to compute their approval digest.
+    fn decide_with_paths(
+        &self,
+        origin: &CallOrigin<'_>,
+        call: &ToolCall,
+        schema_sha256: &str,
+        req: &mut AccessRequest,
+    ) -> Decision {
+        if let Err(reason) = resolve_request_paths(origin, req) {
+            return Decision::Deny(reason);
+        }
+        self.decide(origin, call, schema_sha256, req)
+    }
+
     /// Remember the user's answer for the matching tool call and digest.
     fn record_answer(
         &self,
