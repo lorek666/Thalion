@@ -98,7 +98,7 @@ mod tests {
         let second = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let store = FileCheckpointStore::open(home.path(), first.path()).unwrap();
-        let path = first.path().join("note");
+        let path = store.workspace.join("note");
         fs::write(&path, b"old").unwrap();
         store
             .checkpoint("old", &path, CheckpointOp::Modify)
