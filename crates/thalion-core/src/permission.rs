@@ -17,7 +17,7 @@ use crate::tool::{AccessKind, AccessRequest};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow,
-    /// The user must confirm. `approval_digest` binds the answer to exactly this call.
+    /// The user must confirm. The answer is bound to this call ID and digest.
     AskUser {
         summary_key: String,
         risk: Risk,
@@ -80,8 +80,8 @@ pub struct DefaultPermissionService {
 
 #[derive(Default)]
 struct PermissionState {
-    pending: HashMap<CallKey, PendingApproval>,
-    approved: HashMap<CallKey, PendingApproval>,
+    pending: HashMap<ApprovalKey, PendingApproval>,
+    approved: HashMap<ApprovalKey, PendingApproval>,
     denied: HashSet<CallKey>,
     session_approvals: Vec<SessionGrant>,
 }
@@ -93,10 +93,17 @@ struct CallKey {
     approval_digest: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ApprovalKey {
+    session_id: String,
+    task_id: String,
+    tool_call_id: String,
+    approval_digest: String,
+}
+
 #[derive(Clone)]
 struct PendingApproval {
     session_id: String,
-    tool_call_id: String,
     tool: String,
     paths: Vec<PathBuf>,
     kind: AccessKind,
@@ -172,18 +179,24 @@ impl PermissionService for DefaultPermissionService {
             task_id: origin.task_id.to_owned(),
             approval_digest: digest.clone(),
         };
+        let approval_key = ApprovalKey {
+            session_id: origin.session_id.to_owned(),
+            task_id: origin.task_id.to_owned(),
+            tool_call_id: call.id.clone(),
+            approval_digest: digest.clone(),
+        };
 
         let mut state = self.state();
-        state.pending.retain(|pending_key, approval| {
+        state.pending.retain(|pending_key, _| {
             pending_key.session_id != key.session_id
                 || pending_key.task_id != key.task_id
-                || approval.tool_call_id != call.id
+                || pending_key.tool_call_id != call.id
                 || pending_key.approval_digest == digest
         });
-        state.approved.retain(|approved_key, approval| {
+        state.approved.retain(|approved_key, _| {
             approved_key.session_id != key.session_id
                 || approved_key.task_id != key.task_id
-                || approval.tool_call_id != call.id
+                || approved_key.tool_call_id != call.id
                 || approved_key.approval_digest == digest
         });
         if state.denied.contains(&key) {
@@ -203,23 +216,19 @@ impl PermissionService for DefaultPermissionService {
 
         let approval_matches_call = state
             .approved
-            .get(&key)
-            .is_some_and(|approval| approval.tool_call_id == call.id && approval.kind == req.kind);
+            .get(&approval_key)
+            .is_some_and(|approval| approval.kind == req.kind);
         if approval_matches_call {
-            state.approved.remove(&key);
+            state.approved.remove(&approval_key);
             return Decision::Allow;
         }
-        if state
-            .approved
-            .get(&key)
-            .is_some_and(|approval| approval.tool_call_id == call.id)
-        {
-            state.approved.remove(&key);
+        if state.approved.contains_key(&approval_key) {
+            state.approved.remove(&approval_key);
         }
         if risk == Risk::Dangerous {
             return ask_user(
                 &mut state,
-                &key,
+                &approval_key,
                 call,
                 req.kind,
                 &normalized_paths,
@@ -243,7 +252,7 @@ impl PermissionService for DefaultPermissionService {
 
         ask_user(
             &mut state,
-            &key,
+            &approval_key,
             call,
             req.kind,
             &normalized_paths,
@@ -252,10 +261,17 @@ impl PermissionService for DefaultPermissionService {
         )
     }
 
-    fn record_answer(&self, origin: &CallOrigin<'_>, approval_digest: &str, answer: UserAnswer) {
-        let key = CallKey {
+    fn record_answer(
+        &self,
+        origin: &CallOrigin<'_>,
+        tool_call_id: &str,
+        approval_digest: &str,
+        answer: UserAnswer,
+    ) {
+        let key = ApprovalKey {
             session_id: origin.session_id.to_owned(),
             task_id: origin.task_id.to_owned(),
+            tool_call_id: tool_call_id.to_owned(),
             approval_digest: approval_digest.to_owned(),
         };
         let mut state = self.state();
@@ -287,8 +303,21 @@ impl PermissionService for DefaultPermissionService {
                 }
             }
             UserAnswer::Refused => {
-                state.approved.remove(&key);
-                state.denied.insert(key);
+                state.pending.retain(|pending_key, _| {
+                    pending_key.session_id != key.session_id
+                        || pending_key.task_id != key.task_id
+                        || pending_key.approval_digest != key.approval_digest
+                });
+                state.approved.retain(|approved_key, _| {
+                    approved_key.session_id != key.session_id
+                        || approved_key.task_id != key.task_id
+                        || approved_key.approval_digest != key.approval_digest
+                });
+                state.denied.insert(CallKey {
+                    session_id: key.session_id,
+                    task_id: key.task_id,
+                    approval_digest: key.approval_digest,
+                });
             }
         }
     }
@@ -296,7 +325,7 @@ impl PermissionService for DefaultPermissionService {
 
 fn ask_user(
     state: &mut PermissionState,
-    key: &CallKey,
+    key: &ApprovalKey,
     call: &ToolCall,
     kind: AccessKind,
     paths: &[PathBuf],
@@ -307,7 +336,6 @@ fn ask_user(
         key.clone(),
         PendingApproval {
             session_id: key.session_id.clone(),
-            tool_call_id: call.id.clone(),
             tool: call.name.clone(),
             paths: paths.to_vec(),
             kind,
@@ -701,15 +729,21 @@ pub trait PermissionService: Send + Sync {
         schema_sha256: &str,
         req: &AccessRequest,
     ) -> Decision;
-    /// Remember the user's answer to an `AskUser` decision.
-    fn record_answer(&self, origin: &CallOrigin<'_>, approval_digest: &str, answer: UserAnswer);
+    /// Remember the user's answer for the matching tool call and digest.
+    fn record_answer(
+        &self,
+        origin: &CallOrigin<'_>,
+        tool_call_id: &str,
+        approval_digest: &str,
+        answer: UserAnswer,
+    );
 }
 
-/// Bind an approval to exactly one tool call: the SHA-256 of canonical JSON
-/// holding the tool name, the SHA-256 of the tool schema, the arguments with
-/// sorted keys, and the normalized paths encoded as tagged Unix bytes or
-/// Windows UTF-16 code units. The call id is left out on purpose, so that a
-/// repeated call is recognized.
+/// Compute the SHA-256 digest for a call's content from canonical JSON holding
+/// the tool name, schema digest, arguments with sorted keys, and normalized
+/// paths encoded as tagged Unix bytes or Windows UTF-16 code units. The call ID
+/// is kept separately by `PermissionService`, so equal calls share a digest
+/// while an answer still belongs to its specific call ID.
 pub fn approval_digest(tool: &str, schema_sha256: &str, args: &Value, paths: &[PathBuf]) -> String {
     let mut canonical = String::from("{\"args\":");
     write_sorted_json(args, &mut canonical);

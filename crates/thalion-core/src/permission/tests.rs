@@ -301,6 +301,7 @@ fn assert_network_upload_requires_per_call_confirmation(argv: &[&str]) {
     assert_eq!(risk, Risk::Dangerous, "{argv:?} must be dangerous");
     service.record_answer(
         &workspace.origin("session-1", "task-1"),
+        "upload-1",
         &approval_digest,
         UserAnswer::ApprovedForSession,
     );
@@ -378,6 +379,7 @@ fn denied_workspace_escape_and_sensitive_paths_cannot_be_overridden_by_session_g
     .expect("initial write should require confirmation");
     service.record_answer(
         &workspace.origin("session-1", "task-1"),
+        "write-1",
         &safe_digest,
         UserAnswer::ApprovedForSession,
     );
@@ -588,6 +590,11 @@ fn refusal_for_a_digest_denies_the_same_digest_across_tool_call_ids() {
         "write_file",
         json!({"path":"notes.txt","content":"x"}),
     );
+    let second = call(
+        "call-2",
+        "write_file",
+        json!({"path":"notes.txt","content":"x"}),
+    );
     let digest = ask_digest(decision_for(
         &service,
         &workspace,
@@ -597,8 +604,20 @@ fn refusal_for_a_digest_denies_the_same_digest_across_tool_call_ids() {
         None,
     ))
     .expect("write should require confirmation");
+    assert_eq!(
+        ask_digest(decision_for(
+            &service,
+            &workspace,
+            &second,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        )),
+        Some(digest.clone())
+    );
     service.record_answer(
         &workspace.origin("session-1", "task-1"),
+        &original.id,
         &digest,
         UserAnswer::Refused,
     );
@@ -607,17 +626,139 @@ fn refusal_for_a_digest_denies_the_same_digest_across_tool_call_ids() {
         decision_for(
             &service,
             &workspace,
-            &call(
-                "call-2",
-                "write_file",
-                json!({"path":"notes.txt","content":"x"})
-            ),
+            &second,
             AccessKind::Write,
             std::slice::from_ref(&path),
             None,
         ),
         Decision::Deny(DenyReason::UserDenied)
     );
+}
+
+#[test]
+fn concurrent_same_digest_approvals_follow_the_answered_call_id() {
+    let workspace = Workspace::new();
+    let service = DefaultPermissionService::with_sandbox_available(true);
+    let path = workspace.root.join("notes.txt");
+    let first = call(
+        "call-a",
+        "write_file",
+        json!({"path":"notes.txt","content":"x"}),
+    );
+    let second = call(
+        "call-b",
+        "write_file",
+        json!({"path":"notes.txt","content":"x"}),
+    );
+    let first_digest = ask_digest(decision_for(
+        &service,
+        &workspace,
+        &first,
+        AccessKind::Write,
+        std::slice::from_ref(&path),
+        None,
+    ))
+    .expect("first write should require confirmation");
+    let second_digest = ask_digest(decision_for(
+        &service,
+        &workspace,
+        &second,
+        AccessKind::Write,
+        std::slice::from_ref(&path),
+        None,
+    ))
+    .expect("second write should require confirmation");
+    assert_eq!(first_digest, second_digest);
+
+    service.record_answer(
+        &workspace.origin("session-1", "task-1"),
+        "stale-call",
+        &first_digest,
+        UserAnswer::Approved,
+    );
+    assert!(matches!(
+        decision_for(
+            &service,
+            &workspace,
+            &first,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::AskUser { .. }
+    ));
+    assert!(matches!(
+        decision_for(
+            &service,
+            &workspace,
+            &second,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::AskUser { .. }
+    ));
+
+    service.record_answer(
+        &workspace.origin("session-1", "task-1"),
+        &first.id,
+        &first_digest,
+        UserAnswer::Approved,
+    );
+
+    assert_eq!(
+        decision_for(
+            &service,
+            &workspace,
+            &first,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::Allow,
+        "the first answer must authorize the first call"
+    );
+    assert!(matches!(
+        decision_for(
+            &service,
+            &workspace,
+            &second,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::AskUser { .. }
+    ));
+
+    service.record_answer(
+        &workspace.origin("session-1", "task-1"),
+        &second.id,
+        &second_digest,
+        UserAnswer::Approved,
+    );
+    assert_eq!(
+        decision_for(
+            &service,
+            &workspace,
+            &second,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::Allow,
+        "the second answer must authorize the second call"
+    );
+    assert!(matches!(
+        decision_for(
+            &service,
+            &workspace,
+            &second,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::AskUser { .. }
+    ));
 }
 
 #[test]
@@ -641,6 +782,7 @@ fn one_time_approval_is_bound_to_the_approved_call_id() {
     .expect("write should require confirmation");
     service.record_answer(
         &workspace.origin("session-1", "task-1"),
+        &original.id,
         &digest,
         UserAnswer::Approved,
     );
@@ -724,6 +866,7 @@ fn one_time_approval_allows_the_original_call_once() {
     .expect("write should require confirmation");
     service.record_answer(
         &workspace.origin("session-1", "task-1"),
+        &original.id,
         &digest,
         UserAnswer::Approved,
     );
@@ -773,6 +916,7 @@ fn changed_arguments_invalidate_an_unconsumed_approval_for_the_same_call() {
     .expect("write should require confirmation");
     service.record_answer(
         &workspace.origin("session-1", "task-1"),
+        "stable-call",
         &digest,
         UserAnswer::Approved,
     );
@@ -826,6 +970,7 @@ fn dangerous_calls_remain_per_call_after_a_session_answer() {
     assert_eq!(risk, Risk::Dangerous);
     service.record_answer(
         &workspace.origin("session-1", "task-1"),
+        &command.id,
         &digest,
         UserAnswer::ApprovedForSession,
     );
