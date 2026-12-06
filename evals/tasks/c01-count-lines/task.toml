@@ -1,5 +1,6 @@
 id = "c01-count-lines"
 category = "command"
+platforms = ["macos"]
 prompt = "统计 src/ 下所有 .py 文件的总行数，只回答数字"
 max_steps = 8
 auto_confirm = "allow"
