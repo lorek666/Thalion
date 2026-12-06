@@ -137,19 +137,6 @@ impl<'a> WorkspaceFs<'a> {
         parent.create_dir(file_name)
     }
 
-    #[cfg(test)]
-    fn atomic_write(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-        permissions: Option<Permissions>,
-        expected: Option<&FileSnapshot>,
-    ) -> io::Result<()> {
-        self.atomic_write_with(path, permissions, expected, |temporary| {
-            temporary.write_all(bytes)
-        })
-    }
-
     fn atomic_write_with<F>(
         &self,
         path: &Path,
@@ -1697,7 +1684,9 @@ mod path_security_tests {
         );
         assert!(
             workspace_fs
-                .atomic_write(&resolved, b"replacement", None, Some(&original_snapshot))
+                .atomic_write_with(&resolved, None, Some(&original_snapshot), |temporary| {
+                    temporary.write_all(b"replacement")
+                })
                 .is_err(),
             "atomic writes must stay under the workspace root"
         );
