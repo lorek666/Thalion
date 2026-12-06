@@ -10,6 +10,8 @@ use crate::registry::{ToolRegistry, error_result};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod redaction;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::resolve_program;
 
 pub(crate) const NAME: &str = "run_command";
@@ -69,6 +71,10 @@ impl Tool for RunCommandTool {
         #[cfg(target_os = "macos")]
         return macos::run(&self.launcher, &self.runtime, args, ctx)
             .await
+            .map(|result| ToolResult {
+                content: redaction::redact(result.content),
+                ..result
+            })
             .unwrap_or_else(|(code, message)| error_result(code, message.to_owned()));
         #[cfg(not(target_os = "macos"))]
         {

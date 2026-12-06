@@ -1,4 +1,4 @@
-use super::{OUTPUT_LIMIT, profile, sandbox_command, supervise};
+use super::{OUTPUT_LIMIT, ProcessGroup, UNKNOWN, profile, sandbox_command, supervise};
 use std::{fs, io, time::Duration};
 use thalion_core::tool::{CancelToken, ToolErrorCode};
 
@@ -54,6 +54,45 @@ async fn interrupted_start_confirmation_reaps_descendants_and_does_not_retry() -
     assert_eq!(fs::read(root.join("executions"))?, b"x");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!root.join("late").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_exit_reaps_background_output_writers_before_draining() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let rules = profile(&root, &root, "/bin/bash".as_ref())
+        .map_err(|(_, message)| io::Error::other(message))?;
+    let mut command = sandbox_command(&rules);
+    command.current_dir(&root).args([
+        "/bin/bash", "-c",
+        "printf 'READY\\nSTARTED\\n' >&2; (sleep 3; touch late) 2>&1 & printf done; printf 'EXIT 7\\n' >&2; exit 7",
+    ]);
+    let result = supervise(command, Duration::from_secs(2), &CancelToken::new()).await;
+    assert_eq!(result, Ok("exit_code: 7\ndone".to_owned()));
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    assert!(!root.join("late").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_live_member_prevents_acknowledging_a_denied_group_signal() -> io::Result<()> {
+    let mut child = tokio::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut group = ProcessGroup::new(&child).map_err(|(_, message)| io::Error::other(message))?;
+    let result = group
+        .check_signal_result(Err(nix::errno::Errno::EPERM))
+        .await;
+    group
+        .signal(nix::sys::signal::Signal::SIGKILL)
+        .await
+        .map_err(|(_, message)| io::Error::other(message))?;
+    child.wait().await?;
+    group.armed = false;
+    assert_eq!(result, Err(UNKNOWN));
     Ok(())
 }
 

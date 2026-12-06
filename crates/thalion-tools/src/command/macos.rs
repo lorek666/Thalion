@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use nix::errno::Errno;
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use serde_json::Value;
 use thalion_core::permission::is_sensitive_path;
 use thalion_core::tool::{
@@ -124,8 +127,8 @@ pub(super) async fn run(
         .first()
         .filter(|program| resolve_program(program, workspace).as_ref() == Some(program))
         .ok_or(UNAVAILABLE)?;
-    let temporary = TaskDirectory::new(runtime, workspace, &ctx.task_id)?;
-    let profile = profile(workspace, &temporary.0, &launcher)?;
+    let mut temporary = TaskDirectory::new(runtime, workspace, &ctx.task_id)?;
+    let profile = profile(workspace, &temporary.path, &launcher)?;
     let mut command = sandbox_command(&profile);
     command
         .arg(&launcher)
@@ -133,8 +136,8 @@ pub(super) async fn run(
         .arg(program)
         .args(&argv[1..])
         .current_dir(cwd)
-        .env("HOME", &temporary.0)
-        .env("TMPDIR", &temporary.0);
+        .env("HOME", &temporary.path)
+        .env("TMPDIR", &temporary.path);
     let timeout = Duration::from_secs(args["timeout_s"].as_u64().unwrap_or(60));
     ctx.checkpoints
         .log_intent(
@@ -163,6 +166,12 @@ pub(super) async fn run(
             },
         )
         .map_err(|_| UNKNOWN)?;
+    temporary.cleanup().map_err(|_| {
+        (
+            ToolErrorCode::IoError,
+            "Could not remove the private command directory. Do not repeat the command.",
+        )
+    })?;
     result.map(|content| ToolResult {
         content,
         is_error: false,
@@ -171,7 +180,10 @@ pub(super) async fn run(
     })
 }
 
-struct TaskDirectory(PathBuf);
+struct TaskDirectory {
+    path: PathBuf,
+    cleaned: bool,
+}
 
 impl TaskDirectory {
     fn new(runtime: &Path, workspace: &Path, task: &str) -> Result<Self, Failure> {
@@ -207,13 +219,54 @@ impl TaskDirectory {
         }
         let path = parent.join(task);
         builder.create(&path).map_err(|_| failed)?;
-        Ok(Self(path))
+        Ok(Self {
+            path,
+            cleaned: false,
+        })
+    }
+
+    fn cleanup(&mut self) -> io::Result<()> {
+        self.remove_private_tree()?;
+        self.cleaned = true;
+        Ok(())
+    }
+
+    fn remove_private_tree(&self) -> io::Result<()> {
+        match fs::remove_dir_all(&self.path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(error) => return Err(error),
+        }
+        // A command may leave unreadable directories. Restore access only on
+        // directories inside the private tree, including the task root itself.
+        use cap_fs_ext::DirExt;
+        use cap_std::fs::{Dir, Permissions, PermissionsExt as _};
+        let parent = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let task = self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let parent = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
+        let open_private = |dir: &Dir, name: &std::ffi::OsStr| -> io::Result<Dir> {
+            dir.set_symlink_permissions(name, Permissions::from_mode(0o700))?;
+            dir.open_dir_nofollow(name)
+        };
+        let mut pending = vec![open_private(&parent, task)?];
+        while let Some(directory) = pending.pop() {
+            for entry in directory.entries()? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    pending.push(open_private(&directory, &entry.file_name())?);
+                }
+            }
+        }
+        parent.remove_dir_all(task)
     }
 }
 
 impl Drop for TaskDirectory {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if !self.cleaned {
+            let _ = self.remove_private_tree();
+        }
     }
 }
 
@@ -306,30 +359,56 @@ async fn supervise(
     let deadline = tokio::time::Instant::now() + timeout;
     let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
     // Keep the leader unreaped until signals have been sent to its group.
-    let mut group = ProcessGroup(child.id().ok_or(UNKNOWN)?);
+    let mut group = ProcessGroup::new(&child)?;
     let control = child.stderr.take().ok_or(UNKNOWN)?;
     let output = child.stdout.take().ok_or(UNKNOWN)?;
+    let status = read_status(control);
+    let output = read_output(output);
+    tokio::pin!(status, output);
+    let mut drained = None;
+    // An ordinary background process may still own stdout after the target exits.
+    // Keep draining while it runs, but take the terminal decision from its launcher.
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => Err((ToolErrorCode::Cancelled, "Command was cancelled.")),
         () = tokio::time::sleep_until(deadline) => Err((ToolErrorCode::Timeout, "Command timed out.")),
-        result = async { tokio::try_join!(read_status(control), read_output(output)) } => result,
+        result = async {
+            tokio::select! {
+                result = &mut status => result,
+                result = &mut output => {
+                    drained = Some(result?);
+                    status.await
+                }
+            }
+        } => result,
     };
-    if matches!(
+    let term = if matches!(
         result,
         Err((
             ToolErrorCode::Cancelled | ToolErrorCode::Timeout | ToolErrorCode::IoError,
             _
         ))
     ) {
-        group.signal("TERM");
+        let term = group.signal(Signal::SIGTERM).await.map(|_| ());
         tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    // Also stop any background descendants after an otherwise normal exit.
-    group.signal("KILL");
-    child.wait().await.map_err(|_| UNKNOWN)?;
-    group.0 = 0;
-    let (exit_code, (output, truncated)) = result?;
+        term
+    } else {
+        Ok(())
+    };
+    group.kill_remaining().await?;
+    tokio::time::timeout(CLEANUP_LIMIT, child.wait())
+        .await
+        .map_err(|_| UNKNOWN)?
+        .map_err(|_| UNKNOWN)?;
+    group.armed = false;
+    term?;
+    let exit_code = result?;
+    let (output, truncated) = match drained {
+        Some(completed) => completed,
+        None => tokio::time::timeout(CLEANUP_LIMIT, output)
+            .await
+            .map_err(|_| UNKNOWN)??,
+    };
     let output = decode_output(&output, truncated);
     let truncated = truncated || output.len() > OUTPUT_LIMIT;
     let mut keep = output.len().min(OUTPUT_LIMIT);
@@ -345,26 +424,82 @@ async fn supervise(
     Ok(format!("exit_code: {exit_code}\n{truncation}{output}"))
 }
 
-struct ProcessGroup(u32);
+struct ProcessGroup {
+    id: Pid,
+    armed: bool,
+}
+
+const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
 
 impl ProcessGroup {
-    fn signal(&self, signal: &str) {
-        let _ = std::process::Command::new("/bin/kill")
-            .arg(format!("-{signal}"))
-            .arg("--")
-            .arg(format!("-{}", self.0))
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    fn new(leader: &tokio::process::Child) -> Result<Self, Failure> {
+        let id = leader
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .ok_or(UNKNOWN)?;
+        Ok(Self {
+            id: Pid::from_raw(id),
+            armed: true,
+        })
+    }
+
+    async fn kill_remaining(&self) -> Result<(), Failure> {
+        // A fork already in progress can add a member just after group delivery.
+        // Keep the leader unreaped until the kernel reports no signalable members.
+        tokio::time::timeout(CLEANUP_LIMIT, async {
+            while self.signal(Signal::SIGKILL).await? {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| UNKNOWN)?
+    }
+
+    /// Returns true if the kernel delivered the signal to a group member.
+    async fn signal(&self, signal: Signal) -> Result<bool, Failure> {
+        self.check_signal_result(killpg(self.id, signal)).await
+    }
+
+    async fn check_signal_result(&self, sent: nix::Result<()>) -> Result<bool, Failure> {
+        match sent {
+            Ok(()) => return Ok(true),
+            Err(Errno::ESRCH) => return Ok(false),
+            Err(Errno::EPERM) => {}
+            Err(_) => return Err(UNKNOWN),
+        }
+        // Darwin can reject killpg when the only remaining group members are
+        // zombies. The unreaped leader pins the group ID during this check.
+        let list = tokio::time::timeout(
+            CLEANUP_LIMIT,
+            Command::new("/bin/ps")
+                .args(["-g", &self.id.to_string(), "-o", "state="])
+                .env_clear()
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| UNKNOWN)?
+        .map_err(|_| UNKNOWN)?;
+        let states = std::str::from_utf8(&list.stdout).map_err(|_| UNKNOWN)?;
+        if list.status.success()
+            && !states.trim().is_empty()
+            && states
+                .split_whitespace()
+                .all(|state| state.starts_with('Z'))
+        {
+            Ok(false)
+        } else {
+            Err(UNKNOWN)
+        }
     }
 }
 
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
-        if self.0 != 0 {
-            self.signal("KILL");
+        if self.armed {
+            let _ = killpg(self.id, Signal::SIGKILL);
         }
     }
 }

@@ -154,6 +154,10 @@ fn as_path(path: &Path) -> io::Result<&str> {
         .ok_or_else(|| io::Error::other("test path is not UTF-8"))
 }
 
+#[cfg(target_os = "macos")]
+#[path = "run_command/redaction.rs"]
+mod redaction;
+
 #[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn unsupported_platform_denies_even_when_program_does_not_exist() -> io::Result<()> {
@@ -409,6 +413,34 @@ mod macos {
         assert_ne!(original_digest, changed_digest);
         assert!(!fixture.ctx.workspace.join("original-ran").exists());
         assert!(!fixture.ctx.workspace.join("changed-ran").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn private_task_home_is_cleaned_even_with_locked_directories() -> io::Result<()> {
+        let fixture = Fixture::new()?;
+        let outside = fixture.ctx.workspace.join("preserved");
+        fs::write(&outside, b"unchanged")?;
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o400))?;
+        let result = fixture.run(command(&[
+            "/bin/bash", "-c",
+            r#"mkdir "$HOME/locked" && touch "$HOME/locked/data" && ln -s "$PWD/preserved" "$HOME/locked/link" && chmod 000 "$HOME/locked""#,
+        ])).await?;
+        assert_eq!(result.content, "exit_code: 0\n");
+        assert!(
+            !fixture
+                .home
+                .path()
+                .join("sandbox")
+                .join(&fixture.ctx.task_id)
+                .exists()
+        );
+        assert_eq!(fs::read(&outside)?, b"unchanged");
+        assert_eq!(fs::metadata(&outside)?.permissions().mode() & 0o777, 0o400);
+        assert_eq!(
+            fixture.run(command(&["/usr/bin/true"])).await?.content,
+            "exit_code: 0\n"
+        );
         Ok(())
     }
 
