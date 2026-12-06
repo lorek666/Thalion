@@ -375,7 +375,7 @@ impl FileCheckpointStore {
                     source.rewind()?;
                     let (parent, name) = workspace.parent_and_name(path)?;
                     let permissions = restored_permissions(&parent, &name, before)?;
-                    let published = workspace
+                    workspace
                         .atomic_write_prepared(
                             path,
                             &super::super::write_stage_path(path),
@@ -395,8 +395,7 @@ impl FileCheckpointStore {
                                 Ok(stamp)
                             },
                         )
-                        .map_err(|failure| failure.error)?;
-                    published
+                        .map_err(|failure| failure.error)?
                 } else {
                     let staging = path.with_file_name(format!(".thalion-undo-{}", new_tool_id()));
                     start(&Stamp::Missing, Some(&staging.join(STAGED_ENTRY)))?;
