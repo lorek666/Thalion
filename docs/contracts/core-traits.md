@@ -45,14 +45,14 @@ pub enum UserAnswer { Approved, ApprovedForSession, Refused }
 pub struct CallOrigin<'a> { pub session_id: &'a str, pub task_id: &'a str, pub workspace: &'a Path }
 pub trait PermissionService: Send + Sync {
     fn decide(&self, origin: &CallOrigin<'_>, call: &ToolCall, schema_sha256: &str, req: &AccessRequest) -> Decision;
-    fn record_answer(&self, origin: &CallOrigin<'_>, approval_digest: &str, answer: UserAnswer);
+    fn record_answer(&self, origin: &CallOrigin<'_>, tool_call_id: &str, approval_digest: &str, answer: UserAnswer);
 }
 pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value, paths: &[PathBuf]) -> String;
 ```
 
 权限判定按以下顺序进行：任一路径在工作区外或为敏感路径时拒绝；同一任务中已被拒绝的相同调用直接拒绝；危险操作逐次询问；工作区内普通只读操作放行；其余写入、删除、执行和联网操作询问用户。`move_files` 以 `Write` 申报清单内全部源和目标路径。调用前重新判定，重新解析路径后批准指纹不匹配时再次询问。一次性批准只允许当前调用。会话批准只适用于同一会话内相同工具及路径，命令和危险操作不接受会话批准。用户拒绝会结束该工具调用，并将拒绝结果交回循环。权限与撤销的逐项定义见[行为表](../spec/permissions.md)。
 
-`CallOrigin` 提供会话、任务和规范化工作区信息。`decide` 同时接收完整工具调用、schema 的 SHA-256 指纹和资源清单。`record_answer` 记录一次性同意、会话范围同意或拒绝。
+`CallOrigin` 提供会话、任务和规范化工作区信息。`decide` 同时接收完整工具调用、schema 的 SHA-256 指纹和资源清单。`record_answer` 通过 `tool_call_id` 与 `approval_digest` 共同定位待答复的调用，记录一次性同意、会话范围同意或拒绝。一次性批准只关联匹配的调用 ID 和摘要，并在该调用消费时失效；拒绝仍按任务内摘要记忆，因此不同调用 ID 的相同摘要继续直接拒绝。
 
 `approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256，并返回 64 位小写十六进制摘要。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
 
@@ -148,3 +148,4 @@ M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和�
 4. 流式展示文本字段使用 `text`，任务结束细节和恢复点操作分别用 `TaskEndKind`、`CheckpointOp` 表示。
 5. `CheckpointStore` 定义五个恢复点与变更日志方法；`ReadLedger` 和 `CancelToken` 保持不透明类型。
 6. `approval_digest` 实现为对规范化 JSON 求 SHA-256，并验证对象键顺序不影响结果。
+7. 2026-12-06 经用户确认，`PermissionService::record_answer` 增加 `tool_call_id` 参数，避免并发的同摘要询问互相覆盖答复归属；拒绝仍按任务内摘要跨调用 ID 生效。
