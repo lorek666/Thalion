@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
@@ -128,13 +128,12 @@ pub(super) enum Record {
     },
 }
 
-pub(super) fn private_file(dir: &Dir, name: &str, create: bool, append: bool) -> io::Result<File> {
+pub(super) fn private_file(dir: &Dir, name: &str, create: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options
         .read(true)
         .write(true)
         .create_new(create)
-        .append(append)
         .follow(FollowSymlinks::No);
     #[cfg(unix)]
     cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -167,16 +166,17 @@ pub(super) fn read(dir: &Dir) -> io::Result<(Vec<Record>, u64)> {
 }
 
 pub(super) fn append(dir: &Dir, end: &mut u64, record: &Record) -> io::Result<()> {
-    let mut file = match private_file(dir, JOURNAL, false, true) {
+    let mut file = match private_file(dir, JOURNAL, false) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            private_file(dir, JOURNAL, true, true)?
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => private_file(dir, JOURNAL, true)?,
         Err(error) => return Err(error),
     };
     if file.metadata()?.len() != *end {
         file.set_len(*end)?;
     }
+    // The store owns the writer lock. Seek on a writable handle so Windows
+    // also permits truncating a torn final frame.
+    file.seek(SeekFrom::Start(*end))?;
     let mut frame = serde_json::to_vec(record).map_err(io::Error::other)?;
     frame.push(b'\n');
     file.write_all(&frame)?;

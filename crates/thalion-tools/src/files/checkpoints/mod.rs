@@ -215,10 +215,10 @@ impl FileCheckpointStore {
         fs::create_dir_all(&canonical_home)?;
         let home_dir = Dir::open_ambient_dir(&canonical_home, ambient_authority())?;
         let root = private_dir(&home_dir, "checkpoints")?;
-        let lock = match private_file(&root, ".lock", false, false) {
+        let lock = match private_file(&root, ".lock", false) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                private_file(&root, ".lock", true, false)?
+                private_file(&root, ".lock", true)?
             }
             Err(error) => return Err(error.into()),
         }
@@ -403,7 +403,7 @@ impl CheckpointStore for FileCheckpointStore {
             }
             CheckpointOp::Modify | CheckpointOp::Move | CheckpointOp::Delete => {
                 let mut source = self.workspace().open(path)?;
-                let mut file = private_file(&dir, &id, true, false)?;
+                let mut file = private_file(&dir, &id, true)?;
                 let result = inspect_file(&mut source, Some(&mut file)).and_then(|stamp| {
                     file.sync_all()?;
                     sync_directory(&dir)?;
