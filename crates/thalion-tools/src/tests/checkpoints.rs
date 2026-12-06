@@ -873,6 +873,12 @@ async fn restart_recognizes_same_content_rewrite_by_published_file_identity() {
 
 #[test]
 fn legacy_same_hash_write_with_replaced_original_is_unknown() {
+    for planned in [b"same".as_slice(), b"next"] {
+        legacy_replacement_is_unknown(planned);
+    }
+}
+
+fn legacy_replacement_is_unknown(planned: &[u8]) {
     let fixture = Fixture::new();
     let path = fixture.ctx.workspace.join("note");
     fs::write(&path, b"same").unwrap();
@@ -892,13 +898,13 @@ fn legacy_same_hash_write_with_replaced_original_is_unknown() {
                 targets: vec![EffectTarget {
                     path: path.clone(),
                     before_sha256: hash.clone(),
-                    after_sha256: hash,
+                    after_sha256: Some(sha256_hex(planned)),
                 }],
             },
         )
         .unwrap();
     fs::rename(&path, path.with_file_name("saved original")).unwrap();
-    fs::write(&path, b"same").unwrap();
+    fs::write(&path, planned).unwrap();
     let Fixture {
         workspace: _workspace,
         home,
@@ -914,5 +920,9 @@ fn legacy_same_hash_write_with_replaced_original_is_unknown() {
         store.recover_interrupted().unwrap()[0].state,
         EffectState::Unknown
     );
-    assert_eq!(store.undo_task("task").unwrap().conflicts, [path]);
+    assert_eq!(
+        store.undo_task("task").unwrap().conflicts,
+        std::slice::from_ref(&path)
+    );
+    assert_eq!(fs::read(path).unwrap(), planned);
 }

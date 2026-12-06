@@ -179,22 +179,25 @@ impl FileCheckpointStore {
         };
         let proven_publication =
             stage.and_then(|target| target.observed.as_ref()) == Some(&current);
-        // Older single-target modification intents distinguish different before/after bytes.
-        let legacy_distinct_hashes = stage.is_none() && target.before_sha256 != target.after_sha256;
-        let legacy_change = legacy_distinct_hashes
-            && target.before_sha256.is_some()
-            && current.matches_hash(&target.after_sha256);
-        if proven_publication || legacy_change {
-            let mut published = target.clone();
-            published.observed = Some(current);
-            return (EffectState::Applied, vec![published]);
-        }
         let before = call
             .backups
             .iter()
             .filter_map(|id| backups.get(id))
             .find(|backup| backup.path == target.path);
-        if (legacy_distinct_hashes && current.matches_hash(&target.before_sha256))
+        // A legacy in-place write can only be attributed to the original file.
+        let original = before.and_then(|backup| backup.before.as_ref());
+        let same_original = matches!((original, &current),
+            (Some(Stamp::File { device, inode, .. }), Stamp::File { device: dev, inode: ino, .. })
+                if device == dev && inode == ino);
+        let legacy_distinct_hashes = stage.is_none() && target.before_sha256 != target.after_sha256;
+        let legacy_change =
+            legacy_distinct_hashes && same_original && current.matches_hash(&target.after_sha256);
+        if proven_publication || legacy_change {
+            let mut published = target.clone();
+            published.observed = Some(current);
+            return (EffectState::Applied, vec![published]);
+        }
+        if (legacy_distinct_hashes && same_original && current.matches_hash(&target.before_sha256))
             || before
                 .is_some_and(|backup| backup.before.as_ref().unwrap_or(&Stamp::Missing) == &current)
         {
