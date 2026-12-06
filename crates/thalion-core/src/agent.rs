@@ -154,6 +154,10 @@ impl<'a> Agent<'a> {
                 });
             }
             let calls = response.calls();
+            let has_visible_text = response
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Text(text) if !text.trim().is_empty()));
             let interrupted =
                 result.is_err() || matches!(result, Ok(StopReason::MaxTokens)) && calls.is_empty();
             if !response.parts.is_empty() {
@@ -221,7 +225,8 @@ impl<'a> Agent<'a> {
             if calls.is_empty() {
                 break match result {
                     Ok(StopReason::MaxTokens) => Stop::Truncated,
-                    Ok(StopReason::EndTurn) => Stop::Completed,
+                    Ok(StopReason::EndTurn) if has_visible_text => Stop::Completed,
+                    Ok(StopReason::EndTurn) => Stop::Error(ProviderErrorKind::Unsupported),
                     _ => Stop::Error(ProviderErrorKind::Unsupported),
                 };
             }

@@ -4,7 +4,7 @@ use thalion_core::agent::{
     Agent, ApprovalRequest, Approver, SessionHistory, TaskLimits, TaskRequest,
 };
 use thalion_core::event::Event;
-use thalion_core::provider::{ProviderError, StopReason, StreamEvent, Usage};
+use thalion_core::provider::{ProviderError, ProviderErrorKind, StopReason, StreamEvent, Usage};
 use thalion_core::session::{LimitKind, Part, TaskEndKind, TaskOutcome};
 use thalion_providers::mock::{MockProvider, Reply};
 
@@ -1034,4 +1034,64 @@ async fn cancelling_a_real_file_write_before_publish_preserves_the_original() {
     assert_eq!(provider.requests().len(), 1);
     assert!(history.events().iter().any(|event| matches!(event, Event::ToolFinished(finished)
         if finished.tool_call_id == "write" && finished.error_code == Some(ToolErrorCode::Cancelled))));
+}
+
+#[tokio::test]
+async fn zero_step_limit_is_reported_without_an_extra_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "first");
+    let provider = MockProvider::new([final_reply()]);
+    let registry = registry();
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Refused),
+    );
+    let mut history = SessionHistory::default();
+    let mut first = request();
+    first.limits.max_steps = 0;
+    agent.run_task(&mut history, first, &ctx, |_| {}).await;
+    assert!(provider.requests().is_empty());
+    assert!(history.events().iter().any(|event| matches!(
+        event,
+        Event::LimitReached(limit) if limit.kind == LimitKind::Steps && limit.value == 0 && limit.limit == 0
+    )));
+    let next = ToolCtx {
+        task_id: "second".into(),
+        ..ctx
+    };
+    agent.run_task(&mut history, request(), &next, |_| {}).await;
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].messages[0].parts,
+        [Part::Text("fixture prompt".into())]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_successful_stop_is_not_a_completed_task() {
+    for events in [vec![], vec![StreamEvent::TextDelta(" \n".into())]] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(&dir, "session", "task");
+        let provider = MockProvider::new([reply(events, StopReason::EndTurn)]);
+        let registry = registry();
+        let permission = DefaultPermissionService::new();
+        let agent = Agent::new(
+            &provider,
+            &registry,
+            &permission,
+            &Answer(UserAnswer::Refused),
+        );
+        let mut history = SessionHistory::default();
+        let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+        assert_eq!(finish.outcome, TaskOutcome::Error);
+        assert_eq!(
+            finish.kind,
+            Some(TaskEndKind::Error(ProviderErrorKind::Unsupported))
+        );
+        assert_eq!(provider.requests().len(), 1);
+    }
 }
