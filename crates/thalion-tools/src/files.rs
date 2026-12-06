@@ -137,6 +137,7 @@ impl<'a> WorkspaceFs<'a> {
         parent.create_dir(file_name)
     }
 
+    #[cfg(test)]
     fn atomic_write_with<F>(
         &self,
         path: &Path,
@@ -147,21 +148,21 @@ impl<'a> WorkspaceFs<'a> {
     where
         F: FnOnce(&mut CapFile) -> io::Result<()>,
     {
-        self.atomic_write_prepared(path, permissions, expected, write_bytes, |_| Ok(()))
+        self.atomic_write_prepared(path, permissions, expected, write_bytes, |_, _| Ok(()))
     }
 
-    fn atomic_write_prepared(
+    fn atomic_write_prepared<T>(
         &self,
         path: &Path,
         permissions: Option<Permissions>,
         expected: Option<&FileSnapshot>,
         write_bytes: impl FnOnce(&mut CapFile) -> io::Result<()>,
-        before_publish: impl FnOnce(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
+        before_publish: impl FnOnce(&Path, &mut CapFile) -> io::Result<T>,
+    ) -> io::Result<T> {
         let (parent, file_name) = self.parent_and_name(path)?;
         let temporary_name = format!("{}{}", checkpoints::WRITE_STAGE_PREFIX, new_tool_id());
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create_new(true);
         #[cfg(unix)]
         cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut temporary = parent.open_with(&temporary_name, &options)?;
@@ -172,15 +173,15 @@ impl<'a> WorkspaceFs<'a> {
                 temporary.set_permissions(permissions)?;
             }
             temporary.sync_all()?;
-            before_publish(&path.with_file_name(&temporary_name))?;
+            let proof = before_publish(&path.with_file_name(&temporary_name), &mut temporary)?;
             if let Some(expected) = expected {
                 verify_write_target(&parent, &file_name, expected)?;
-                parent.rename(&temporary_name, &parent, file_name)
+                parent.rename(&temporary_name, &parent, file_name)?;
             } else {
                 parent.hard_link(&temporary_name, &parent, file_name)?;
                 let _ = parent.remove_file(&temporary_name);
-                Ok(())
             }
+            Ok(proof)
         })();
         drop(temporary);
         if result.is_err() {
@@ -1403,7 +1404,7 @@ fn persist_write(
         permissions,
         expected.as_ref(),
         |temporary| temporary.write_all(bytes),
-        |staged| {
+        |staged, _file| {
             let intent = Intent {
                 tool: tool.to_owned(),
                 tool_call_id: tool_call_id.clone(),

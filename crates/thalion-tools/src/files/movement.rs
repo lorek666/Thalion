@@ -24,7 +24,7 @@ impl From<io::Error> for MoveFailure {
     }
 }
 
-fn create_staging(parent: &Dir, name: &Path) -> io::Result<Dir> {
+pub(super) fn create_staging(parent: &Dir, name: &Path) -> io::Result<Dir> {
     #[cfg(unix)]
     let builder = {
         use cap_std::fs::DirBuilderExt;

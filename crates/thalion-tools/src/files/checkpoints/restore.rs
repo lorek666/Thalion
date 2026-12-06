@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use cap_std::fs::{Dir, Permissions};
 use thalion_core::tool::{CheckpointError, CheckpointOp, EffectState, UndoReport, new_tool_id};
 
-use super::journal::{Backup, Call, NativePath, Record, Target, append};
+use super::journal::{Backup, Call, NativePath, Record, Target, UndoAttempt, append};
 use super::{
     FileCheckpointStore, RecoveryReport, Stamp, denied, inspect_file, invalid, sync_directory,
     valid_id,
@@ -47,6 +47,30 @@ impl FileCheckpointStore {
                 continue;
             };
             for call in &journal.calls {
+                if let Some((_, targets)) = &call.effect
+                    && call.undo_started.len() > call.undone.len()
+                {
+                    let mut retained = BTreeSet::new();
+                    for (index, action) in actions(call, targets, &journal.backups)? {
+                        if !call.undone.contains_key(&index)
+                            && let Some(entry) =
+                                self.retained_entry(call.undo_started.get(&index))?
+                        {
+                            retained.insert(entry);
+                            retained.insert(action.primary().to_owned());
+                            retained.extend(action.counterpart().map(Path::to_owned));
+                        }
+                    }
+                    if !retained.is_empty() {
+                        reports.push(RecoveryReport {
+                            task_id: task_id.clone(),
+                            tool_call_id: call.id.clone(),
+                            state: EffectState::Unknown,
+                            targets: retained.into_iter().collect(),
+                        });
+                        continue;
+                    }
+                }
                 let state = if call.effect.is_none() {
                     let (state, targets) = self.infer(call);
                     append(
@@ -116,6 +140,19 @@ impl FileCheckpointStore {
         }
     }
 
+    fn retained_entry(&self, attempt: Option<&UndoAttempt>) -> io::Result<Option<PathBuf>> {
+        let Some(entry) = attempt.and_then(|attempt| attempt.staged.as_ref()) else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(entry);
+        self.check_path(&path)?;
+        match self.workspace().symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            // An inaccessible staging path also requires a human decision.
+            _ => Ok(Some(path)),
+        }
+    }
+
     pub(super) fn undo(
         &self,
         task: &str,
@@ -129,7 +166,7 @@ impl FileCheckpointStore {
         let mut journal = self.bound(&dir, false)?;
         let mut restored = BTreeSet::new();
         let mut conflicts = BTreeSet::new();
-        let mut known: BTreeMap<PathBuf, Stamp> = BTreeMap::new();
+        let mut known = BTreeMap::new();
         let mut selected = only.map(Path::to_owned);
         for call in journal.calls.iter().rev() {
             let Some((state, effect)) = &call.effect else {
@@ -159,10 +196,20 @@ impl FileCheckpointStore {
                     continue;
                 }
                 let path = action.primary();
+                let previous = call.undo_started.get(&index);
+                let prepared = previous.and_then(|attempt| attempt.expected.as_ref());
                 if let Some(state) = call.undone.get(&index) {
-                    action.remember(state.clone(), &mut known);
+                    // Legacy completions sampled the public path after publication.
+                    action.remember(
+                        state.as_ref().filter(|stamp| Some(*stamp) == prepared),
+                        &mut known,
+                    );
                     action.follow_source(&mut selected);
                     continue;
+                }
+                if let Some(entry) = self.retained_entry(previous)? {
+                    conflicts.insert(entry);
+                    conflicts.insert(path.to_owned());
                 }
                 if conflicts.contains(path)
                     || action
@@ -170,11 +217,15 @@ impl FileCheckpointStore {
                         .is_some_and(|path| conflicts.contains(path))
                 {
                     conflicts.insert(path.to_owned());
+                    conflicts.extend(action.counterpart().map(Path::to_owned));
                     continue;
                 }
-                let interrupted = call.undo_started.contains(&index);
-                match self.reverse(&action, &dir, &known, interrupted, || {
-                    if interrupted {
+                match self.reverse(&action, &dir, &known, previous, |expected, staged| {
+                    let attempt = UndoAttempt {
+                        expected: Some(expected.clone()),
+                        staged: staged.map(NativePath::from),
+                    };
+                    if previous == Some(&attempt) {
                         return Ok(());
                     }
                     append(
@@ -183,6 +234,7 @@ impl FileCheckpointStore {
                         &Record::UndoStarted {
                             tool_call_id: call.id.clone(),
                             index,
+                            attempt,
                         },
                     )
                 }) {
@@ -202,7 +254,7 @@ impl FileCheckpointStore {
                                 restored: state.clone(),
                             },
                         )?;
-                        action.remember(state, &mut known);
+                        action.remember(state.as_ref(), &mut known);
                         action.follow_source(&mut selected);
                         if changed && !matches!(action, Action::Directory { .. }) {
                             if let Some(current) = action.counterpart() {
@@ -240,11 +292,12 @@ impl FileCheckpointStore {
         &self,
         action: &Action<'_>,
         journal_dir: &Dir,
-        known: &BTreeMap<PathBuf, Stamp>,
-        interrupted: bool,
-        start: impl FnOnce() -> io::Result<()>,
+        known: &BTreeMap<PathBuf, RestoredFile>,
+        previous: Option<&UndoAttempt>,
+        start: impl FnOnce(&Stamp, Option<&Path>) -> io::Result<()>,
     ) -> io::Result<Outcome> {
         let workspace = self.workspace();
+        let prepared = previous.and_then(|attempt| attempt.expected.as_ref());
         match action {
             Action::File {
                 path,
@@ -252,23 +305,15 @@ impl FileCheckpointStore {
                 after,
             } => {
                 let current = self.observe(path)?;
-                if backup.before.is_none() && current == Stamp::Missing {
-                    start()?;
+                if prepared == Some(&current) {
                     return Ok(Outcome::AlreadyRestored(current));
                 }
-                if interrupted
-                    && current.matches_hash(
-                        &backup
-                            .before
-                            .as_ref()
-                            .and_then(Stamp::hash)
-                            .map(str::to_owned),
-                    )
-                {
+                if previous.is_none() && backup.before.is_none() && current == Stamp::Missing {
+                    start(&current, None)?;
                     return Ok(Outcome::AlreadyRestored(current));
                 }
                 verify_after(path, &current, after, known)?;
-                if let Some(before) = &backup.before {
+                let restored = if let Some(before) = &backup.before {
                     if !valid_id(&backup.id) {
                         return Err(invalid("invalid backup ID"));
                     }
@@ -280,8 +325,7 @@ impl FileCheckpointStore {
                     source.rewind()?;
                     let (parent, name) = workspace.parent_and_name(path)?;
                     let permissions = restored_permissions(&parent, &name, before)?;
-                    start()?;
-                    workspace.atomic_write_with(
+                    let published = workspace.atomic_write_prepared(
                         path,
                         Some(permissions),
                         current.snapshot().as_ref(),
@@ -289,13 +333,28 @@ impl FileCheckpointStore {
                             io::copy(&mut source, temporary)?;
                             Ok(())
                         },
+                        |_, temporary| {
+                            temporary.rewind()?;
+                            let stamp = inspect_file(temporary, None)?;
+                            if stamp.hash() != before.hash() || self.observe(path)? != current {
+                                return Err(conflict());
+                            }
+                            start(&stamp, None)?;
+                            Ok(stamp)
+                        },
                     )?;
                     sync_directory(&parent)?;
+                    published
                 } else {
-                    start()?;
-                    self.remove_created(path, &current)?;
+                    let staging = path.with_file_name(format!(".thalion-undo-{}", new_tool_id()));
+                    start(&Stamp::Missing, Some(&staging.join(STAGED_ENTRY)))?;
+                    self.remove_created(path, &current, &staging)?;
+                    Stamp::Missing
+                };
+                if self.observe(path)? != restored {
+                    return Err(conflict());
                 }
-                Ok(Outcome::Restored(Some(self.observe(path)?)))
+                Ok(Outcome::Restored(Some(restored)))
             }
             Action::Move {
                 source,
@@ -304,7 +363,7 @@ impl FileCheckpointStore {
             } => {
                 let moved = self.observe(current)?;
                 let original = self.observe(source)?;
-                if interrupted && moved == Stamp::Missing && after.as_ref() == Some(&original) {
+                if moved == Stamp::Missing && prepared == Some(&original) {
                     return Ok(Outcome::AlreadyRestored(original));
                 }
                 if original != Stamp::Missing {
@@ -313,8 +372,12 @@ impl FileCheckpointStore {
                 verify_after(current, &moved, after, known)?;
                 let expected = moved.snapshot().ok_or_else(conflict)?;
                 let staging = current.with_file_name(format!(".thalion-undo-{}", new_tool_id()));
-                let metadata = workspace.metadata(current)?;
-                start()?;
+                let mut file = workspace.open(current)?;
+                let metadata = file.metadata()?;
+                if inspect_file(&mut file, None)? != moved {
+                    return Err(conflict());
+                }
+                start(&moved, Some(&staging.join(STAGED_ENTRY)))?;
                 move_preserving_permissions(
                     &workspace, current, source, &metadata, &expected, &staging,
                 )
@@ -326,12 +389,15 @@ impl FileCheckpointStore {
                 })?;
                 sync_directory(&workspace.parent_and_name(source)?.0)?;
                 sync_directory(&workspace.parent_and_name(current)?.0)?;
-                Ok(Outcome::Restored(Some(self.observe(source)?)))
+                if self.observe(source)? != moved {
+                    return Err(conflict());
+                }
+                Ok(Outcome::Restored(Some(moved)))
             }
             Action::Directory { path, stamp } => {
                 let current = self.observe(path)?;
                 if current == Stamp::Missing {
-                    start()?;
+                    start(&Stamp::Missing, None)?;
                     return Ok(Outcome::AlreadyRestored(current));
                 }
                 if stamp.as_ref() != Some(&current) || !matches!(current, Stamp::Directory { .. }) {
@@ -344,7 +410,7 @@ impl FileCheckpointStore {
                 if directory.entries()?.next().transpose()?.is_some() {
                     return Ok(Outcome::Kept);
                 }
-                start()?;
+                start(&Stamp::Missing, None)?;
                 match directory.remove_open_dir() {
                     Ok(()) => {
                         sync_directory(&workspace.parent_and_name(path)?.0)?;
@@ -359,12 +425,14 @@ impl FileCheckpointStore {
         }
     }
 
-    fn remove_created(&self, path: &Path, expected: &Stamp) -> io::Result<()> {
+    fn remove_created(&self, path: &Path, expected: &Stamp, staging: &Path) -> io::Result<()> {
         let (parent, name) = self.workspace().parent_and_name(path)?;
-        let staged = format!(".thalion-undo-{}", new_tool_id());
+        let staged = staging
+            .file_name()
+            .ok_or_else(|| invalid("missing staging name"))?;
         // Capture the actual entry before deleting it. If it changed, publish it
         // back without replacing a newly occupied public path.
-        let stage = super::private_dir(&parent, &staged)?;
+        let stage = crate::files::movement::create_staging(&parent, Path::new(staged))?;
         let result = (|| {
             parent.rename(&name, &stage, STAGED_ENTRY)?;
             let valid = super::super::open_regular(&stage, Path::new(STAGED_ENTRY))
@@ -376,7 +444,10 @@ impl FileCheckpointStore {
                 stage
                     .hard_link(STAGED_ENTRY, &parent, &name)
                     .map_err(|error| {
-                        io::Error::other(format!("changed entry retained in {staged}: {error}"))
+                        io::Error::other(format!(
+                            "changed entry retained in {}: {error}",
+                            staging.display()
+                        ))
                     })?;
                 stage.remove_file(STAGED_ENTRY)?;
                 return Err(conflict());
@@ -418,17 +489,24 @@ fn conflict() -> io::Error {
     io::Error::new(io::ErrorKind::AlreadyExists, "undo target changed")
 }
 
+// A restored copy has a fresh inode. Carry the exact version it represents so
+// successive undos can cross that copy without crossing an external replacement.
+struct RestoredFile {
+    published: Stamp,
+    original: Stamp,
+}
+
 fn verify_after(
     path: &Path,
     current: &Stamp,
     after: &Option<Stamp>,
-    known: &BTreeMap<PathBuf, Stamp>,
+    known: &BTreeMap<PathBuf, RestoredFile>,
 ) -> io::Result<()> {
     if let Some(after) = after
         && (current == after
-            || (known.get(path) == Some(current)
-                && current.hash() == after.hash()
-                && current.hash().is_some()))
+            || known.get(path).is_some_and(|restored| {
+                &restored.published == current && &restored.original == after
+            }))
     {
         Ok(())
     } else {
@@ -486,12 +564,26 @@ impl Action<'_> {
             *selected = Some(source.clone());
         }
     }
-    fn remember(&self, stamp: Option<Stamp>, known: &mut BTreeMap<PathBuf, Stamp>) {
-        if let Some(stamp) = stamp {
-            known.insert(self.primary().to_owned(), stamp);
+    fn remember(&self, published: Option<&Stamp>, known: &mut BTreeMap<PathBuf, RestoredFile>) {
+        let original = match self {
+            Self::File { backup, .. } => backup.before.as_ref(),
+            Self::Move { after, .. } => after.as_ref(),
+            Self::Directory { .. } => None,
+        };
+        let path = self.primary();
+        if let (Some(published), Some(original)) = (published, original) {
+            known.insert(
+                path.to_owned(),
+                RestoredFile {
+                    published: published.clone(),
+                    original: original.clone(),
+                },
+            );
+        } else {
+            known.remove(path);
         }
         if let Some(path) = self.counterpart() {
-            known.insert(path.to_owned(), Stamp::Missing);
+            known.remove(path);
         }
     }
 }

@@ -1,3 +1,5 @@
+mod undo_interrupted;
+
 use super::*;
 use crate::FileCheckpointStore;
 use thalion_core::tool::{EffectState, EffectTarget, sha256_hex};

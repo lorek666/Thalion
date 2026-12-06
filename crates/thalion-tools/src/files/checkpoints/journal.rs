@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -93,6 +93,14 @@ pub(super) struct Backup {
     pub before: Option<Stamp>,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct UndoAttempt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<NativePath>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Record {
@@ -120,6 +128,8 @@ pub(super) enum Record {
     UndoStarted {
         tool_call_id: String,
         index: usize,
+        #[serde(flatten)]
+        attempt: UndoAttempt,
     },
     UndoCompleted {
         tool_call_id: String,
@@ -192,7 +202,7 @@ pub(super) struct Call {
     pub targets: Vec<Target>,
     pub backups: Vec<String>,
     pub effect: Option<(EffectState, Vec<Target>)>,
-    pub undo_started: BTreeSet<usize>,
+    pub undo_started: BTreeMap<usize, UndoAttempt>,
     pub undone: BTreeMap<usize, Option<Stamp>>,
 }
 
@@ -238,7 +248,7 @@ impl Journal {
                         targets,
                         backups,
                         effect: None,
-                        undo_started: BTreeSet::new(),
+                        undo_started: BTreeMap::new(),
                         undone: BTreeMap::new(),
                     });
                     continue;
@@ -261,10 +271,15 @@ impl Journal {
                 Record::Effect { state, targets, .. } if call.effect.is_none() => {
                     call.effect = Some((state, targets))
                 }
-                Record::UndoStarted { index, .. } if call.undo_started.insert(index) => {}
+                Record::UndoStarted { index, attempt, .. } if !call.undone.contains_key(&index) => {
+                    // A retry can prepare a fresh file before publication.
+                    call.undo_started.insert(index, attempt);
+                }
                 Record::UndoCompleted {
                     index, restored, ..
-                } if call.undo_started.contains(&index) && !call.undone.contains_key(&index) => {
+                } if call.undo_started.contains_key(&index)
+                    && !call.undone.contains_key(&index) =>
+                {
                     call.undone.insert(index, restored);
                 }
                 _ => return Err(invalid("inconsistent journal record")),
