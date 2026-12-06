@@ -236,7 +236,7 @@ impl FileCheckpointStore {
             recovered: Vec::new(),
         };
         store.recovered = store.recover()?;
-        store.prune(std::time::SystemTime::now())?;
+        store.prune(std::time::SystemTime::now(), None)?;
         Ok(store)
     }
 
@@ -441,6 +441,7 @@ impl CheckpointStore for FileCheckpointStore {
             .state
             .lock()
             .map_err(|_| io::Error::other("checkpoint store lock was poisoned"))?;
+        self.prune(std::time::SystemTime::now(), Some(task_id))?;
         let dir = self.task_dir(task_id, true)?;
         let mut journal = self.bound(&dir, true)?;
         if journal
