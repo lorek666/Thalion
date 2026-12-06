@@ -90,8 +90,10 @@ impl PermissionService for RejectWrites {
     }
 }
 
+#[cfg(unix)]
 struct AllowAll;
 
+#[cfg(unix)]
 impl PermissionService for AllowAll {
     fn decide(
         &self,
@@ -1045,7 +1047,7 @@ async fn edit_preserves_utf8_bom_crlf_and_existing_permission_bits() {
 async fn edit_reports_no_match_and_ambiguous_match_from_real_file_contents() {
     let workspace = tempfile::tempdir().unwrap();
     let target = workspace.path().join("duplicates.txt");
-    fs::write(&target, b"one needle\ntwo needle\n").unwrap();
+    fs::write(&target, b"one needle\ntwo needle\nbanana\n").unwrap();
     let ctx = context(&workspace, "session-1", "task-1");
     let registry = registry();
     let permissions = DefaultPermissionService::new();
@@ -1073,7 +1075,10 @@ async fn edit_reports_no_match_and_ambiguous_match_from_real_file_contents() {
         .await,
     );
     assert_eq!(no_match.error_code, Some(ToolErrorCode::NoMatch));
-    assert_eq!(fs::read(&target).unwrap(), b"one needle\ntwo needle\n");
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        b"one needle\ntwo needle\nbanana\n"
+    );
 
     let ambiguous = result(
         invoke_approved(
@@ -1089,7 +1094,24 @@ async fn edit_reports_no_match_and_ambiguous_match_from_real_file_contents() {
         .await,
     );
     assert_eq!(ambiguous.error_code, Some(ToolErrorCode::AmbiguousMatch));
-    assert_eq!(fs::read(target).unwrap(), b"one needle\ntwo needle\n");
+    let overlap = result(
+        invoke_approved(
+            &registry,
+            call(
+                "overlap",
+                "edit_file",
+                json!({"path": "duplicates.txt", "old_string": "ana", "new_string": "x"}),
+            ),
+            &ctx,
+            &permissions,
+        )
+        .await,
+    );
+    assert_eq!(overlap.error_code, Some(ToolErrorCode::AmbiguousMatch));
+    assert_eq!(
+        fs::read(target).unwrap(),
+        b"one needle\ntwo needle\nbanana\n"
+    );
 }
 
 #[tokio::test]
@@ -1251,6 +1273,71 @@ async fn move_files_authorizes_the_manifest_once_and_preserves_collisions() {
     assert_eq!(
         store.effects.lock().unwrap()[0].state,
         thalion_core::tool::EffectState::Applied
+    );
+}
+
+#[tokio::test]
+async fn move_files_runs_valid_entries_and_reports_each_invalid_source() {
+    let workspace = tempfile::tempdir().unwrap();
+    fs::create_dir(workspace.path().join("folder")).unwrap();
+    fs::write(workspace.path().join("valid.txt"), b"keep moving").unwrap();
+    let store = Arc::new(RecordingCheckpointStore::default());
+    let ctx = ToolCtx {
+        checkpoints: store.clone(),
+        ..context(&workspace, "session-1", "task-1")
+    };
+    let registry = registry();
+    let moved = result(
+        invoke_approved(
+            &registry,
+            call(
+                "mixed",
+                "move_files",
+                json!({"moves": [
+                    {"from": "missing.txt", "to": "unused/missing.txt"},
+                    {"from": "folder", "to": "unused/folder"},
+                    {"from": "valid.txt", "to": "valid.txt"},
+                    {"from": "valid.txt", "to": "archive/valid.txt"}
+                ]}),
+            ),
+            &ctx,
+            &DefaultPermissionService::new(),
+        )
+        .await,
+    );
+
+    assert!(
+        moved.content.contains("moved 1, skipped 0, failed 3"),
+        "{}",
+        moved.content
+    );
+    assert!(!moved.is_error);
+    assert!(moved.content.contains("moves[0]") && moved.content.contains("missing.txt"));
+    assert!(moved.content.contains("moves[1]") && moved.content.contains("folder"));
+    assert!(
+        moved
+            .content
+            .lines()
+            .any(|line| line.contains("moves[2]") && line.contains("same path"))
+    );
+    assert!(ctx.workspace.join("folder").is_dir());
+    assert!(!ctx.workspace.join("unused").exists());
+    assert!(!ctx.workspace.join("valid.txt").exists());
+    assert_eq!(
+        fs::read(ctx.workspace.join("archive/valid.txt")).unwrap(),
+        b"keep moving"
+    );
+    let effects = store.effects.lock().unwrap();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].state, thalion_core::tool::EffectState::Partial);
+    assert!(effects[0].targets.iter().any(|target| target.path
+        == ctx.workspace.join("archive/valid.txt")
+        && target.after_sha256.is_some()));
+    assert!(
+        store.intents.lock().unwrap()[0]
+            .targets
+            .iter()
+            .all(|target| !target.path.starts_with(ctx.workspace.join("unused")))
     );
 }
 

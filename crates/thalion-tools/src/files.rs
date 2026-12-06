@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::fs::{Dir, File as CapFile, Metadata, OpenOptions, Permissions};
 use cap_std::time::SystemTime as CapSystemTime;
 use serde_json::{Value, json};
@@ -51,30 +51,8 @@ impl<'a> WorkspaceFs<'a> {
     }
 
     fn open(&self, path: &Path) -> io::Result<CapFile> {
-        let relative = self.relative_path(path)?;
-        let Some(file_name) = relative.file_name() else {
-            let mut options = OpenOptions::new();
-            options.read(true).follow(FollowSymlinks::No);
-            return self.root.open_with(".", &options);
-        };
-        let parent_path = relative
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let parent = self.open_relative_dir(parent_path)?;
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        match parent.open_with(file_name, &options) {
-            Ok(file) => Ok(file),
-            Err(_error)
-                if parent
-                    .symlink_metadata(file_name)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink()) =>
-            {
-                Err(symlink_access_denied())
-            }
-            Err(error) => Err(error),
-        }
+        let (parent, name) = self.parent_and_name(path)?;
+        open_regular(&parent, &name)
     }
 
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
@@ -185,6 +163,8 @@ impl<'a> WorkspaceFs<'a> {
         let temporary_name = format!(".thalion-tmp-{}", new_tool_id());
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
+        #[cfg(unix)]
+        cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut temporary = parent.open_with(&temporary_name, &options)?;
 
         let result = (|| {
@@ -499,8 +479,8 @@ impl Tool for EditFileTool {
         let new_string = required_string(&args, "new_string");
         let old_string = normalize_newlines(old_string);
         let new_string = normalize_newlines(new_string);
-        let occurrences = text.match_indices(&old_string).count();
-        if occurrences == 0 {
+        let first = text.find(&old_string);
+        if first.is_none() {
             return error(
                 ToolErrorCode::NoMatch,
                 "old_string does not occur in the file.",
@@ -510,7 +490,7 @@ impl Tool for EditFileTool {
             .get("replace_all")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if occurrences > 1 && !replace_all {
+        if !replace_all && first != text.rfind(&old_string) {
             return error(
                 ToolErrorCode::AmbiguousMatch,
                 "old_string occurs more than once. Use replace_all or a more specific string.",
@@ -673,13 +653,17 @@ impl Tool for MoveFilesTool {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut resolved = Vec::with_capacity(movements.len());
+        let mut sources = Vec::with_capacity(movements.len());
+        let mut targets = Vec::with_capacity(movements.len());
+        let mut directories = Vec::new();
+        let mut failures = Vec::new();
+        let mut skipped = Vec::new();
         for (index, movement) in movements.iter().enumerate() {
             let from = match approved_file_path(
                 &workspace,
                 2 * index,
                 required_string(movement, "from"),
-                false,
+                true,
             ) {
                 Ok(path) => path,
                 Err(result) => return with_context(result, &format!("moves[{index}].from")),
@@ -693,47 +677,33 @@ impl Tool for MoveFilesTool {
                 Ok(path) => path,
                 Err(result) => return with_context(result, &format!("moves[{index}].to")),
             };
-            if from == to {
-                return error(
-                    ToolErrorCode::Conflict,
-                    format!("moves[{index}] has the same source and target."),
-                );
-            }
-            resolved.push((from, to));
-        }
-
-        let mut sources = Vec::with_capacity(resolved.len());
-        let mut targets = Vec::with_capacity(resolved.len());
-        let mut skipped = Vec::new();
-        for (from, to) in &resolved {
-            match workspace.exists(to) {
-                Ok(true) => {
-                    skipped.push((from.clone(), to.clone()));
-                    continue;
+            let plan = prepare_move(&workspace, &from, &to);
+            match plan {
+                Ok(Some(PreparedMove {
+                    snapshot,
+                    metadata,
+                    missing,
+                })) => {
+                    directories.extend(missing);
+                    let staging = from.with_file_name(format!(".thalion-move-{}", new_tool_id()));
+                    sources.push((from, snapshot, metadata, staging));
+                    targets.push(to);
                 }
-                Ok(false) => {}
-                Err(error) => return io_error(error, to),
-            }
-            let (snapshot, metadata) = match workspace.open(from).and_then(|file| {
-                let metadata = file.metadata()?;
-                if !metadata.is_file() {
-                    return Err(io::Error::other("only regular files can be moved"));
+                Ok(None) => skipped.push((from, to)),
+                Err(result) if result.error_code == Some(ToolErrorCode::PermissionDenied) => {
+                    return with_context(result, &format!("moves[{index}]"));
                 }
-                let snapshot = snapshot_reader(file, modified_time(&metadata), |_| {})?;
-                Ok((snapshot, metadata))
-            }) {
-                Ok(source) => source,
-                Err(error) => return io_error(error, from),
-            };
-            let staging = from.with_file_name(format!(".thalion-move-{}", new_tool_id()));
-            sources.push((from.clone(), snapshot, metadata, staging));
-            targets.push(to.clone());
+                Err(result) => failures.push(format!(
+                    "moves[{index}] {} -> {}: {}",
+                    from.display(),
+                    to.display(),
+                    result.content
+                )),
+            }
         }
-
-        let directories = match missing_directories(&workspace, &targets) {
-            Ok(directories) => directories,
-            Err(error) => return io_error(error, &ctx.workspace),
-        };
+        directories.sort();
+        directories.dedup();
+        directories.sort_by_key(|path| path.components().count());
 
         let mut target_effects = sources
             .iter()
@@ -816,7 +786,6 @@ impl Tool for MoveFilesTool {
         }
 
         let mut moved = Vec::new();
-        let mut failures = Vec::new();
         let mut created_directories = Vec::new();
         let mut partial_targets = Vec::new();
         for ((from, snapshot, metadata, staging), to) in sources.iter().zip(&targets) {
@@ -883,7 +852,7 @@ impl Tool for MoveFilesTool {
             after_sha256: None,
         }));
         let state =
-            if moved.len() == resolved.len() && created_directories.len() == directories.len() {
+            if moved.len() == movements.len() && created_directories.len() == directories.len() {
                 EffectState::Applied
             } else if !has_partial && moved.is_empty() && created_directories.is_empty() {
                 EffectState::NoneApplied
@@ -1311,6 +1280,27 @@ fn read_existing(
     Ok(Some((bytes, metadata)))
 }
 
+// Open nonblocking so that an entry changing type cannot stall the tool registry.
+fn open_regular(parent: &Dir, name: &Path) -> io::Result<CapFile> {
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let file = match parent.open_with(name, &options) {
+        Ok(file) => file,
+        Err(_)
+            if parent
+                .symlink_metadata(name)
+                .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+        {
+            return Err(symlink_access_denied());
+        }
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("path is not a regular file"));
+    }
+    Ok(file)
+}
+
 // Compare through the same pinned parent used for the subsequent rename.
 fn verify_write_target(parent: &Dir, name: &Path, expected: &FileSnapshot) -> io::Result<()> {
     let conflict = || io::Error::new(io::ErrorKind::AlreadyExists, "write target changed");
@@ -1322,9 +1312,7 @@ fn verify_write_target(parent: &Dir, name: &Path, expected: &FileSnapshot) -> io
     if !metadata.is_file() || metadata.len() != expected.len {
         return Err(conflict());
     }
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    let file = match parent.open_with(name, &options) {
+    let file = match open_regular(parent, name) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(conflict()),
         Err(error) => return Err(error),
@@ -1477,39 +1465,59 @@ fn record_no_effect(ctx: &ToolCtx, tool_call_id: &str, path: &Path, before_sha25
     );
 }
 
-fn missing_directories(
-    workspace: &WorkspaceFs<'_>,
-    targets: &[PathBuf],
-) -> io::Result<Vec<PathBuf>> {
-    let mut directories = Vec::new();
-    for target in targets {
-        let Some(mut parent) = target.parent() else {
-            continue;
-        };
-        while !workspace.exists(parent)? {
-            directories.push(parent.to_path_buf());
-            let Some(next) = parent.parent() else {
-                break;
-            };
-            parent = next;
-        }
-    }
-    directories.sort();
-    directories.dedup();
-    directories.sort_by_key(|path| path.components().count());
-    Ok(directories)
+struct PreparedMove {
+    snapshot: FileSnapshot,
+    metadata: Metadata,
+    missing: Vec<PathBuf>,
 }
 
-fn create_missing_directories(
+fn prepare_move(
     workspace: &WorkspaceFs<'_>,
-    target: &Path,
-    created_directories: &mut Vec<PathBuf>,
-) -> io::Result<()> {
-    let Some(parent) = target.parent() else {
-        return Err(io::Error::other("target has no parent directory"));
-    };
+    from: &Path,
+    to: &Path,
+) -> Result<Option<PreparedMove>, ToolResult> {
+    if from == to {
+        return Err(error(
+            ToolErrorCode::Conflict,
+            "Source and target are the same path.",
+        ));
+    }
+    if !workspace
+        .metadata(from)
+        .map_err(|err| io_error(err, from))?
+        .is_file()
+    {
+        return Err(error(
+            ToolErrorCode::IoError,
+            "Only regular files can be moved.",
+        ));
+    }
+    if workspace.exists(to).map_err(|err| io_error(err, to))? {
+        return Ok(None);
+    }
+    let file = workspace.open(from).map_err(|err| io_error(err, from))?;
+    let metadata = file.metadata().map_err(|err| io_error(err, from))?;
+    if !metadata.is_file() {
+        return Err(error(
+            ToolErrorCode::IoError,
+            "Only regular files can be moved.",
+        ));
+    }
+    let snapshot = snapshot_reader(file, modified_time(&metadata), |_| {})
+        .map_err(|err| io_error(err, from))?;
+    let missing = missing_directories(workspace, to).map_err(|err| io_error(err, to))?;
+    Ok(Some(PreparedMove {
+        snapshot,
+        metadata,
+        missing,
+    }))
+}
+
+fn missing_directories(workspace: &WorkspaceFs<'_>, target: &Path) -> io::Result<Vec<PathBuf>> {
     let mut missing = Vec::new();
-    let mut current = parent;
+    let mut current = target
+        .parent()
+        .ok_or_else(|| io::Error::other("target has no parent directory"))?;
     while !workspace.exists(current)? {
         missing.push(current.to_path_buf());
         let Some(next) = current.parent() else {
@@ -1517,6 +1525,15 @@ fn create_missing_directories(
         };
         current = next;
     }
+    Ok(missing)
+}
+
+fn create_missing_directories(
+    workspace: &WorkspaceFs<'_>,
+    target: &Path,
+    created_directories: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    let missing = missing_directories(workspace, target)?;
     for directory in missing.iter().rev() {
         match workspace.create_dir(directory) {
             Ok(()) => created_directories.push(directory.clone()),
@@ -1864,6 +1881,39 @@ mod path_security_tests {
         );
         assert_eq!(fs::read(target).unwrap(), b"concurrent file");
         assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_stages_content_with_private_permissions() {
+        use cap_std::fs::PermissionsExt;
+        let workspace = tempdir().unwrap();
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let root = Dir::open_ambient_dir(&root_path, ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+        workspace_fs
+            .atomic_write_with(&root_path.join("document"), None, None, |file| {
+                assert_eq!(file.metadata()?.permissions().mode() & 0o077, 0);
+                file.write_all(b"personal note")
+            })
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_open_rejects_a_directory_handle() {
+        let workspace = tempdir().unwrap();
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let root = Dir::open_ambient_dir(&root_path, ambient_authority()).unwrap();
+        root.create_dir("folder").unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+        assert!(workspace_fs.open(&root_path.join("folder")).is_err());
     }
 
     #[test]

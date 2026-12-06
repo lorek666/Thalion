@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_fs_ext::{DirExt, MetadataExt};
 use cap_std::fs::{Dir, DirBuilder, Metadata, OpenOptions};
 use thalion_core::tool::{EffectTarget, FileSnapshot, snapshot_reader};
 
@@ -56,9 +56,7 @@ fn validate_staged(stage: &Dir, original: &Metadata, expected: &FileSnapshot) ->
     if !stage.symlink_metadata(STAGED_ENTRY)?.is_file() {
         return Err(io::Error::other("source is no longer a regular file"));
     }
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    let file = stage.open_with(STAGED_ENTRY, &options)?;
+    let file = super::open_regular(stage, Path::new(STAGED_ENTRY))?;
     let metadata = file.metadata()?;
     if metadata.dev() != original.dev() || metadata.ino() != original.ino() {
         return Err(io::Error::other("source was replaced during move"));
