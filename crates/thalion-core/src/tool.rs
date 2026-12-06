@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use cap_std::fs::Dir;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -54,6 +55,8 @@ pub struct ToolCtx {
     pub task_id: String,
     /// The workspace root, normalized.
     pub workspace: PathBuf,
+    /// An open handle to the normalized workspace root, retained across approval.
+    pub workspace_dir: Arc<Dir>,
     /// Set when the user hits the emergency stop.
     pub cancel: CancelToken,
     /// What the task has read, for conflict detection.
@@ -80,7 +83,7 @@ pub enum ToolErrorCode {
     /// The arguments do not match the schema.
     InvalidArguments,
     NotFound,
-    /// Refused by the permission service.
+    /// Refused by the permission service or filesystem boundary.
     PermissionDenied,
     /// The file changed since it was read, or the target already exists.
     Conflict,

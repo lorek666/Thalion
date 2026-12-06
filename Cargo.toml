@@ -13,6 +13,8 @@ publish = false
 # once; crates use `<name>.workspace = true`.
 [workspace.dependencies]
 async-trait = "0.1"
+cap-fs-ext = "4.0.3"
+cap-std = "4.0.3"
 dunce = "1"
 eventsource-stream = "0.2"
 futures = "0.3"
@@ -27,7 +29,6 @@ time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
 wiremock = "0.6"
 ulid = { version = "3", features = ["serde"] }
-walkdir = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

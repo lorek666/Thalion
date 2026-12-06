@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use thalion_core::permission::{
@@ -89,6 +90,29 @@ impl PermissionService for RejectWrites {
     }
 }
 
+struct AllowAll;
+
+impl PermissionService for AllowAll {
+    fn decide(
+        &self,
+        _origin: &CallOrigin<'_>,
+        _call: &ToolCall,
+        _schema_sha256: &str,
+        _request: &AccessRequest,
+    ) -> Decision {
+        Decision::Allow
+    }
+
+    fn record_answer(
+        &self,
+        _origin: &CallOrigin<'_>,
+        _tool_call_id: &str,
+        _approval_digest: &str,
+        _answer: UserAnswer,
+    ) {
+    }
+}
+
 struct InvalidSchemaTool;
 
 #[async_trait]
@@ -136,6 +160,10 @@ fn context(workspace: &TempDir, session_id: &str, task_id: &str) -> ToolCtx {
         task_id: task_id.to_owned(),
         workspace: normalize_path(workspace.path(), workspace.path())
             .expect("temporary workspace path should normalize"),
+        workspace_dir: Arc::new(
+            Dir::open_ambient_dir(workspace.path(), ambient_authority())
+                .expect("temporary workspace directory should open"),
+        ),
         cancel: CancelToken::new(),
         ledger: Arc::new(ReadLedger::default()),
         checkpoints: Arc::new(RecordingCheckpointStore::default()),
@@ -318,7 +346,7 @@ fn tool_results_follow_byte_thresholds_and_keep_only_head_and_tail() {
     let id = artifact.artifact_id.unwrap();
     assert!(artifact.content.contains("65537 bytes"));
     assert_eq!(artifacts.read("session-1", &id, 0, 3).unwrap(), b"ccc");
-    assert!(artifacts.read("session-2", &id, 0, 3).is_none());
+    assert!(artifacts.read("session-2", &id, 0, 3).is_err());
     let at_artifact_limit =
         crate::registry::grade_content("session-1", &"d".repeat(65_536), &artifacts);
     assert!(at_artifact_limit.artifact_id.is_none());
@@ -448,6 +476,175 @@ async fn registered_file_reads_are_denied_for_sensitive_and_outside_paths() {
     assert!(ctx.ledger.get("task-1", &outside).is_none());
     assert_eq!(fs::read(&outside).unwrap(), b"outside marker");
     fs::remove_file(outside).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sensitive_symlink_name_remains_denied_after_path_normalization() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let target = workspace.path().join("ordinary.txt");
+    let sensitive_link = workspace.path().join(".env");
+    fs::write(&target, b"private marker").unwrap();
+    symlink(&target, &sensitive_link).unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+
+    let status = registry()
+        .invoke(
+            call("sensitive-symlink", "read_file", json!({"path": ".env"})),
+            &ctx,
+            &DefaultPermissionService::new(),
+        )
+        .await;
+
+    assert_eq!(status, InvocationStatus::Denied(DenyReason::SensitivePath));
+    assert!(ctx.ledger.get("task-1", &target).is_none());
+    assert_eq!(fs::read(target).unwrap(), b"private marker");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resolving_sensitive_symlink_returns_permission_denied_error_code() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let target = workspace.path().join("ordinary.txt");
+    fs::write(&target, b"private marker").unwrap();
+    symlink(&target, workspace.path().join(".env")).unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+
+    let status = registry()
+        .invoke(
+            call("sensitive-error-code", "read_file", json!({"path": ".env"})),
+            &ctx,
+            &AllowAll,
+        )
+        .await;
+
+    let error = result(status);
+    assert!(error.is_error);
+    assert_eq!(error.error_code, Some(ToolErrorCode::PermissionDenied));
+    assert!(!error.content.contains("private marker"));
+    assert!(ctx.ledger.get("task-1", &target).is_none());
+}
+
+#[test]
+fn artifact_pages_preserve_utf8_across_byte_boundaries() {
+    let artifacts = crate::registry::ArtifactStore::default();
+    let content = format!("{}😀{}", "a".repeat(16_382), "b".repeat(50_000));
+    let artifact = crate::registry::grade_content("session-1", &content, &artifacts);
+    let id = artifact.artifact_id.unwrap();
+    let mut pages = Vec::new();
+    let mut offset = 0;
+
+    while offset < content.len() {
+        let page = artifacts
+            .read("session-1", &id, offset, 16_384)
+            .expect("artifact page should be available");
+        std::str::from_utf8(&page).expect("artifact page should contain complete UTF-8");
+        assert!(
+            page.len() <= 16_384,
+            "artifact page exceeded its byte limit"
+        );
+        assert!(!page.is_empty(), "artifact paging must make progress");
+        offset += page.len();
+        pages.extend(page);
+    }
+
+    assert_eq!(String::from_utf8(pages).unwrap(), content);
+}
+
+#[test]
+fn artifact_page_reports_when_limit_cannot_fit_next_utf8_character() {
+    let artifacts = crate::registry::ArtifactStore::default();
+    let content = format!("😀{}", "a".repeat(65_533));
+    let artifact = crate::registry::grade_content("session-1", &content, &artifacts);
+    let id = artifact.artifact_id.unwrap();
+
+    assert!(matches!(
+        artifacts.read("session-1", &id, 0, 1),
+        Err(crate::registry::ArtifactReadError::LimitTooSmall { required: 4 })
+    ));
+}
+
+#[test]
+fn artifact_page_rejects_offset_inside_utf8_character() {
+    let artifacts = crate::registry::ArtifactStore::default();
+    let content = format!("x😀{}", "a".repeat(65_532));
+    let artifact = crate::registry::grade_content("session-1", &content, &artifacts);
+    let id = artifact.artifact_id.unwrap();
+
+    assert!(matches!(
+        artifacts.read("session-1", &id, 2, 16),
+        Err(crate::registry::ArtifactReadError::InvalidOffset {
+            next_valid_offset: 5
+        })
+    ));
+}
+
+#[tokio::test]
+async fn read_artifact_reports_an_invalid_utf8_offset_as_invalid_arguments() {
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(
+        workspace.path().join("large.txt"),
+        format!("😀{}", "a".repeat(70_000)),
+    )
+    .unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+    let registry = registry();
+
+    let source = result(
+        registry
+            .invoke(
+                call("large-file", "read_file", json!({"path": "large.txt"})),
+                &ctx,
+                &DefaultPermissionService::new(),
+            )
+            .await,
+    );
+    let artifact_id = source.artifact_id.unwrap();
+    let invalid_offset = result(
+        registry
+            .invoke(
+                call(
+                    "invalid-artifact-offset",
+                    "read_artifact",
+                    json!({"id": artifact_id.clone(), "offset": 8, "limit": 8}),
+                ),
+                &ctx,
+                &DefaultPermissionService::new(),
+            )
+            .await,
+    );
+
+    assert!(invalid_offset.is_error);
+    assert_eq!(
+        invalid_offset.error_code,
+        Some(ToolErrorCode::InvalidArguments)
+    );
+    assert!(invalid_offset.content.contains("byte offset is 11"));
+
+    let too_small_limit = result(
+        registry
+            .invoke(
+                call(
+                    "small-artifact-limit",
+                    "read_artifact",
+                    json!({"id": artifact_id, "offset": 7, "limit": 1}),
+                ),
+                &ctx,
+                &DefaultPermissionService::new(),
+            )
+            .await,
+    );
+
+    assert!(too_small_limit.is_error);
+    assert_eq!(
+        too_small_limit.error_code,
+        Some(ToolErrorCode::InvalidArguments)
+    );
+    assert!(too_small_limit.content.contains("at least 4 bytes"));
 }
 
 #[tokio::test]

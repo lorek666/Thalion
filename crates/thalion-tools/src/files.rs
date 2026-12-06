@@ -1,23 +1,236 @@
-use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, File as CapFile, Metadata, OpenOptions, Permissions};
+use cap_std::time::SystemTime as CapSystemTime;
 use serde_json::{Value, json};
-use thalion_core::file_io::{copy_atomically_noclobber_from, create_atomically, write_atomically};
 use thalion_core::permission::{is_sensitive_path, normalize_path};
 use thalion_core::tool::{
     AccessKind, AccessRequest, CheckpointOp, Effect, EffectState, EffectTarget, FileSnapshot,
-    Intent, Tool, ToolCtx, ToolErrorCode, ToolResult, sha256_hex, snapshot_reader,
+    Intent, Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex, snapshot_reader,
 };
-use walkdir::WalkDir;
 
-use crate::registry::{ArtifactStore, ToolRegistry};
+use crate::registry::{ArtifactReadError, ArtifactStore, ToolRegistry};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 500;
 const MAX_MOVES: usize = 200;
+
+struct WorkspaceFs<'a> {
+    root: &'a Dir,
+    root_path: &'a Path,
+}
+
+impl<'a> WorkspaceFs<'a> {
+    fn new(ctx: &'a ToolCtx) -> Self {
+        Self {
+            root: &ctx.workspace_dir,
+            root_path: &ctx.workspace,
+        }
+    }
+
+    fn root_path(&self) -> &Path {
+        self.root_path
+    }
+
+    fn relative_path(&self, path: &Path) -> io::Result<PathBuf> {
+        let relative = path
+            .strip_prefix(self.root_path)
+            .map(Path::to_path_buf)
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::PermissionDenied, "path is outside workspace")
+            })?;
+        if relative.as_os_str().is_empty() {
+            Ok(PathBuf::from("."))
+        } else {
+            Ok(relative)
+        }
+    }
+
+    fn open(&self, path: &Path) -> io::Result<CapFile> {
+        let relative = self.relative_path(path)?;
+        let Some(file_name) = relative.file_name() else {
+            let mut options = OpenOptions::new();
+            options.read(true).follow(FollowSymlinks::No);
+            return self.root.open_with(".", &options);
+        };
+        let parent_path = relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = self.open_relative_dir(parent_path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        match parent.open_with(file_name, &options) {
+            Ok(file) => Ok(file),
+            Err(_error)
+                if parent
+                    .symlink_metadata(file_name)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink()) =>
+            {
+                Err(symlink_access_denied())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        let metadata = self.symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(symlink_access_denied());
+        }
+        Ok(metadata)
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        let relative = self.relative_path(path)?;
+        let Some(file_name) = relative.file_name() else {
+            return self.root.metadata(".");
+        };
+        let parent_path = relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = self.open_relative_dir(parent_path)?;
+        parent.symlink_metadata(file_name)
+    }
+
+    fn open_dir(&self, path: &Path) -> io::Result<Dir> {
+        self.open_relative_dir(&self.relative_path(path)?)
+    }
+
+    fn open_relative_dir(&self, relative: &Path) -> io::Result<Dir> {
+        let mut directory = self.root.open_dir(".")?;
+        for component in relative.components() {
+            match component {
+                Component::CurDir => {}
+                Component::Normal(name) => {
+                    directory = match directory.open_dir_nofollow(name) {
+                        Ok(directory) => directory,
+                        Err(_error)
+                            if directory
+                                .symlink_metadata(name)
+                                .is_ok_and(|metadata| metadata.file_type().is_symlink()) =>
+                        {
+                            return Err(symlink_access_denied());
+                        }
+                        Err(error) => return Err(error),
+                    };
+                }
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "path is outside workspace",
+                    ));
+                }
+            }
+        }
+        Ok(directory)
+    }
+
+    fn parent_and_name(&self, path: &Path) -> io::Result<(Dir, PathBuf)> {
+        let relative = self.relative_path(path)?;
+        let file_name = relative.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::PermissionDenied, "path has no file name")
+        })?;
+        let parent_path = relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Ok((
+            self.open_relative_dir(parent_path)?,
+            PathBuf::from(file_name),
+        ))
+    }
+
+    fn exists(&self, path: &Path) -> io::Result<bool> {
+        match self.symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        let (parent, file_name) = self.parent_and_name(path)?;
+        parent.create_dir(file_name)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        let (parent, file_name) = self.parent_and_name(path)?;
+        parent.remove_file(file_name)
+    }
+
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (source_parent, source_name) = self.parent_and_name(from)?;
+        let (target_parent, target_name) = self.parent_and_name(to)?;
+        source_parent.hard_link(source_name, &target_parent, target_name)
+    }
+
+    fn atomic_write(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        permissions: Option<Permissions>,
+        replace_existing: bool,
+    ) -> io::Result<()> {
+        let (parent, file_name) = self.parent_and_name(path)?;
+        let temporary_name = format!(".thalion-tmp-{}", new_tool_id());
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut temporary = parent.open_with(&temporary_name, &options)?;
+
+        let result = (|| {
+            temporary.write_all(bytes)?;
+            if let Some(permissions) = permissions {
+                temporary.set_permissions(permissions)?;
+            }
+            temporary.sync_all()?;
+            if replace_existing {
+                parent.rename(&temporary_name, &parent, file_name)
+            } else {
+                parent.hard_link(&temporary_name, &parent, file_name)?;
+                let _ = parent.remove_file(&temporary_name);
+                Ok(())
+            }
+        })();
+        if result.is_err() {
+            let _ = parent.remove_file(&temporary_name);
+        }
+        result
+    }
+
+    fn copy_atomically_noclobber<R: Read>(
+        &self,
+        path: &Path,
+        mut source: R,
+        permissions: Option<Permissions>,
+    ) -> io::Result<()> {
+        let (parent, file_name) = self.parent_and_name(path)?;
+        let temporary_name = format!(".thalion-move-{}", new_tool_id());
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut temporary = parent.open_with(&temporary_name, &options)?;
+
+        let result = (|| {
+            io::copy(&mut source, &mut temporary)?;
+            if let Some(permissions) = permissions {
+                temporary.set_permissions(permissions)?;
+            }
+            temporary.sync_all()?;
+            parent.hard_link(&temporary_name, &parent, file_name)?;
+            let _ = parent.remove_file(&temporary_name);
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = parent.remove_file(&temporary_name);
+        }
+        result
+    }
+}
 
 /// Register all M0-T05a tools, including the session-gated artifact reader.
 pub fn register_file_tools(registry: &mut ToolRegistry) -> Result<(), String> {
@@ -61,11 +274,16 @@ impl Tool for ReadFileTool {
         if ctx.cancel.is_cancelled() {
             return error(ToolErrorCode::Cancelled, "File read was cancelled.");
         }
-        let path = match resolve_path(ctx, required_string(&args, "path"), false) {
+        let workspace = WorkspaceFs::new(ctx);
+        let path = match resolve_path(&workspace, required_string(&args, "path"), false) {
             Ok(path) => path,
             Err(result) => return result,
         };
-        let metadata = match fs::metadata(&path) {
+        let file = match workspace.open(&path) {
+            Ok(file) => file,
+            Err(error) => return io_error(error, &path),
+        };
+        let metadata = match file.metadata() {
             Ok(metadata) => metadata,
             Err(error) => return io_error(error, &path),
         };
@@ -80,15 +298,11 @@ impl Tool for ReadFileTool {
             );
         }
         if metadata.len() > MAX_FILE_BYTES {
-            return match read_large_paged_file(ctx, &path, &args, metadata.modified().ok()) {
+            return match read_large_paged_file(ctx, &path, file, &args, modified_time(&metadata)) {
                 Ok(content) => success(content),
                 Err(result) => result,
             };
         }
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(error) => return io_error(error, &path),
-        };
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         if let Err(error) = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
             return io_error(error, &path);
@@ -100,7 +314,7 @@ impl Tool for ReadFileTool {
             );
         }
         ctx.ledger
-            .record(&ctx.task_id, &path, &bytes, metadata.modified().ok());
+            .record(&ctx.task_id, &path, &bytes, modified_time(&metadata));
         match format_file_lines(&bytes, &args) {
             Ok(content) => success(content),
             Err(result) => result,
@@ -136,50 +350,24 @@ impl Tool for ListDirTool {
         if ctx.cancel.is_cancelled() {
             return error(ToolErrorCode::Cancelled, "Directory listing was cancelled.");
         }
-        let path = match resolve_path(ctx, required_string(&args, "path"), false) {
+        let workspace = WorkspaceFs::new(ctx);
+        let path = match resolve_path(&workspace, required_string(&args, "path"), false) {
             Ok(path) => path,
             Err(result) => return result,
         };
         let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
         let mut entries = Vec::new();
         let mut omitted = 0usize;
-        for entry in WalkDir::new(&path)
-            .follow_links(false)
-            .max_depth(depth)
-            .sort_by_file_name()
-        {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    let failed_path = error.path().unwrap_or(&path);
-                    return io_error(io::Error::other(error.to_string()), failed_path);
-                }
-            };
-            if entry.path() == path {
-                continue;
-            }
-            if entries.len() == MAX_DIRECTORY_ENTRIES {
-                omitted += 1;
-                continue;
-            }
-            let relative = entry
-                .path()
-                .strip_prefix(&path)
-                .unwrap_or(entry.path())
-                .to_string_lossy();
-            let file_type = if entry.file_type().is_dir() {
-                "dir"
-            } else if entry.file_type().is_symlink() {
-                "symlink"
-            } else {
-                "file"
-            };
-            let sensitive = is_sensitive_path(entry.path());
-            if sensitive {
-                entries.push(format!("{relative} [{file_type}, sensitive]"));
-            } else {
-                entries.push(format!("{relative} [{file_type}]"));
-            }
+        if let Err(error) = append_directory_entries(
+            &workspace,
+            &path,
+            Path::new(""),
+            1,
+            depth,
+            &mut entries,
+            &mut omitted,
+        ) {
+            return io_error(error, &path);
         }
         let suffix = if omitted == 0 {
             String::new()
@@ -218,12 +406,13 @@ impl Tool for WriteFileTool {
         if ctx.cancel.is_cancelled() {
             return error(ToolErrorCode::Cancelled, "File write was cancelled.");
         }
-        let path = match resolve_path(ctx, required_string(&args, "path"), true) {
+        let workspace = WorkspaceFs::new(ctx);
+        let path = match resolve_path(&workspace, required_string(&args, "path"), true) {
             Ok(path) => path,
             Err(result) => return result,
         };
         let replacement = required_string(&args, "content");
-        let existing = match read_existing(&path) {
+        let existing = match read_existing(&workspace, &path) {
             Ok(existing) => existing,
             Err(result) => return result,
         };
@@ -243,7 +432,7 @@ impl Tool for WriteFileTool {
         }
         let expected = existing
             .as_ref()
-            .map(|(bytes, metadata)| FileSnapshot::from_bytes(bytes, metadata.modified().ok()));
+            .map(|(bytes, metadata)| FileSnapshot::from_bytes(bytes, modified_time(metadata)));
         let before = existing.as_ref().map(|(bytes, _)| sha256_hex(bytes));
         let replacement = match encode_preserving_format(
             replacement,
@@ -252,15 +441,17 @@ impl Tool for WriteFileTool {
             Ok(bytes) => bytes,
             Err(result) => return result,
         };
-        match persist_write(
-            ctx,
-            "write_file",
-            &path,
+        let change = WriteChange {
+            tool: "write_file",
+            path: &path,
             before,
             expected,
-            &replacement,
-            existing.as_ref().map(|(_, metadata)| metadata),
-        ) {
+            bytes: &replacement,
+            permissions: existing
+                .as_ref()
+                .map(|(_, metadata)| metadata.permissions()),
+        };
+        match persist_write(&workspace, ctx, change) {
             Ok(()) => success(format!(
                 "Wrote {} bytes to {}.",
                 replacement.len(),
@@ -301,11 +492,12 @@ impl Tool for EditFileTool {
         if ctx.cancel.is_cancelled() {
             return error(ToolErrorCode::Cancelled, "File edit was cancelled.");
         }
-        let path = match resolve_path(ctx, required_string(&args, "path"), true) {
+        let workspace = WorkspaceFs::new(ctx);
+        let path = match resolve_path(&workspace, required_string(&args, "path"), true) {
             Ok(path) => path,
             Err(result) => return result,
         };
-        let (original, metadata) = match read_existing(&path) {
+        let (original, metadata) = match read_existing(&workspace, &path) {
             Ok(Some(existing)) => existing,
             Ok(None) if ctx.ledger.get(&ctx.task_id, &path).is_some() => {
                 return error(
@@ -353,16 +545,16 @@ impl Tool for EditFileTool {
         };
         let bytes = encode_text(&edited, has_bom, line_ending);
         let before = sha256_hex(&original);
-        let expected = FileSnapshot::from_bytes(&original, metadata.modified().ok());
-        match persist_write(
-            ctx,
-            "edit_file",
-            &path,
-            Some(before),
-            Some(expected),
-            &bytes,
-            Some(&metadata),
-        ) {
+        let expected = FileSnapshot::from_bytes(&original, modified_time(&metadata));
+        let change = WriteChange {
+            tool: "edit_file",
+            path: &path,
+            before: Some(before),
+            expected: Some(expected),
+            bytes: &bytes,
+            permissions: Some(metadata.permissions()),
+        };
+        match persist_write(&workspace, ctx, change) {
             Ok(()) => success(format!("Edited {}.", path.display())),
             Err(result) => result,
         }
@@ -407,12 +599,34 @@ impl Tool for ReadArtifactTool {
         let id = required_string(&args, "id");
         let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(16_384) as usize;
-        match self.artifacts.read(&ctx.session_id, id, offset, limit) {
-            Some(bytes) => success(String::from_utf8_lossy(&bytes).into_owned()),
-            None => error(
-                ToolErrorCode::NotFound,
-                "Artifact was not found in this session.",
-            ),
+        let bytes = match self.artifacts.read(&ctx.session_id, id, offset, limit) {
+            Ok(bytes) => bytes,
+            Err(ArtifactReadError::InvalidOffset { next_valid_offset }) => {
+                return error(
+                    ToolErrorCode::InvalidArguments,
+                    format!(
+                        "Artifact offset must be a UTF-8 character boundary. The next valid byte offset is {next_valid_offset}."
+                    ),
+                );
+            }
+            Err(ArtifactReadError::LimitTooSmall { required }) => {
+                return error(
+                    ToolErrorCode::InvalidArguments,
+                    format!(
+                        "Limit must be at least {required} bytes for the next UTF-8 character."
+                    ),
+                );
+            }
+            Err(ArtifactReadError::NotFound) => {
+                return error(
+                    ToolErrorCode::NotFound,
+                    "Artifact was not found in this session.",
+                );
+            }
+        };
+        match String::from_utf8(bytes) {
+            Ok(content) => success(content),
+            Err(_) => error(ToolErrorCode::IoError, "Artifact data is not valid UTF-8."),
         }
     }
 }
@@ -475,6 +689,7 @@ impl Tool for MoveFilesTool {
         if ctx.cancel.is_cancelled() {
             return error(ToolErrorCode::Cancelled, "File move was cancelled.");
         }
+        let workspace = WorkspaceFs::new(ctx);
         let movements = args
             .get("moves")
             .and_then(Value::as_array)
@@ -482,11 +697,11 @@ impl Tool for MoveFilesTool {
             .unwrap_or_default();
         let mut resolved = Vec::with_capacity(movements.len());
         for (index, movement) in movements.iter().enumerate() {
-            let from = match resolve_path(ctx, required_string(movement, "from"), false) {
+            let from = match resolve_path(&workspace, required_string(movement, "from"), false) {
                 Ok(path) => path,
                 Err(result) => return with_context(result, &format!("moves[{index}].from")),
             };
-            let to = match resolve_path(ctx, required_string(movement, "to"), true) {
+            let to = match resolve_path(&workspace, required_string(movement, "to"), true) {
                 Ok(path) => path,
                 Err(result) => return with_context(result, &format!("moves[{index}].to")),
             };
@@ -503,16 +718,21 @@ impl Tool for MoveFilesTool {
         let mut targets = Vec::with_capacity(resolved.len());
         let mut skipped = Vec::new();
         for (from, to) in &resolved {
-            if to.exists() {
-                skipped.push((from.clone(), to.clone()));
-                continue;
+            match workspace.exists(to) {
+                Ok(true) => {
+                    skipped.push((from.clone(), to.clone()));
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => return io_error(error, to),
             }
-            let metadata = match fs::metadata(from) {
+            let metadata = match workspace.metadata(from) {
                 Ok(metadata) => metadata,
                 Err(error) => return io_error(error, from),
             };
-            let source = match File::open(from)
-                .and_then(|file| snapshot_reader(file, metadata.modified().ok(), |_| {}))
+            let source = match workspace
+                .open(from)
+                .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
             {
                 Ok(snapshot) => snapshot,
                 Err(error) => return io_error(error, from),
@@ -521,7 +741,10 @@ impl Tool for MoveFilesTool {
             targets.push(to.clone());
         }
 
-        let directories = missing_directories(&targets);
+        let directories = match missing_directories(&workspace, &targets) {
+            Ok(directories) => directories,
+            Err(error) => return io_error(error, &ctx.workspace),
+        };
 
         let mut target_effects = sources
             .iter()
@@ -606,17 +829,26 @@ impl Tool for MoveFilesTool {
                 failures.push(format!("{}: cancelled", from.display()));
                 break;
             }
-            if let Err(error) = create_missing_directories(to, &mut created_directories) {
+            if let Err(error) = create_missing_directories(&workspace, to, &mut created_directories)
+            {
                 failures.push(format!("{}: {error}", to.display()));
                 continue;
             }
-            if to.exists() {
-                skipped.push((from.clone(), to.clone()));
-                continue;
+            match workspace.exists(to) {
+                Ok(true) => {
+                    skipped.push((from.clone(), to.clone()));
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    failures.push(format!("{}: {error}", to.display()));
+                    continue;
+                }
             }
-            let current = match fs::metadata(from).and_then(|metadata| {
-                File::open(from)
-                    .and_then(|file| snapshot_reader(file, metadata.modified().ok(), |_| {}))
+            let current = match workspace.metadata(from).and_then(|metadata| {
+                workspace
+                    .open(from)
+                    .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
             }) {
                 Ok(current) => current,
                 Err(error) => {
@@ -631,7 +863,7 @@ impl Tool for MoveFilesTool {
                 ));
                 continue;
             }
-            match move_preserving_permissions(from, to, metadata) {
+            match move_preserving_permissions(&workspace, from, to, metadata) {
                 Ok(()) => moved.push((from.clone(), to.clone(), snapshot.clone())),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     skipped.push((from.clone(), to.clone()));
@@ -705,9 +937,10 @@ impl Tool for MoveFilesTool {
         for (from, to, snapshot) in &moved {
             ctx.ledger.remove(&ctx.task_id, from);
             let mut moved_snapshot = snapshot.clone();
-            let modified = fs::metadata(to)
+            let modified = workspace
+                .metadata(to)
                 .ok()
-                .and_then(|metadata| metadata.modified().ok());
+                .and_then(|metadata| modified_time(&metadata));
             moved_snapshot.set_modified(modified);
             ctx.ledger.record_snapshot(&ctx.task_id, to, moved_snapshot);
         }
@@ -729,15 +962,76 @@ fn single_path_access(kind: AccessKind, args: &Value) -> AccessRequest {
     }
 }
 
-fn resolve_path(ctx: &ToolCtx, raw: &str, allow_missing: bool) -> Result<PathBuf, ToolResult> {
+fn append_directory_entries(
+    workspace: &WorkspaceFs<'_>,
+    directory: &Path,
+    display_path: &Path,
+    level: usize,
+    max_depth: usize,
+    entries: &mut Vec<String>,
+    omitted: &mut usize,
+) -> io::Result<()> {
+    let opened_directory = workspace.open_dir(directory)?;
+    let mut children = opened_directory
+        .entries()?
+        .collect::<io::Result<Vec<_>>>()?;
+    children.sort_by_key(|entry| entry.file_name());
+    for child in children {
+        let name = child.file_name();
+        let relative_path = display_path.join(&name);
+        let file_type = child.file_type()?;
+        if entries.len() == MAX_DIRECTORY_ENTRIES {
+            *omitted += 1;
+        } else {
+            let kind = if file_type.is_dir() {
+                "dir"
+            } else if file_type.is_symlink() {
+                "symlink"
+            } else {
+                "file"
+            };
+            let relative = relative_path.to_string_lossy();
+            if is_sensitive_path(&relative_path) {
+                entries.push(format!("{relative} [{kind}, sensitive]"));
+            } else {
+                entries.push(format!("{relative} [{kind}]"));
+            }
+        }
+        if file_type.is_dir() && level < max_depth {
+            let child_path = directory.join(name);
+            append_directory_entries(
+                workspace,
+                &child_path,
+                &relative_path,
+                level + 1,
+                max_depth,
+                entries,
+                omitted,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn resolve_path(
+    workspace: &WorkspaceFs<'_>,
+    raw: &str,
+    allow_missing: bool,
+) -> Result<PathBuf, ToolResult> {
     let requested = Path::new(raw);
-    let normalized = normalize_path(requested, &ctx.workspace).ok_or_else(|| {
+    if is_sensitive_path(requested) {
+        return Err(error(
+            ToolErrorCode::PermissionDenied,
+            "Sensitive paths are not available to file tools.",
+        ));
+    }
+    let normalized = normalize_path(requested, workspace.root_path()).ok_or_else(|| {
         error(
             ToolErrorCode::NotFound,
             format!("Path could not be resolved: {raw}"),
         )
     })?;
-    if !normalized.starts_with(&ctx.workspace) {
+    if !normalized.starts_with(workspace.root_path()) {
         return Err(error(
             ToolErrorCode::PermissionDenied,
             "Path resolves outside the workspace.",
@@ -749,11 +1043,17 @@ fn resolve_path(ctx: &ToolCtx, raw: &str, allow_missing: bool) -> Result<PathBuf
             "Sensitive paths are not available to file tools.",
         ));
     }
-    if !allow_missing && !normalized.exists() {
-        return Err(error(
-            ToolErrorCode::NotFound,
-            format!("Path does not exist: {raw}"),
-        ));
+    if !allow_missing {
+        match workspace.metadata(&normalized) {
+            Ok(_) => {}
+            Err(io_error_value) if io_error_value.kind() == io::ErrorKind::NotFound => {
+                return Err(error(
+                    ToolErrorCode::NotFound,
+                    format!("Path does not exist: {raw}"),
+                ));
+            }
+            Err(error) => return Err(io_error(error, &normalized)),
+        }
     }
     Ok(normalized)
 }
@@ -796,10 +1096,10 @@ fn format_file_lines(bytes: &[u8], args: &Value) -> Result<String, ToolResult> {
 fn read_large_paged_file(
     ctx: &ToolCtx,
     path: &Path,
+    file: CapFile,
     args: &Value,
     modified: Option<std::time::SystemTime>,
 ) -> Result<String, ToolResult> {
-    let file = File::open(path).map_err(|error| io_error(error, path))?;
     let offset = args
         .get("offset")
         .and_then(Value::as_u64)
@@ -992,52 +1292,71 @@ fn encode_preserving_format(content: &str, previous: Option<&[u8]>) -> Result<Ve
     Ok(encode_text(content, has_bom, line_ending))
 }
 
-fn read_existing(path: &Path) -> Result<Option<(Vec<u8>, Metadata)>, ToolResult> {
-    match fs::metadata(path) {
-        Ok(metadata) => {
-            if metadata.len() > MAX_FILE_BYTES {
-                return Err(error(
-                    ToolErrorCode::TooLarge,
-                    "File exceeds the 10 MB write limit.",
-                ));
-            }
-            let file = File::open(path).map_err(|error| io_error(error, path))?;
-            let mut bytes = Vec::with_capacity(metadata.len() as usize);
-            file.take(MAX_FILE_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|error| io_error(error, path))?;
-            if bytes.len() as u64 > MAX_FILE_BYTES {
-                return Err(error(
-                    ToolErrorCode::TooLarge,
-                    "File exceeds the 10 MB write limit.",
-                ));
-            }
-            Ok(Some((bytes, metadata)))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io_error(error, path)),
+fn read_existing(
+    workspace: &WorkspaceFs<'_>,
+    path: &Path,
+) -> Result<Option<(Vec<u8>, Metadata)>, ToolResult> {
+    let file = match workspace.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error, path)),
+    };
+    let metadata = file.metadata().map_err(|error| io_error(error, path))?;
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(error(
+            ToolErrorCode::TooLarge,
+            "File exceeds the 10 MB write limit.",
+        ));
     }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(error, path))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(error(
+            ToolErrorCode::TooLarge,
+            "File exceeds the 10 MB write limit.",
+        ));
+    }
+    Ok(Some((bytes, metadata)))
+}
+
+fn modified_time(metadata: &Metadata) -> Option<std::time::SystemTime> {
+    metadata.modified().ok().map(CapSystemTime::into_std)
 }
 
 fn matches_read_snapshot(ctx: &ToolCtx, path: &Path, bytes: &[u8], metadata: &Metadata) -> bool {
     let Some(recorded) = ctx.ledger.get(&ctx.task_id, path) else {
         return false;
     };
-    let current = FileSnapshot::from_bytes(bytes, metadata.modified().ok());
+    let current = FileSnapshot::from_bytes(bytes, modified_time(metadata));
     recorded.sha256 == current.sha256
         && recorded.mtime_unix_nanos == current.mtime_unix_nanos
         && recorded.len == current.len
 }
 
-fn persist_write(
-    ctx: &ToolCtx,
-    tool: &str,
-    path: &Path,
+struct WriteChange<'a> {
+    tool: &'a str,
+    path: &'a Path,
     before: Option<String>,
     expected: Option<FileSnapshot>,
-    bytes: &[u8],
-    metadata: Option<&Metadata>,
+    bytes: &'a [u8],
+    permissions: Option<Permissions>,
+}
+
+fn persist_write(
+    workspace: &WorkspaceFs<'_>,
+    ctx: &ToolCtx,
+    change: WriteChange<'_>,
 ) -> Result<(), ToolResult> {
+    let WriteChange {
+        tool,
+        path,
+        before,
+        expected,
+        bytes,
+        permissions,
+    } = change;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(error(
             ToolErrorCode::TooLarge,
@@ -1082,7 +1401,7 @@ fn persist_write(
                 format!("Could not record the intended write: {checkpoint_error}"),
             )
         })?;
-    let current = match read_existing(path) {
+    let current = match read_existing(workspace, path) {
         Ok(current) => current,
         Err(result) => {
             record_no_effect(ctx, &tool_call_id, path, before_hash.clone());
@@ -1091,7 +1410,7 @@ fn persist_write(
     };
     let unchanged = match (&expected, &current) {
         (Some(expected), Some((bytes, metadata))) => {
-            let current = FileSnapshot::from_bytes(bytes, metadata.modified().ok());
+            let current = FileSnapshot::from_bytes(bytes, modified_time(metadata));
             expected == &current
         }
         (None, None) => true,
@@ -1108,12 +1427,7 @@ fn persist_write(
         record_no_effect(ctx, &tool_call_id, path, before_hash.clone());
         return Err(error(ToolErrorCode::Cancelled, "File write was cancelled."));
     }
-    let permissions = metadata.map(|metadata| metadata.permissions());
-    let write_result = if before_hash.is_some() {
-        write_atomically(path, bytes, permissions)
-    } else {
-        create_atomically(path, bytes, permissions)
-    };
+    let write_result = workspace.atomic_write(path, bytes, permissions, before_hash.is_some());
     if let Err(write_error) = write_result {
         record_no_effect(ctx, &tool_call_id, path, before_hash);
         if write_error.kind() == io::ErrorKind::AlreadyExists {
@@ -1146,9 +1460,10 @@ fn persist_write(
                 ),
             )
         })?;
-    let modified = fs::metadata(path)
+    let modified = workspace
+        .metadata(path)
         .ok()
-        .and_then(|metadata| metadata.modified().ok());
+        .and_then(|metadata| modified_time(&metadata));
     ctx.ledger.record(&ctx.task_id, path, bytes, modified);
     Ok(())
 }
@@ -1168,13 +1483,16 @@ fn record_no_effect(ctx: &ToolCtx, tool_call_id: &str, path: &Path, before_sha25
     );
 }
 
-fn missing_directories(targets: &[PathBuf]) -> Vec<PathBuf> {
+fn missing_directories(
+    workspace: &WorkspaceFs<'_>,
+    targets: &[PathBuf],
+) -> io::Result<Vec<PathBuf>> {
     let mut directories = Vec::new();
     for target in targets {
         let Some(mut parent) = target.parent() else {
             continue;
         };
-        while !parent.exists() {
+        while !workspace.exists(parent)? {
             directories.push(parent.to_path_buf());
             let Some(next) = parent.parent() else {
                 break;
@@ -1185,10 +1503,11 @@ fn missing_directories(targets: &[PathBuf]) -> Vec<PathBuf> {
     directories.sort();
     directories.dedup();
     directories.sort_by_key(|path| path.components().count());
-    directories
+    Ok(directories)
 }
 
 fn create_missing_directories(
+    workspace: &WorkspaceFs<'_>,
     target: &Path,
     created_directories: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
@@ -1197,7 +1516,7 @@ fn create_missing_directories(
     };
     let mut missing = Vec::new();
     let mut current = parent;
-    while !current.exists() {
+    while !workspace.exists(current)? {
         missing.push(current.to_path_buf());
         let Some(next) = current.parent() else {
             break;
@@ -1205,31 +1524,43 @@ fn create_missing_directories(
         current = next;
     }
     for directory in missing.iter().rev() {
-        match fs::create_dir(directory) {
+        match workspace.create_dir(directory) {
             Ok(()) => created_directories.push(directory.clone()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && directory.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !workspace.metadata(directory)?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "target parent is not a directory",
+                    ));
+                }
+            }
             Err(error) => return Err(error),
         }
     }
     Ok(())
 }
 
-fn move_preserving_permissions(from: &Path, to: &Path, metadata: &Metadata) -> io::Result<()> {
-    match fs::hard_link(from, to) {
-        Ok(()) => match fs::remove_file(from) {
+fn move_preserving_permissions(
+    workspace: &WorkspaceFs<'_>,
+    from: &Path,
+    to: &Path,
+    metadata: &Metadata,
+) -> io::Result<()> {
+    match workspace.hard_link(from, to) {
+        Ok(()) => match workspace.remove_file(from) {
             Ok(()) => Ok(()),
             Err(error) => {
-                let _ = fs::remove_file(to);
+                let _ = workspace.remove_file(to);
                 Err(error)
             }
         },
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             let permissions = metadata.permissions();
-            let source = File::open(from)?;
-            copy_atomically_noclobber_from(to, source, Some(permissions))?;
-            if let Err(error) = fs::remove_file(from) {
-                let _ = fs::remove_file(to);
+            let source = workspace.open(from)?;
+            workspace.copy_atomically_noclobber(to, source, Some(permissions))?;
+            if let Err(error) = workspace.remove_file(from) {
+                let _ = workspace.remove_file(to);
                 return Err(error);
             }
             Ok(())
@@ -1257,15 +1588,157 @@ fn error(code: ToolErrorCode, message: impl Into<String>) -> ToolResult {
 }
 
 fn io_error(io_error: io::Error, path: &Path) -> ToolResult {
-    let code = if io_error.kind() == io::ErrorKind::NotFound {
-        ToolErrorCode::NotFound
-    } else {
-        ToolErrorCode::IoError
+    let code = match io_error.kind() {
+        io::ErrorKind::NotFound => ToolErrorCode::NotFound,
+        io::ErrorKind::PermissionDenied => ToolErrorCode::PermissionDenied,
+        _ => ToolErrorCode::IoError,
     };
     error(code, format!("{}: {io_error}", path.display()))
+}
+
+fn symlink_access_denied() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "path changed to a symbolic link during file access",
+    )
 }
 
 fn with_context(mut result: ToolResult, context: &str) -> ToolResult {
     result.content = format!("{context}: {}", result.content);
     result
+}
+
+#[cfg(all(test, unix))]
+mod path_security_tests {
+    use std::fs;
+    use std::path::Path;
+
+    use cap_std::{ambient_authority, fs::Dir};
+    use tempfile::tempdir;
+    use thalion_core::permission::normalize_path;
+    use thalion_core::tool::ToolErrorCode;
+
+    #[test]
+    fn workspace_capability_blocks_a_replaced_parent_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let parent = workspace.path().join("parent");
+        fs::create_dir(&parent).unwrap();
+        fs::write(parent.join("data.txt"), b"workspace data").unwrap();
+        fs::write(outside.path().join("data.txt"), b"outside data").unwrap();
+
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let resolved = normalize_path(Path::new("parent/data.txt"), &root_path).unwrap();
+        let resolved_parent = normalize_path(Path::new("parent"), &root_path).unwrap();
+        let root = Dir::open_ambient_dir(workspace.path(), ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+        fs::rename(&parent, workspace.path().join("parent-original")).unwrap();
+        symlink(outside.path(), &parent).unwrap();
+
+        let opened = workspace_fs.open(&resolved);
+        assert!(
+            opened.is_err(),
+            "a replaced parent must not escape the workspace"
+        );
+        let error = super::io_error(opened.unwrap_err(), &resolved);
+        assert_eq!(
+            error.error_code,
+            Some(ToolErrorCode::PermissionDenied),
+            "workspace boundary failures must be reported as permission denials: {}",
+            error.content
+        );
+        assert!(
+            workspace_fs
+                .root
+                .read_dir(workspace_fs.relative_path(&resolved_parent).unwrap())
+                .is_err(),
+            "directory listing must stay under the workspace root"
+        );
+        assert!(
+            workspace_fs
+                .atomic_write(&resolved, b"replacement", None, true)
+                .is_err(),
+            "atomic writes must stay under the workspace root"
+        );
+        assert!(
+            workspace_fs
+                .hard_link(&resolved, &workspace.path().join("moved.txt"))
+                .is_err(),
+            "file moves must stay under the workspace root"
+        );
+        assert_eq!(
+            fs::read(outside.path().join("data.txt")).unwrap(),
+            b"outside data"
+        );
+        assert!(!workspace.path().join("moved.txt").exists());
+    }
+
+    #[test]
+    fn workspace_capability_blocks_a_replaced_file_symlink_to_sensitive_data() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = tempdir().unwrap();
+        let ordinary = workspace.path().join("ordinary.txt");
+        let sensitive = workspace.path().join(".env");
+        fs::write(&ordinary, b"ordinary data").unwrap();
+        fs::write(&sensitive, b"secret marker").unwrap();
+
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let resolved = normalize_path(Path::new("ordinary.txt"), &root_path).unwrap();
+        let root = Dir::open_ambient_dir(workspace.path(), ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+
+        fs::remove_file(&ordinary).unwrap();
+        symlink(".env", &ordinary).unwrap();
+
+        let opened = workspace_fs.open(&resolved);
+        assert!(
+            opened.is_err(),
+            "a path replaced by a symlink to a sensitive file must not be followed"
+        );
+        let error = super::io_error(opened.unwrap_err(), &resolved);
+        assert_eq!(
+            error.error_code,
+            Some(ToolErrorCode::PermissionDenied),
+            "a replaced file symlink must be reported as a permission denial"
+        );
+    }
+
+    #[test]
+    fn workspace_capability_blocks_a_replaced_parent_symlink_to_sensitive_directory() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = tempdir().unwrap();
+        let parent = workspace.path().join("parent");
+        let sensitive = workspace.path().join(".ssh");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&sensitive).unwrap();
+        fs::write(parent.join("id_rsa"), b"ordinary placeholder").unwrap();
+        fs::write(sensitive.join("id_rsa"), b"secret marker").unwrap();
+
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let resolved = normalize_path(Path::new("parent/id_rsa"), &root_path).unwrap();
+        let root = Dir::open_ambient_dir(workspace.path(), ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+
+        fs::rename(&parent, workspace.path().join("parent-original")).unwrap();
+        symlink(".ssh", &parent).unwrap();
+
+        let opened = workspace_fs.open(&resolved);
+        assert!(
+            opened.is_err(),
+            "a replaced parent directory must not redirect access into a sensitive directory"
+        );
+    }
 }

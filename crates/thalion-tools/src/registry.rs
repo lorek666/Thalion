@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use thalion_core::permission::{
-    CallOrigin, Decision, DenyReason, PermissionService, Risk, approval_digest, normalize_path,
+    CallOrigin, Decision, DenyReason, PermissionService, Risk, approval_digest, is_sensitive_path,
+    normalize_path,
 };
 use thalion_core::provider::ToolCall;
 use thalion_core::tool::{Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex};
@@ -42,6 +43,13 @@ struct StoredArtifact {
     bytes: Vec<u8>,
 }
 
+#[derive(Debug)]
+pub(crate) enum ArtifactReadError {
+    NotFound,
+    InvalidOffset { next_valid_offset: usize },
+    LimitTooSmall { required: usize },
+}
+
 impl ArtifactStore {
     fn store(&self, session_id: &str, content: &str) -> String {
         let id = new_tool_id();
@@ -64,18 +72,43 @@ impl ArtifactStore {
         id: &str,
         offset: usize,
         limit: usize,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Vec<u8>, ArtifactReadError> {
         let artifacts = self
             .artifacts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let artifact = artifacts.get(id)?;
-        if artifact.session_id != session_id || offset > artifact.bytes.len() {
-            return (offset == artifact.bytes.len() && artifact.session_id == session_id)
-                .then(Vec::new);
+        let artifact = artifacts
+            .get(id)
+            .filter(|artifact| artifact.session_id == session_id)
+            .ok_or(ArtifactReadError::NotFound)?;
+        if offset > artifact.bytes.len() {
+            return Err(ArtifactReadError::NotFound);
         }
-        let end = offset.saturating_add(limit).min(artifact.bytes.len());
-        Some(artifact.bytes[offset..end].to_vec())
+        let content =
+            std::str::from_utf8(&artifact.bytes).map_err(|_| ArtifactReadError::NotFound)?;
+        if !content.is_char_boundary(offset) {
+            let next_valid_offset = (offset.saturating_add(1)..=artifact.bytes.len())
+                .find(|index| content.is_char_boundary(*index))
+                .unwrap_or(artifact.bytes.len());
+            return Err(ArtifactReadError::InvalidOffset { next_valid_offset });
+        }
+        if offset == artifact.bytes.len() {
+            return Ok(Vec::new());
+        }
+        let requested_end = offset.saturating_add(limit).min(artifact.bytes.len());
+        let end = (offset..=requested_end)
+            .rev()
+            .find(|index| content.is_char_boundary(*index))
+            .unwrap_or(offset);
+        if end == offset {
+            let next_end = (offset.saturating_add(1)..=artifact.bytes.len())
+                .find(|index| content.is_char_boundary(*index))
+                .unwrap_or(artifact.bytes.len());
+            return Err(ArtifactReadError::LimitTooSmall {
+                required: next_end.saturating_sub(offset),
+            });
+        }
+        Ok(artifact.bytes[offset..end].to_vec())
     }
 
     fn has_artifact(&self, session_id: &str) -> bool {
@@ -179,11 +212,18 @@ impl ToolRegistry {
         }
 
         let mut access = registered.tool.access(&call.args);
+        let sensitive_paths = access
+            .paths
+            .iter()
+            .filter(|path| is_sensitive_path(path))
+            .cloned()
+            .collect::<Vec<_>>();
         for path in &mut access.paths {
             if let Some(normalized) = normalize_path(path, &ctx.workspace) {
                 *path = normalized;
             }
         }
+        access.paths.extend(sensitive_paths);
         let schema_digest = sha256_hex(schema.to_string().as_bytes());
         let origin = CallOrigin {
             session_id: &ctx.session_id,
