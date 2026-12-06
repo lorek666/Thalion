@@ -77,7 +77,7 @@ pub(super) async fn execute(
     interrupt: &Interrupt<'_>,
     events: &ToolEventSink,
 ) -> ToolResult {
-    let execution = crate::tool::CancelToken::new();
+    let execution = ctx.cancel.child();
     let run_ctx = ToolCtx {
         cancel: execution.clone(),
         ..ctx.clone()

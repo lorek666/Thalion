@@ -226,13 +226,22 @@ impl<'a> Agent<'a> {
                 break match result {
                     Ok(StopReason::MaxTokens) => Stop::Truncated,
                     Ok(StopReason::EndTurn) if has_visible_text => Stop::Completed,
-                    Ok(StopReason::EndTurn) => Stop::Error(ProviderErrorKind::Unsupported),
                     _ => Stop::Error(ProviderErrorKind::Unsupported),
                 };
             }
         };
         let elapsed = millis(start.elapsed());
         let (outcome, kind) = end.record(&events, &request.limits, steps, tokens, elapsed);
+        if let Some(TaskEndKind::Limit(limit)) = kind {
+            // Make the controller's stop reason available to the next model turn
+            // without spending another request after the task has reached its limit.
+            let notice = serde_json::json!({"thalion.limit_reached": limit}).to_string();
+            history.messages.push(Message {
+                role: Role::Assistant,
+                parts: vec![Part::Text(notice)],
+                interrupted: false,
+            });
+        }
         let Event::TaskFinished(finish) = events.emit(|meta| {
             Event::TaskFinished(TaskFinished {
                 outcome,

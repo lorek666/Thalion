@@ -1065,6 +1065,7 @@ async fn zero_step_limit_is_reported_without_an_extra_request() {
     agent.run_task(&mut history, request(), &next, |_| {}).await;
     let requests = provider.requests();
     assert_eq!(requests.len(), 1);
+    assert!(requests[0].messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part, Part::Text(text) if text.contains("thalion.limit_reached") && text.contains("steps"))));
     assert_eq!(
         requests[0].messages[0].parts,
         [Part::Text("fixture prompt".into())]
