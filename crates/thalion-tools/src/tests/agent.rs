@@ -1194,3 +1194,39 @@ async fn an_empty_successful_stop_is_not_a_completed_task() {
         assert_eq!(provider.requests().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn cancelling_at_tool_started_prevents_an_approved_write() {
+    let workspace = tempfile::tempdir().unwrap();
+    let ctx = context(&workspace, "session", "task");
+    let task_cancel = ctx.cancel.clone();
+    let provider = MockProvider::new([reply(
+        vec![proposed(
+            "write",
+            "write_file",
+            json!({"path":"marker", "content":"fixture"}),
+        )],
+        StopReason::ToolUse,
+    )]);
+    let registry = registry();
+    let permissions = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permissions,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+    let finish = agent
+        .run_task(&mut history, request(), &ctx, move |event| {
+            if matches!(event, Event::ToolStarted(_)) {
+                task_cancel.cancel();
+            }
+        })
+        .await;
+    assert_eq!(finish.outcome, TaskOutcome::Cancelled);
+    assert!(!workspace.path().join("marker").exists());
+    let events = history.events();
+    assert!(!events.iter().any(|e| matches!(e, Event::EffectIntended(_))));
+    assert!(events.iter().any(|e| matches!(e, Event::ToolFinished(f) if f.error_code == Some(ToolErrorCode::Cancelled) && f.effect == Some(thalion_core::tool::EffectState::NoneApplied))));
+}
