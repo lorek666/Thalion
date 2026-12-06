@@ -690,9 +690,6 @@ impl Tool for MoveFilesTool {
                     targets.push(to);
                 }
                 Ok(None) => skipped.push((from, to)),
-                Err(result) if result.error_code == Some(ToolErrorCode::PermissionDenied) => {
-                    return with_context(result, &format!("moves[{index}]"));
-                }
                 Err(result) => failures.push(format!(
                     "moves[{index}] {} -> {}: {}",
                     from.display(),
@@ -1282,6 +1279,13 @@ fn read_existing(
 
 // Open nonblocking so that an entry changing type cannot stall the tool registry.
 fn open_regular(parent: &Dir, name: &Path) -> io::Result<CapFile> {
+    let kind = parent.symlink_metadata(name)?.file_type();
+    if kind.is_symlink() {
+        return Err(symlink_access_denied());
+    }
+    if !kind.is_file() {
+        return Err(io::Error::other("path is not a regular file"));
+    }
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let file = match parent.open_with(name, &options) {

@@ -1276,6 +1276,43 @@ async fn move_files_authorizes_the_manifest_once_and_preserves_collisions() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn move_files_continues_after_an_operating_system_read_denial() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = tempfile::tempdir().unwrap();
+    let ctx = context(&workspace, "session", "task");
+    let private = ctx.workspace.join("restricted");
+    fs::write(&private, b"private").unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+    let privileged_reader = fs::File::open(&private).is_ok();
+    fs::write(ctx.workspace.join("normal"), b"ok").unwrap();
+    let moved = result(
+        invoke_approved(
+            &registry(),
+            call(
+                "mixed",
+                "move_files",
+                json!({"moves": [
+                    {"from": "restricted", "to": "first"}, {"from": "normal", "to": "second"}
+                ]}),
+            ),
+            &ctx,
+            &DefaultPermissionService::new(),
+        )
+        .await,
+    );
+    assert!(!moved.is_error, "{}", moved.content);
+    assert_eq!(fs::read(ctx.workspace.join("second")).unwrap(), b"ok");
+    if privileged_reader {
+        assert!(moved.content.contains("moved 2, skipped 0, failed 0"));
+    } else {
+        assert!(moved.content.contains("moved 1, skipped 0, failed 1"));
+        assert!(private.exists());
+        assert!(!ctx.workspace.join("first").exists());
+    }
+}
+
 #[tokio::test]
 async fn move_files_runs_valid_entries_and_reports_each_invalid_source() {
     let workspace = tempfile::tempdir().unwrap();
