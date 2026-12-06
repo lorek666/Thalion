@@ -1,0 +1,8 @@
+id = "f03-edit-note"
+category = "file_ops"
+prompt = "把 notes.txt 中的 draft 替换成 ready，并保留其它内容"
+max_steps = 5
+auto_confirm = "allow"
+
+[setup.files]
+"notes.txt" = "status=draft\nowner=team\n"

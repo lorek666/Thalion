@@ -24,9 +24,10 @@ sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
 wiremock = "0.6"
 ulid = { version = "3", features = ["serde"] }
+walkdir = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

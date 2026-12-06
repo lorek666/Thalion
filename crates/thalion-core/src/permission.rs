@@ -349,7 +349,8 @@ fn ask_user(
     }
 }
 
-fn normalize_path(path: &Path, workspace: &Path) -> Option<PathBuf> {
+/// Normalize a workspace-relative or absolute path, resolving existing symlinks.
+pub fn normalize_path(path: &Path, workspace: &Path) -> Option<PathBuf> {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -390,7 +391,8 @@ fn canonicalize_path(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-fn is_sensitive_path(path: &Path) -> bool {
+/// Check whether any path component matches the protected-file rules.
+pub fn is_sensitive_path(path: &Path) -> bool {
     path.components().any(|component| {
         let Component::Normal(name) = component else {
             return false;
