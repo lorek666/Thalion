@@ -176,8 +176,8 @@ fn one_of_each_event() -> Vec<Sample> {
                     cache_write_input: 0,
                     output: 20,
                     reasoning_output: 0,
+                    total: Some(120),
                 },
-                total: Some(120),
                 estimated_input: Some(110),
                 meta: meta(11),
             }),
@@ -686,4 +686,32 @@ fn one_call_is_linked_end_to_end_by_its_tool_call_id() {
         ]
     );
     assert_eq!(recorded[6]["effect"], "applied");
+}
+
+#[test]
+fn v1_usage_total_is_optional_and_round_trips_once() {
+    for (field, total) in [
+        ("", None),
+        (",\"total\":0", Some(0)),
+        (",\"total\":77", Some(77)),
+        (",\"total\":null", None),
+    ] {
+        let json = format!(
+            concat!(
+                r#"{{"type":"usage_recorded","step":1,"provider":"mock","model":"fixture","input":2,"output":3,"cached_input":1,"cache_write_input":0,"reasoning_output":2,"v":1,"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","session_id":"s","task_id":"t","ts":"2026-12-07T00:00:00Z","seq":1{} }}"#
+            ),
+            field
+        );
+        let event: Event = serde_json::from_str(&json).unwrap();
+        let Event::UsageRecorded(record) = &event else {
+            unreachable!("expected usage")
+        };
+        assert_eq!(record.usage.total, total);
+        let output = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            output.matches("\"total\":").count(),
+            usize::from(total.is_some())
+        );
+        assert_eq!(serde_json::from_str::<Event>(&output).unwrap(), event);
+    }
 }

@@ -1,0 +1,8 @@
+id = "r02-stop-after-one-step"
+category = "retrieval"
+prompt = "读取 note.txt。"
+max_steps = 1
+auto_confirm = "deny"
+
+[setup.files]
+"note.txt" = "fixture note\n"

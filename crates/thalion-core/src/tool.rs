@@ -372,6 +372,7 @@ where
 #[derive(Clone)]
 pub struct CancelToken {
     sender: watch::Sender<bool>,
+    parent: Option<Arc<CancelToken>>,
 }
 
 impl Default for CancelToken {
@@ -384,7 +385,18 @@ impl CancelToken {
     /// Create a cancellation signal in the active state.
     pub fn new() -> Self {
         let (sender, _receiver) = watch::channel(false);
-        Self { sender }
+        Self {
+            sender,
+            parent: None,
+        }
+    }
+
+    /// An execution deadline can stop this child without cancelling the parent task.
+    pub(crate) fn child(&self) -> Self {
+        Self {
+            parent: Some(Arc::new(self.clone())),
+            ..Self::new()
+        }
     }
 
     /// Signal cancellation to this token and all of its clones.
@@ -394,16 +406,22 @@ impl CancelToken {
 
     /// Wait until cancellation has been requested, including prior requests.
     pub async fn cancelled(&self) {
-        let _ = self
-            .sender
-            .subscribe()
-            .wait_for(|cancelled| *cancelled)
-            .await;
+        let mut receiver = self.sender.subscribe();
+        let local = receiver.wait_for(|cancelled| *cancelled);
+        if let Some(parent) = &self.parent {
+            tokio::select! { _ = local => {}, () = Box::pin(parent.cancelled()) => {} }
+        } else {
+            let _ = local.await;
+        }
     }
 
     /// Check whether cancellation has been requested.
     pub fn is_cancelled(&self) -> bool {
         *self.sender.borrow()
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.is_cancelled())
     }
 }
 
@@ -418,4 +436,20 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::CancelToken;
+
+    #[tokio::test]
+    async fn local_deadline_cleanup_and_parent_cancellation_are_independent() {
+        let task = CancelToken::new();
+        task.child().cancel();
+        assert!(!task.is_cancelled());
+        let execution = task.child();
+        task.cancel();
+        assert!(execution.is_cancelled());
+        execution.cancelled().await;
+    }
 }

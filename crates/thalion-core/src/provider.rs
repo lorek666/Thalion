@@ -68,6 +68,9 @@ pub struct Usage {
     pub cache_write_input: u64,
     pub output: u64,
     pub reasoning_output: u64,
+    /// The provider's explicit total, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 /// Why a model call failed. Never carries the API key.
@@ -90,6 +93,12 @@ pub enum ProviderError {
     Http(u16, String),
     #[error("the connection failed: {0}")]
     Network(String),
+    /// Safe to retry before the first stream event. Contains only parsed delay metadata.
+    #[error("{source}")]
+    Retryable {
+        source: Box<ProviderError>,
+        retry_after: Option<std::time::Duration>,
+    },
 }
 
 /// The category of a [`ProviderError`], without any detail, safe to keep in events.

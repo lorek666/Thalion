@@ -7,9 +7,13 @@ use thalion_core::permission::{
     CallOrigin, Decision, DenyReason, PermissionService, Risk, approval_digest,
 };
 use thalion_core::provider::ToolCall;
-use thalion_core::tool::{Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex};
+use thalion_core::tool::{
+    ResultKind, Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex,
+};
 
 use crate::schema::{validate_arguments, validate_schema_definition};
+
+mod agent;
 
 struct ApprovedInvocation {
     call_id: String,
@@ -53,7 +57,14 @@ pub enum InvocationStatus {
 
 struct RegisteredTool {
     tool: Arc<dyn Tool>,
-    artifact_reader: bool,
+    execution: Execution,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Execution {
+    Async,
+    BlockingFile,
+    ArtifactReader,
 }
 
 #[derive(Default)]
@@ -147,7 +158,7 @@ impl ArtifactStore {
 pub struct ToolRegistry {
     tools: BTreeMap<String, RegisteredTool>,
     artifacts: Arc<ArtifactStore>,
-    run_lock: tokio::sync::Mutex<()>,
+    run_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ToolRegistry {
@@ -162,14 +173,18 @@ impl ToolRegistry {
 
     /// Validate and register one tool under its stable name.
     pub fn register(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
-        self.register_tool(tool, false)
+        self.register_tool(tool, Execution::Async)
+    }
+
+    pub(crate) fn register_file(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
+        self.register_tool(tool, Execution::BlockingFile)
     }
 
     pub(crate) fn register_artifact_reader(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
-        self.register_tool(tool, true)
+        self.register_tool(tool, Execution::ArtifactReader)
     }
 
-    fn register_tool(&mut self, tool: Arc<dyn Tool>, artifact_reader: bool) -> Result<(), String> {
+    fn register_tool(&mut self, tool: Arc<dyn Tool>, execution: Execution) -> Result<(), String> {
         let name = tool.name().to_owned();
         if name.is_empty()
             || !name
@@ -182,13 +197,7 @@ impl ToolRegistry {
         if self.tools.contains_key(&name) {
             return Err(format!("tool {name} is already registered"));
         }
-        self.tools.insert(
-            name,
-            RegisteredTool {
-                tool,
-                artifact_reader,
-            },
-        );
+        self.tools.insert(name, RegisteredTool { tool, execution });
         Ok(())
     }
 
@@ -197,7 +206,9 @@ impl ToolRegistry {
         let has_artifact = self.artifacts.has_artifact(session_id);
         self.tools
             .iter()
-            .filter(|(_, registered)| !registered.artifact_reader || has_artifact)
+            .filter(|(_, registered)| {
+                registered.execution != Execution::ArtifactReader || has_artifact
+            })
             .map(|(name, registered)| ToolDefinition {
                 name: name.clone(),
                 schema: registered.tool.schema(),
@@ -212,19 +223,42 @@ impl ToolRegistry {
         ctx: &ToolCtx,
         permissions: &dyn PermissionService,
     ) -> InvocationStatus {
-        let _run_guard = self.run_lock.lock().await;
+        self.invoke_inner(call, ctx, permissions, &mut |_, _| {})
+            .await
+            .0
+    }
+
+    pub(crate) async fn invoke_inner(
+        &self,
+        call: ToolCall,
+        ctx: &ToolCtx,
+        permissions: &dyn PermissionService,
+        allowed: &mut (dyn FnMut(&str, thalion_core::tool::AccessKind) + Send),
+    ) -> (InvocationStatus, ResultKind, u64, Vec<PathBuf>) {
+        let unstarted = |status| (status, ResultKind::Inline, 0, Vec::new());
+        let cancelled = || {
+            unstarted(InvocationStatus::Completed(error_result(
+                ToolErrorCode::Cancelled,
+                "cancelled".into(),
+            )))
+        };
+        let run_guard = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => return cancelled(),
+            guard = self.run_lock.clone().lock_owned() => guard,
+        };
         let Some(registered) = self.tools.get(&call.name) else {
-            return InvocationStatus::Completed(error_result(
+            return unstarted(InvocationStatus::Completed(error_result(
                 ToolErrorCode::InvalidArguments,
-                format!("unknown tool {}", call.name),
-            ));
+                "unknown tool".into(),
+            )));
         };
         let schema = registered.tool.schema();
         if let Err(error) = validate_arguments(&schema, &call.args) {
-            return InvocationStatus::Completed(error_result(
+            return unstarted(InvocationStatus::Completed(error_result(
                 ToolErrorCode::InvalidArguments,
                 error,
-            ));
+            )));
         }
 
         let mut access = registered.tool.access(&call.args);
@@ -241,39 +275,80 @@ impl ToolRegistry {
         if !matches!(decision, Decision::Deny(_))
             && let Err(result) = resolution
         {
-            return InvocationStatus::Completed(result);
+            return unstarted(InvocationStatus::Completed(result));
         }
         match decision {
-            Decision::Deny(reason) => InvocationStatus::Denied(reason),
+            Decision::Deny(reason) => unstarted(InvocationStatus::Denied(reason)),
             Decision::AskUser {
                 summary_key,
                 risk,
                 approval_digest,
-            } => InvocationStatus::NeedsApproval {
-                summary_key,
-                risk,
-                approval_digest,
-                argv: access.argv,
-            },
+            } => (
+                InvocationStatus::NeedsApproval {
+                    summary_key,
+                    risk,
+                    approval_digest,
+                    argv: access.argv,
+                },
+                ResultKind::Inline,
+                0,
+                access.paths,
+            ),
             Decision::Allow => {
+                if ctx.cancel.is_cancelled() {
+                    return cancelled();
+                }
                 let digest = approval_digest(&call.name, &schema_digest, &call.args, &access.paths);
+                allowed(&digest, access.kind);
+                if ctx.cancel.is_cancelled() {
+                    return cancelled();
+                }
                 let invocation = ApprovedInvocation {
                     call_id: call.id,
                     digest,
                     paths: access.paths,
                 };
-                let result = INVOCATION
-                    .scope(invocation, registered.tool.run(call.args, ctx))
-                    .await;
-                if registered.artifact_reader {
-                    InvocationStatus::Completed(result)
+                let (_guard, result) = if registered.execution == Execution::BlockingFile {
+                    // Keep the fixed approval and registry lock with the filesystem work.
+                    // The agent can signal cancellation while the worker is in a syscall.
+                    let runtime = tokio::runtime::Handle::current();
+                    let tool = registered.tool.clone();
+                    let ctx = ctx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let result = runtime
+                            .block_on(INVOCATION.scope(invocation, tool.run(call.args, &ctx)));
+                        (Some(run_guard), result)
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        (
+                            None,
+                            error_result(
+                                ToolErrorCode::IoError,
+                                "file worker did not complete".into(),
+                            ),
+                        )
+                    })
                 } else {
-                    InvocationStatus::Completed(grade_result(
-                        &ctx.session_id,
-                        result,
-                        &self.artifacts,
-                    ))
-                }
+                    let result = INVOCATION
+                        .scope(invocation, registered.tool.run(call.args, ctx))
+                        .await;
+                    (Some(run_guard), result)
+                };
+                let bytes = result.content.len() as u64;
+                let artifact_reader = registered.execution == Execution::ArtifactReader;
+                let kind = match bytes {
+                    _ if artifact_reader => ResultKind::Inline,
+                    0..2_048 => ResultKind::Inline,
+                    2_048..=65_536 => ResultKind::Trimmed,
+                    _ => ResultKind::Artifact,
+                };
+                let result = if artifact_reader {
+                    result
+                } else {
+                    grade_result(&ctx.session_id, result, &self.artifacts)
+                };
+                (InvocationStatus::Completed(result), kind, bytes, Vec::new())
             }
         }
     }
