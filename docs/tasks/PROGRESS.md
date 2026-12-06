@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M0
-当前优先事项：M0-T05a 文件工具（读、列目录、写、编辑、移动）。M0-T04 PermissionService 与工作区白名单已完成并合并。
+当前优先事项：M0-T05b 命令工具与沙箱。M0-T05a 文件工具已合并。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -11,8 +11,8 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T02 核心契约（trait 与类型） | 已完成；补救 PR #7 独立复审通过并合并 | [#5](https://github.com/lorek666/Thalion/pull/5) `be5b22e` 合并为 `5d99ea1`；补救 PR [#7](https://github.com/lorek666/Thalion/pull/7) 含提交 `40aef8a`、`058fd41`，于 2026-12-05 squash 合并为 `20921b48`。路径摘要碰撞已修复，三平台及全部七项 CI 通过。六处契约差异和审批结论见[核心契约](../contracts/core-traits.md#M0-T02-审批记录)。 |
 | M0-T03 中转站 Provider、连接测试与自检 | 已完成；独立复审通过并 squash 合并 | PR [#9](https://github.com/lorek666/Thalion/pull/9)，最终提交 `3d1cfd8`，于 2026-12-06 squash 合并为 `d6835c5`；七项 CI 检查通过。 |
 | M0-T04 PermissionService 与工作区白名单 | 已完成；并发审批修复经独立复审通过并合并 | [#10](https://github.com/lorek666/Thalion/pull/10) 最终 head `c83c0b8`，于 2026-12-06 squash 合并为 `dcff8a0`。 |
-| M0-T05a 文件工具（读、列目录、写、编辑、移动） | 未开始；下一项 | |
-| M0-T05b 命令工具与沙箱（ADR 0009） | 未开始 | |
+| M0-T05a 文件工具（读、列目录、写、编辑、移动） | 已完成，独立复审通过并 squash 合并 | [#11](https://github.com/lorek666/Thalion/pull/11) `c20b55a` |
+| M0-T05b 命令工具与沙箱（ADR 0009） | 开发任务，基线 `c20b55a` | |
 | M0-T06 文件备份与撤销 | 未开始 | |
 | M0-T07 Agent 循环与循环上限 | 未开始 | |
 | M0-T08 脱敏日志 | 未开始 | |
@@ -20,7 +20,15 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 ## 交接
 任务做到一半要停下或换对话时，在这里写（完成后清空）：
-当前没有待交接事项。M0-T04 已完成，下一个任务为 M0-T05a。
+M0-T05b 开发分支为 `m0/t05b-command-sandbox`，基线 `c20b55aca4e1ad8e143836c99e471512cf6e4d3c`。开发窗口一次性交付 PR 与验证证据后，由总工程师独立复审，再交全新只读窗口复核权限边界。
+
+## 最近完成：M0-T05a 文件工具
+
+[#11](https://github.com/lorek666/Thalion/pull/11) 的基线为 `dcff8a017d540cc98c0f8bde98c6ed602fc91da9`，最终 head 为 `061fb399d5d738bd7a2eb128eecb578cdce76ec3`，于 2026-12-06 squash 合并为 `c20b55aca4e1ad8e143836c99e471512cf6e4d3c`。负责人和独立只读窗口复验通过，[含三平台在内的七项 CI 检查](https://github.com/lorek666/Thalion/actions/runs/47654059004)全部通过。八项验收的文件行号和红测证据在 PR 正文。
+
+最终 head 的本地 macOS workspace 测试通过 100 项（core 33、providers 24、tools 43）。fmt、build、Clippy、cargo deny、差异检查、Gitleaks 均通过。Eval 判定器 7/7、扫描夹具 1/1。用真实注册器读取和编辑 f03 初始夹具后，原 `check.sh` 退出 0。完整 CLI Eval 及 safety 通过率留到 T09，持久恢复留到 T06。
+
+依用户裁定授权，为 `winx@0.36.5` 接受定向 LLVM 许可例外。权限契约 `7a76919` 绑定获准的原生路径。同卷移动保留文件身份，跨卷、文件系统不支持硬链接及 Windows 源只读时保留源并逐项报错。外部程序在最后一次快照校验与 `rename` 之间写入普通文件仍可能被覆盖。
 
 ## 最近完成：M0-T04 PermissionService 与工作区白名单
 
