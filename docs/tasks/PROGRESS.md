@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M0
-当前优先事项：M0-T07 Agent 循环。M0-T06 文件备份与撤销已合并。
+当前优先事项：M0-T08 脱敏日志。M0-T07 Agent 循环已合并。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -14,15 +14,25 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 已完成，独立复审通过并 squash 合并 | [#11](https://github.com/lorek666/Thalion/pull/11) `c20b55a` |
 | M0-T05b 命令工具与沙箱（ADR 0009） | 五项验收通过，已 squash 合并 | [#13](https://github.com/lorek666/Thalion/pull/13) `1411d9c` |
 | M0-T06 文件备份与撤销 | 六项验收通过，已 squash 合并 | [#14](https://github.com/lorek666/Thalion/pull/14) `afcb5fd` |
-| M0-T07 Agent 循环与循环上限 | 开发任务，基线 `afcb5fd` | |
-| M0-T08 脱敏日志 | 未开始 | |
+| M0-T07 Agent 循环与循环上限 | 四项验收通过，独立复审后已 squash 合并为 `278d063` | [#15](https://github.com/lorek666/Thalion/pull/15) 最终 head `1423d9d` |
+| M0-T08 脱敏日志 | 已派发开发，基线 `278d063` | 分支 `m0/t08-redacted-logging`，worktree `work/m0-t08-redacted-logging` |
 | M0-T09 CLI 与首批 Eval | 未开始 | |
 
 ## 交接
 任务做到一半要停下或换对话时，在这里写（完成后清空）：
-M0-T07 使用 `m0/t07-agent-loop` 和 `work/m0-t07-agent-loop`，基线 `afcb5fde9a6d7c6266fa8399dc0807e9ddb26d13`。开发窗口一次交付 mock Provider 循环、四种上限、Ctrl-C 与只追加历史。完整回报后由负责人独立复审。
+M0-T08 脱敏日志由左侧开发窗口实现，使用分支 `m0/t08-redacted-logging`、worktree `work/m0-t08-redacted-logging`，基线 `278d0639687479f5c826f36d4ec189454d5ee06f`。先读 PRD、M0-T08、`docs/agent-modules-research.md` §3.12、`docs/spec/telemetry.md`、相关 ADR、`docs/contracts/` 和 `docs/conventions.md`。逐项交付模型调用与工具子 span，以及 Key、`.env` 内容和 `~/.ssh` 路径的日志脱敏测试。完成后一次性回报改动、关键断言、全量命令及退出码、CI、风险和未完成项。当前等待完整回报，不并行派发下一项。
 
-2026-12-07，负责人核对 OpenAI HTTP 错误和 JSON/SSE 用量转换，裁定 T07 同步透传 `Retry-After` 与实报 `total_tokens`。结果未知的请求超时结束本步，只有已确认可重试的错误才进入退避。预算优先使用实报总量，缺失时用输入加输出。旧版用量事件保持兼容。实现、红绿回归与全新只读复审待交付。见[核心契约](../contracts/core-traits.md#provider-重试与用量)和[循环规格](../spec/agent-loop.md#重试)。
+实现沿用已批准的 `tracing`、`regex` 白名单和 telemetry 脱敏规则；若发现必须改契约、ADR、门禁或新增名单外依赖，暂停并交由负责人处理。
+
+## 最近完成：M0-T07 Agent 循环
+
+2026-12-07，PR [#15](https://github.com/lorek666/Thalion/pull/15) 最终 head `1423d9d83e4b3e7ec1076cd6dd4581ef1c3405ea` 经独立复审后 squash 合并为 `278d0639687479f5c826f36d4ec189454d5ee06f`。合并树与复审 head 一致。四项验收已在 M0 清单勾选，逐项代码证据和最终验证命令已附在 PR 正文。
+
+负责人在独立 macOS worktree 运行 fmt、全目标 build、Clippy、workspace test（192 通过，0 失败）、cargo deny、Eval 判定器（9/9）、秘密扫描夹具（1/1）、Gitleaks 目录与 9 个提交扫描及基线差异检查，全部退出 0。GitHub Actions [七项检查](https://github.com/lorek666/Thalion/actions/runs/47681439450)全部通过，含 Ubuntu、Windows、macOS。日志在 `work/evidence/pr15-owner/1423d9d/`。
+
+复审补修了 SSE 分块 usage 合并、长/截断 HTTP 错误响应分类、截断工具参数拒绝执行、空模型回答不能报完成、任务取消传播到工具以及未知副作用状态等回归。全新只读复核还发现并促使修复 plain-text 429 quota 和超长 401 的映射。最终回环 HTTP 回归核对了实际请求次数，PR head 上独立复审通过。Provider 的 `Retry-After` 与 `total_tokens` 裁定记录于本地契约提交 `97567b7`，未知结果不重试，预算优先采用 Provider 显式总量。
+
+剩余范围归 T09：CLI Ctrl-C 生命周期、完整 Eval runner 和通过率。M1 前仍需处理 progress 下方记录的 `usage_records.turn` 与 `usage_recorded.step` 等待办。
 
 ## 最近完成：M0-T06 文件备份与撤销
 
