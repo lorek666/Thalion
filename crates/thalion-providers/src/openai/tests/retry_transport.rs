@@ -61,6 +61,12 @@ async fn live_http_retry_headers_reach_the_loop_without_hidden_transport_attempt
             1,
         ),
         (
+            "plain text exhausted quota",
+            error(429, "0").set_body_raw("insufficient_quota", "text/plain"),
+            Some(ProviderErrorKind::InsufficientBalance),
+            1,
+        ),
+        (
             "quota code after a long message",
             error(429, "0").set_body_raw(
                 format!(
@@ -85,7 +91,7 @@ async fn live_http_retry_headers_reach_the_loop_without_hidden_transport_attempt
             1,
         ),
         (
-            "unreadable oversized error",
+            "oversized quota error stops without retry",
             error(429, "0").set_body_raw(
                 format!(
                     r#"{{"error":{{"message":"{}","code":"insufficient_quota"}}}}"#,
@@ -93,7 +99,13 @@ async fn live_http_retry_headers_reach_the_loop_without_hidden_transport_attempt
                 ),
                 "application/json",
             ),
-            Some(ProviderErrorKind::Network),
+            Some(ProviderErrorKind::Http),
+            1,
+        ),
+        (
+            "oversized unauthorized response",
+            error(401, "0").set_body_raw("a".repeat(9_000), "text/plain"),
+            Some(ProviderErrorKind::InvalidKey),
             1,
         ),
         (

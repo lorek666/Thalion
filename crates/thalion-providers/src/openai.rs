@@ -304,13 +304,12 @@ impl OpenAiCompatibleProvider {
             let chunk = chunk?;
             let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(body.len());
             if chunk.len() > remaining {
-                return Err(ProviderError::Network(
-                    "the provider error response exceeded the inspection limit".to_owned(),
-                ));
+                body.extend_from_slice(&chunk[..remaining]);
+                return Ok(ErrorResponse::parse(&body, self.api_key.expose(), true));
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(ErrorResponse::parse(&body, self.api_key.expose()))
+        Ok(ErrorResponse::parse(&body, self.api_key.expose(), false))
     }
 
     async fn open_stream(
@@ -387,7 +386,7 @@ impl OpenAiCompatibleProvider {
         {
             return Err(map_http_error(
                 200,
-                &ErrorResponse::parse(body.as_bytes(), self.api_key.expose()),
+                &ErrorResponse::parse(body.as_bytes(), self.api_key.expose(), false),
             ));
         }
         let completion: WireCompletion = serde_json::from_value(value).map_err(|_| {
@@ -1244,10 +1243,11 @@ fn obsolete_http_date(value: &str, received: OffsetDateTime) -> Option<Primitive
 struct ErrorResponse {
     detail: String,
     classification: String,
+    truncated: bool,
 }
 
 impl ErrorResponse {
-    fn parse(bytes: &[u8], api_key: &str) -> Self {
+    fn parse(bytes: &[u8], api_key: &str, truncated: bool) -> Self {
         let text = String::from_utf8_lossy(bytes);
         let value = serde_json::from_slice::<Value>(bytes).ok();
         let error = value.as_ref().and_then(|v| v.get("error"));
@@ -1258,10 +1258,14 @@ impl ErrorResponse {
                 .unwrap_or_default()
         };
         let detail = sanitize_detail(&text, api_key);
-        let classification = [field("code"), field("type"), field("message")].join(" ");
+        let structured_classification = [field("code"), field("type"), field("message")].join(" ");
+        let classification =
+            sanitize_sensitive_text(&format!("{structured_classification} {text}"), api_key)
+                .to_ascii_lowercase();
         Self {
             detail,
             classification,
+            truncated,
         }
     }
 }
@@ -1274,6 +1278,9 @@ fn map_http_error(status: u16, body: &ErrorResponse) -> ProviderError {
         404 => ProviderError::BadUrl,
         408 | 504 | 524 => ProviderError::Timeout,
         429 if looks_insufficient(&lower) => ProviderError::InsufficientBalance,
+        // A partial body cannot prove that an apparently ordinary 429 is not a
+        // quota error whose marker appears after the inspection limit. Stop safely.
+        429 if body.truncated => ProviderError::Http(status, body.detail.clone()),
         429 => ProviderError::RateLimited,
         _ if looks_invalid_key(&lower) => ProviderError::InvalidKey,
         _ if looks_insufficient(&lower) => ProviderError::InsufficientBalance,
@@ -1314,6 +1321,13 @@ fn looks_timeout(text: &str) -> bool {
 }
 
 fn sanitize_detail(body: &str, api_key: &str) -> String {
+    sanitize_sensitive_text(body, api_key)
+        .chars()
+        .take(MAX_ERROR_DETAIL_CHARS)
+        .collect()
+}
+
+fn sanitize_sensitive_text(body: &str, api_key: &str) -> String {
     let mut text = body.to_owned();
     if !api_key.is_empty() {
         text = text.replace(api_key, "[redacted]");
@@ -1332,7 +1346,7 @@ fn sanitize_detail(body: &str, api_key: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ");
-    text.chars().take(MAX_ERROR_DETAIL_CHARS).collect()
+    text
 }
 
 fn map_finish_reason(reason: Option<String>) -> StopReason {
@@ -1805,7 +1819,7 @@ impl StreamState {
         {
             return Err(map_http_error(
                 200,
-                &ErrorResponse::parse(data.as_bytes(), &self.api_key),
+                &ErrorResponse::parse(data.as_bytes(), &self.api_key, false),
             ));
         }
         for choice in chunk.choices {
