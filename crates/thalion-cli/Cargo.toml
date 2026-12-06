@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "thalion"
 
 [[bin]]
 name = "thalion"
@@ -13,3 +14,10 @@ path = "src/main.rs"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+thalion-core = { path = "../thalion-core" }
+thalion-tools = { path = "../thalion-tools" }
+tokio = { workspace = true, features = ["time"] }

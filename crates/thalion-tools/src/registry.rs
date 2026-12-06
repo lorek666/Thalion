@@ -46,6 +46,7 @@ pub enum InvocationStatus {
         summary_key: String,
         risk: Risk,
         approval_digest: String,
+        argv: Option<Vec<String>>,
     },
     Denied(DenyReason),
 }
@@ -227,6 +228,8 @@ impl ToolRegistry {
         }
 
         let mut access = registered.tool.access(&call.args);
+        #[cfg(target_os = "macos")]
+        let (call, resolution) = prepare_command(call, &mut access, &ctx.workspace);
         let schema_digest = sha256_hex(schema.to_string().as_bytes());
         let origin = CallOrigin {
             session_id: &ctx.session_id,
@@ -234,6 +237,12 @@ impl ToolRegistry {
             workspace: &ctx.workspace,
         };
         let decision = permissions.decide_with_paths(&origin, &call, &schema_digest, &mut access);
+        #[cfg(target_os = "macos")]
+        if !matches!(decision, Decision::Deny(_))
+            && let Err(result) = resolution
+        {
+            return InvocationStatus::Completed(result);
+        }
         match decision {
             Decision::Deny(reason) => InvocationStatus::Denied(reason),
             Decision::AskUser {
@@ -244,6 +253,7 @@ impl ToolRegistry {
                 summary_key,
                 risk,
                 approval_digest,
+                argv: access.argv,
             },
             Decision::Allow => {
                 let digest = approval_digest(&call.name, &schema_digest, &call.args, &access.paths);
@@ -325,11 +335,55 @@ fn head_and_tail(content: &str, bytes_each: usize) -> (&str, &str, usize) {
     )
 }
 
-fn error_result(code: ToolErrorCode, message: String) -> ToolResult {
+pub(crate) fn error_result(code: ToolErrorCode, message: String) -> ToolResult {
     ToolResult {
         content: message,
         is_error: true,
         error_code: Some(code),
         artifact_id: None,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_command(
+    mut call: ToolCall,
+    access: &mut thalion_core::tool::AccessRequest,
+    workspace: &std::path::Path,
+) -> (ToolCall, Result<(), ToolResult>) {
+    if call.name != crate::command::NAME {
+        return (call, Ok(()));
+    }
+    let Some(argv) = access.argv.as_mut() else {
+        return (
+            call,
+            Err(error_result(
+                ToolErrorCode::InvalidArguments,
+                "A command needs argv.".into(),
+            )),
+        );
+    };
+    if argv.iter().any(|arg| arg.contains('\0')) {
+        return (
+            call,
+            Err(error_result(
+                ToolErrorCode::InvalidArguments,
+                "An argv element contains NUL.".into(),
+            )),
+        );
+    }
+    let Some(program) = argv.first_mut().and_then(|program| {
+        crate::command::resolve_program(program, workspace).map(|resolved| (program, resolved))
+    }) else {
+        return (
+            call,
+            Err(error_result(
+                ToolErrorCode::NotFound,
+                "No executable was found in the permitted directories.".into(),
+            )),
+        );
+    };
+    *program.0 = program.1;
+    // Bind approval and the executed call to the same resolved argv.
+    call.args["argv"] = serde_json::json!(argv);
+    (call, Ok(()))
 }

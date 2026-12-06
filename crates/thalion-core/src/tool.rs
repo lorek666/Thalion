@@ -65,6 +65,13 @@ pub struct ToolCtx {
     pub checkpoints: Arc<dyn CheckpointStore>,
 }
 
+impl ToolCtx {
+    /// Open the workspace directory handle used to bind tool filesystem access.
+    pub fn open_workspace(path: &Path) -> io::Result<Arc<Dir>> {
+        Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(Arc::new)
+    }
+}
+
 /// What a tool hands back. `content` is sized by the context rules before it
 /// enters the history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +367,15 @@ impl CancelToken {
     /// Signal cancellation to this token and all of its clones.
     pub fn cancel(&self) {
         self.sender.send_replace(true);
+    }
+
+    /// Wait until cancellation has been requested, including prior requests.
+    pub async fn cancelled(&self) {
+        let _ = self
+            .sender
+            .subscribe()
+            .wait_for(|cancelled| *cancelled)
+            .await;
     }
 
     /// Check whether cancellation has been requested.
