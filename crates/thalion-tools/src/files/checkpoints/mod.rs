@@ -496,6 +496,15 @@ impl CheckpointStore for FileCheckpointStore {
     }
 
     fn log_effect(&self, task_id: &str, effect: &Effect) -> Result<(), CheckpointError> {
+        self.log_move_effect(task_id, effect, &BTreeMap::new())
+    }
+
+    fn log_move_effect(
+        &self,
+        task_id: &str,
+        effect: &Effect,
+        created_directories: &BTreeMap<PathBuf, Option<Metadata>>,
+    ) -> Result<(), CheckpointError> {
         let _guard = self
             .state
             .lock()
@@ -508,6 +517,21 @@ impl CheckpointStore for FileCheckpointStore {
             .find(|call| call.id == effect.tool_call_id && call.effect.is_none())
             .ok_or_else(|| invalid("effect does not match a pending intent"))?;
         let mut targets = self.observed_targets(effect.targets.iter().map(Target::from).collect());
+        if call.tool == "move_files" {
+            for target in &mut targets {
+                if target.before_sha256.is_none() && target.after_sha256.is_none() {
+                    let path = PathBuf::from(&target.path);
+                    let created = created_directories
+                        .get(&path)
+                        .and_then(Option::as_ref)
+                        .map(Stamp::directory);
+                    if let Some(created) = created {
+                        target.witnessed_creation = true;
+                        target.observed = Some(created);
+                    }
+                }
+            }
+        }
         if has_write_stage(&call.tool, &call.targets) {
             for target in &mut targets {
                 if target.observed != call.targets[1].observed {

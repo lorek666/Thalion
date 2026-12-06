@@ -716,3 +716,5 @@ fn expired_completed_checkpoints_are_pruned_but_recovery_evidence_is_kept() {
     );
     assert_eq!(fs::read(file).unwrap(), b"external");
 }
+
+mod move_ownership;

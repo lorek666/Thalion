@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -130,11 +131,6 @@ impl<'a> WorkspaceFs<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
-    }
-
-    fn create_dir(&self, path: &Path) -> io::Result<()> {
-        let (parent, file_name) = self.parent_and_name(path)?;
-        parent.create_dir(file_name)
     }
 
     #[cfg(test)]
@@ -784,7 +780,7 @@ impl Tool for MoveFilesTool {
         }
 
         let mut moved = Vec::new();
-        let mut created_directories = Vec::new();
+        let mut created_directories = BTreeMap::new();
         let mut partial_targets = Vec::new();
         for ((from, snapshot, metadata, staging), to) in sources.iter().zip(&targets) {
             if ctx.cancel.is_cancelled() {
@@ -849,7 +845,7 @@ impl Tool for MoveFilesTool {
         let has_partial = !partial_targets.is_empty();
         let mut effect_targets = effect_targets;
         effect_targets.extend(partial_targets);
-        effect_targets.extend(created_directories.iter().map(|path| EffectTarget {
+        effect_targets.extend(created_directories.keys().map(|path| EffectTarget {
             path: path.clone(),
             before_sha256: None,
             after_sha256: None,
@@ -862,14 +858,15 @@ impl Tool for MoveFilesTool {
             } else {
                 EffectState::Partial
             };
-        if let Err(checkpoint_error) = ctx.checkpoints.log_effect(
-            &ctx.task_id,
-            &Effect {
-                tool_call_id: invocation.0,
-                state,
-                targets: effect_targets,
-            },
-        ) {
+        let effect = Effect {
+            tool_call_id: invocation.0,
+            state,
+            targets: effect_targets,
+        };
+        if let Err(checkpoint_error) =
+            ctx.checkpoints
+                .log_move_effect(&ctx.task_id, &effect, &created_directories)
+        {
             return error(
                 ToolErrorCode::IoError,
                 format!("Could not record move results: {checkpoint_error}"),
@@ -1560,12 +1557,16 @@ fn missing_directories(workspace: &WorkspaceFs<'_>, target: &Path) -> io::Result
 fn create_missing_directories(
     workspace: &WorkspaceFs<'_>,
     target: &Path,
-    created_directories: &mut Vec<PathBuf>,
+    created_directories: &mut BTreeMap<PathBuf, Option<Metadata>>,
 ) -> io::Result<()> {
     let missing = missing_directories(workspace, target)?;
     for directory in missing.iter().rev() {
-        match workspace.create_dir(directory) {
-            Ok(()) => created_directories.push(directory.clone()),
+        let (parent, name) = workspace.parent_and_name(directory)?;
+        match parent.create_dir(&name) {
+            Ok(()) => {
+                let entry = created_directories.entry(directory.clone()).or_default();
+                *entry = Some(parent.open_dir_nofollow(&name)?.dir_metadata()?);
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if !workspace.metadata(directory)?.is_dir() {
                     return Err(io::Error::new(

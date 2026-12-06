@@ -72,7 +72,7 @@ impl FileCheckpointStore {
                     }
                 }
                 let state = if call.effect.is_none() {
-                    let (state, targets) = self.infer(call);
+                    let (state, targets) = self.infer(call, &journal.backups);
                     append(
                         &dir,
                         &mut journal.end,
@@ -100,7 +100,7 @@ impl FileCheckpointStore {
         Ok(reports)
     }
 
-    fn infer(&self, call: &Call) -> (EffectState, Vec<Target>) {
+    fn infer(&self, call: &Call, backups: &BTreeMap<String, Backup>) -> (EffectState, Vec<Target>) {
         if !matches!(
             call.tool.as_str(),
             "write_file" | "edit_file" | "move_files" | "delete_file"
@@ -130,6 +130,22 @@ impl FileCheckpointStore {
                 }
             }
             target.observed = Some(observed);
+        }
+        if call.tool == "move_files" {
+            for (index, source) in targets
+                .iter()
+                .enumerate()
+                .filter(|(_, target)| target.before_sha256.is_some())
+            {
+                let Some(destination) = targets.get(index + 1) else {
+                    return (EffectState::Unknown, Vec::new());
+                };
+                let Some(proof) = move_source_stamp(call, backups, source) else {
+                    return (EffectState::Unknown, Vec::new());
+                };
+                before &= source.observed.as_ref() == Some(proof);
+                after &= destination.observed.as_ref() == Some(proof);
+            }
         }
         if before {
             (EffectState::NoneApplied, Vec::new())
@@ -588,6 +604,22 @@ impl Action<'_> {
     }
 }
 
+// Same-volume publication links the exact file that was checkpointed. The
+// content hash and the destination's current inode alone cannot establish that.
+fn move_source_stamp<'a>(
+    call: &Call,
+    backups: &'a BTreeMap<String, Backup>,
+    source: &Target,
+) -> Option<&'a Stamp> {
+    call.backups
+        .iter()
+        .filter_map(|id| backups.get(id))
+        .find(|backup| backup.op == CheckpointOp::Move && backup.path == source.path)?
+        .before
+        .as_ref()
+        .filter(|stamp| stamp.hash().is_some() && stamp.matches_hash(&source.before_sha256))
+}
+
 fn actions<'a>(
     call: &Call,
     effect: &[Target],
@@ -604,14 +636,15 @@ fn actions<'a>(
             {
                 continue;
             }
-            if let Some(actual) = find(&target.path)
-                && matches!(actual.observed, Some(Stamp::Directory { .. }))
-            {
+            if let Some(actual) = find(&target.path) {
                 actions.push((
                     index,
                     Action::Directory {
                         path: read_path(target),
-                        stamp: actual.observed.clone(),
+                        stamp: actual
+                            .observed
+                            .clone()
+                            .filter(|_| actual.witnessed_creation),
                     },
                 ));
             }
@@ -652,6 +685,8 @@ fn actions<'a>(
                 (None, None) => (staging_result, None),
                 (None, Some(_)) => continue,
             };
+            let proof = move_source_stamp(call, backups, source);
+            let after = after.filter(|observed| Some(observed) == proof);
             actions.push((
                 index,
                 Action::Move {

@@ -72,6 +72,9 @@ pub(super) struct Target {
     pub after_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<Stamp>,
+    // Earlier journals observed the directory only after all moves had finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub witnessed_creation: bool,
 }
 
 impl From<&EffectTarget> for Target {
@@ -81,6 +84,7 @@ impl From<&EffectTarget> for Target {
             before_sha256: target.before_sha256.clone(),
             after_sha256: target.after_sha256.clone(),
             observed: None,
+            witnessed_creation: false,
         }
     }
 }
