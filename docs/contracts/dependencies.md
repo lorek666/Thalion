@@ -3,7 +3,7 @@
 规则（CLAUDE.md 硬性规则 9）：
 - 只能用下表中的库：要用在"可用于"列出的 crate 里，并且到了"最早"那一列的里程碑才能用。
 - 版本用当时的最新稳定版，由 `Cargo.lock` 锁定。同一个库全 workspace 只用一个版本，统一写在根 `Cargo.toml` 的 `[workspace.dependencies]`。
-- 名单外的库：先在对话或 PR 里提出用途、许可证、替代方案。用户同意后补进本表，和代码放在同一个 PR 提交。
+- 名单外的库：先在对话或 PR 里提出用途、许可证、替代方案。用户同意后补进本表。由于内部文档只在 `docs` 分支，代码 PR 不包含内部文档；代码 PR 必须引用已提交到 `docs` 分支的白名单变更。
 - 必须通过 `cargo deny`。许可证不在 `deny.toml` 允许列表里时，停下来问，不改 `deny.toml`。
 - TLS 一律用 rustls，不引入 openssl。
 - 禁止 GPL、AGPL、SSPL、FSL、BUSL 许可的库，以及没有许可证的库。
@@ -28,6 +28,7 @@
 | sha2 | 备份哈希 | core | M0 |
 | dunce | Windows 路径规范化 | core、tools | M0 |
 | walkdir | 遍历目录 | tools | M0 |
+| cap-std | 以目录句柄为边界的安全文件系统访问 | tools | M0 |
 | globset | 敏感文件匹配 | core | M0 |
 | regex | 脱敏规则、危险命令识别 | core | M0 |
 | clap（derive） | 命令行参数 | thalion-cli | M0 |
