@@ -21,6 +21,8 @@ use thalion_core::provider::{
     Usage,
 };
 use thalion_core::session::{Message, Part, Role};
+use time::macros::format_description;
+use time::{OffsetDateTime, PrimitiveDateTime};
 
 const PROVIDER_ID: &str = "openai-compatible";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -181,6 +183,8 @@ impl OpenAiCompatibleProvider {
     ) -> Result<Self, ProviderInitError> {
         let timeout = normalized_timeout(config.timeout);
         let client = Client::builder()
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeout)
             .read_timeout(timeout)
             .build()
@@ -323,9 +327,22 @@ impl OpenAiCompatibleProvider {
         );
         let response = self.transport.send(http_request).await?;
         if !response.is_success() {
+            let received = OffsetDateTime::now_utc();
             let status = response.status();
+            let delay = response
+                .retry_after()
+                .and_then(|value| retry_after(value, received));
             let body = self.read_error_body(response).await;
-            return Err(map_http_error(status, &body, self.api_key.expose()));
+            let error = map_http_error(status, &body, self.api_key.expose());
+            return Err(match &error {
+                ProviderError::Timeout if status == 408 => retryable(error, delay),
+                ProviderError::RateLimited | ProviderError::Http(500..=599, _)
+                    if delay.is_some() =>
+                {
+                    retryable(error, delay)
+                }
+                _ => error,
+            });
         }
 
         let is_json = response
@@ -399,7 +416,6 @@ impl OpenAiCompatibleProvider {
             stop: None,
             tools_flushed: false,
             emitted_tool_call: false,
-            usage_sent: false,
             done_queued: false,
             ended: false,
             queue: VecDeque::new(),
@@ -428,7 +444,14 @@ impl OpenAiCompatibleProvider {
                         state.ended = true;
                     }
                     None => {
-                        state.finish();
+                        if state.stop.is_some() {
+                            state.finish();
+                        } else {
+                            state.ended = true;
+                            state.queue.push_back(Err(ProviderError::Network(
+                                "the completion stream ended before a finish marker".to_owned(),
+                            )));
+                        }
                     }
                 }
             }
@@ -773,6 +796,18 @@ impl ProviderResponse {
         (200..300).contains(&self.status())
     }
 
+    fn retry_after(&self) -> Option<&str> {
+        match self {
+            Self::Http(response) => response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)?
+                .to_str()
+                .ok(),
+            #[cfg(test)]
+            Self::Mock(_) => None,
+        }
+    }
+
     fn content_type(&self) -> Option<&str> {
         match self {
             Self::Http(response) => response
@@ -785,13 +820,18 @@ impl ProviderResponse {
     }
 
     async fn text(self) -> Result<String, ProviderError> {
-        match self {
-            Self::Http(response) => response.text().await.map_err(classify_reqwest_error),
+        let bytes = match self {
+            Self::Http(response) => response
+                .bytes()
+                .await
+                .map_err(classify_reqwest_error)?
+                .to_vec(),
             #[cfg(test)]
-            Self::Mock(response) => String::from_utf8(response.body).map_err(|_| {
-                ProviderError::Network("the provider response was not valid UTF-8".to_owned())
-            }),
-        }
+            Self::Mock(response) => response.body,
+        };
+        String::from_utf8(bytes).map_err(|_| {
+            ProviderError::Network("the provider response was not valid UTF-8".to_owned())
+        })
     }
 
     fn byte_stream(self) -> BoxStream<'static, Result<Vec<u8>, ProviderError>> {
@@ -1071,7 +1111,9 @@ fn endpoint_url(base: &Url, suffix: &str) -> Url {
 }
 
 fn classify_reqwest_error(error: reqwest::Error) -> ProviderError {
-    if error.is_timeout() {
+    if error.is_timeout() && error.is_connect() {
+        retryable(ProviderError::Timeout, None)
+    } else if error.is_timeout() {
         ProviderError::Timeout
     } else if error.is_connect() || error.is_redirect() || error.is_builder() {
         ProviderError::BadUrl
@@ -1090,6 +1132,72 @@ fn classify_sse_error(error: EventStreamError<ProviderError>) -> ProviderError {
             ProviderError::Network("the completion stream was not valid SSE".to_owned())
         }
     }
+}
+
+fn retryable(source: ProviderError, retry_after: Option<Duration>) -> ProviderError {
+    ProviderError::Retryable {
+        source: Box::new(source),
+        retry_after,
+    }
+}
+
+fn retry_after(value: &str, received: OffsetDateTime) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let formats = [
+        format_description!(
+            "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
+        ),
+        format_description!(
+            "[weekday repr:short] [month repr:short] [day padding:space] [hour]:[minute]:[second] [year]"
+        ),
+    ];
+    let date = formats
+        .iter()
+        .find_map(|format| PrimitiveDateTime::parse(value, format).ok())
+        .or_else(|| obsolete_http_date(value, received))?;
+    Some(
+        (date.assume_utc() - received)
+            .try_into()
+            .unwrap_or_default(),
+    )
+}
+
+fn obsolete_http_date(value: &str, received: OffsetDateTime) -> Option<PrimitiveDateTime> {
+    let (_, tail) = value.split_once(", ")?;
+    let (day_month, year_and_time) = tail.rsplit_once('-')?;
+    let (year, clock) = year_and_time.split_once(' ')?;
+    if year.len() != 2 || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut full = received.year().div_euclid(100) * 100 + year.parse::<i32>().ok()?;
+    if full <= received.year() - 50 {
+        full += 100;
+    }
+    let (weekday, _) = value.split_once(',')?;
+    let parse = |year| {
+        PrimitiveDateTime::parse(
+            &format!("{weekday}, {day_month}-{year:04} {clock}"),
+            format_description!(
+                "[weekday repr:long], [day]-[month repr:short]-[year] [hour]:[minute]:[second] GMT"
+            ),
+        )
+        .ok()
+    };
+    let cutoff_year = received.year() + 50;
+    if full > cutoff_year {
+        return parse(full - 100);
+    }
+    let date = parse(full)?;
+    if full == cutoff_year
+        && (date.month(), date.day(), date.time())
+            > (received.month(), received.day(), received.time())
+    {
+        return parse(full - 100);
+    }
+    Some(date)
 }
 
 fn map_http_error(status: u16, body: &str, api_key: &str) -> ProviderError {
@@ -1386,6 +1494,7 @@ struct WireModel {
 
 #[derive(Deserialize, Default)]
 struct WireUsage {
+    total_tokens: Option<u64>,
     prompt_tokens: Option<u64>,
     input_tokens: Option<u64>,
     completion_tokens: Option<u64>,
@@ -1422,6 +1531,7 @@ impl WireUsage {
             cache_write_input,
             output,
             reasoning_output,
+            total: self.total_tokens,
         }
     }
 }
@@ -1529,9 +1639,7 @@ fn parse_response_tool_call(call: WireResponseToolCall) -> Result<ToolCall, Prov
         .name
         .ok_or_else(|| ProviderError::Unsupported("a tool call had no function name".to_owned()))?;
     let arguments = function.arguments.unwrap_or_else(|| "{}".to_owned());
-    let args = parse_tool_arguments(&arguments, false)?.ok_or_else(|| {
-        ProviderError::Unsupported("a tool call had incomplete arguments".to_owned())
-    })?;
+    let args = parse_tool_arguments(&arguments, false).unwrap_or(Value::Null);
     Ok(ToolCall {
         id: call.id.unwrap_or_else(generated_tool_call_id),
         name,
@@ -1539,30 +1647,16 @@ fn parse_response_tool_call(call: WireResponseToolCall) -> Result<ToolCall, Prov
     })
 }
 
-fn parse_tool_arguments(arguments: &str, truncated: bool) -> Result<Option<Value>, ProviderError> {
+fn parse_tool_arguments(arguments: &str, truncated: bool) -> Option<Value> {
     if arguments.trim().is_empty() {
-        return Ok(Some(json!({})));
+        return (!truncated).then(|| json!({}));
     }
-    match serde_json::from_str::<Value>(arguments) {
-        Ok(Value::Object(map)) => Ok(Some(Value::Object(map))),
-        Ok(_) => {
-            if truncated {
-                Ok(None)
-            } else {
-                Err(ProviderError::Unsupported(
-                    "tool call arguments were not a JSON object".to_owned(),
-                ))
-            }
-        }
-        Err(_) => {
-            if truncated {
-                Ok(None)
-            } else {
-                Err(ProviderError::Unsupported(
-                    "tool call arguments were not valid JSON".to_owned(),
-                ))
-            }
-        }
+    match serde_json::from_str(arguments) {
+        Ok(value) => Some(value),
+        // The registry rejects null against its required object schema. Keep
+        // the provider's call ID so the model can receive the matching error.
+        Err(_) if !truncated => Some(Value::Null),
+        Err(_) => None,
     }
 }
 
@@ -1583,7 +1677,7 @@ impl PartialToolCall {
                 "a tool call had no function name".to_owned(),
             ));
         };
-        let Some(args) = parse_tool_arguments(&self.arguments, truncated)? else {
+        let Some(args) = parse_tool_arguments(&self.arguments, truncated) else {
             return Ok(None);
         };
         Ok(Some(ToolCall {
@@ -1602,7 +1696,6 @@ struct StreamState {
     stop: Option<StopReason>,
     tools_flushed: bool,
     emitted_tool_call: bool,
-    usage_sent: bool,
     done_queued: bool,
     ended: bool,
     queue: VecDeque<Result<StreamEvent, ProviderError>>,
@@ -1634,12 +1727,9 @@ impl StreamState {
                 self.flush_tool_calls()?;
             }
         }
-        if let Some(usage) = chunk.usage
-            && !self.usage_sent
-        {
+        if let Some(usage) = chunk.usage {
             self.queue
                 .push_back(Ok(StreamEvent::Usage(usage.into_usage())));
-            self.usage_sent = true;
         }
         Ok(())
     }

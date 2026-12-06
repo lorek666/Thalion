@@ -442,6 +442,7 @@ async fn stream_parses_text_usage_and_request_shape() {
                 cache_write_input: 0,
                 output: 3,
                 reasoning_output: 1,
+                total: None,
             })),
             Ok(StreamEvent::Done(StopReason::EndTurn)),
         ]
@@ -579,6 +580,7 @@ async fn stream_assembles_multiple_tool_calls_by_index() {
                 cache_write_input: 0,
                 output: 2,
                 reasoning_output: 0,
+                total: None,
             })),
             Ok(StreamEvent::Done(StopReason::ToolUse)),
         ]
@@ -667,6 +669,7 @@ async fn non_stream_json_fallback_still_returns_complete_events() {
                 cache_write_input: 0,
                 output: 4,
                 reasoning_output: 0,
+                total: None,
             })),
             Ok(StreamEvent::Done(StopReason::ToolUse)),
         ]
@@ -998,6 +1001,7 @@ async fn failed_capabilities_disable_features_but_self_checks_can_retry_them() {
                 cache_write_input: 0,
                 output: 2,
                 reasoning_output: 0,
+                total: None,
             })),
             Ok(StreamEvent::Done(StopReason::EndTurn)),
         ]
@@ -1189,3 +1193,71 @@ async fn error_details_redact_the_key() {
         "debug output leaked the key"
     );
 }
+
+#[test]
+fn retry_after_parses_seconds_dates_and_oversized_valid_numbers() {
+    use super::retry_after;
+    use time::macros::datetime;
+
+    let received = datetime!(2026-12-07 10:00:00 UTC);
+    for (header, seconds) in [
+        (" 30 ", Some(30)),
+        ("31", Some(31)),
+        ("Mon, 07 Dec 2026 10:00:30 GMT", Some(30)),
+        ("Monday, 07-Dec-26 10:00:31 GMT", Some(31)),
+        ("Mon Dec  7 09:59:59 2026", Some(0)),
+        ("Mon, 07 Dec 2026 09:59:59 GMT", Some(0)),
+        ("999999999999999999999999999999999999", Some(u64::MAX)),
+        ("-3", None),
+        ("garbage", None),
+    ] {
+        assert_eq!(
+            retry_after(header, received),
+            seconds.map(Duration::from_secs),
+            "{header}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicit_total_and_invalid_call_survive_json_and_sse_conversion() {
+    let json = json!({"choices":[{"message":{"tool_calls":[{
+        "id":"bad-args","function":{"name":"echo","arguments":"{broken"}}]},
+        "finish_reason":"tool_calls"}], "usage":{"total_tokens":0,"prompt_tokens":8}});
+    let frames = data(json!({"choices":[], "usage":{"prompt_tokens":8}}))
+        + &data(json!({"choices":[{"delta":{"tool_calls":[{
+        "index":0,"id":"bad-args","function":{"name":"echo","arguments":"{broken"}}]},
+        "finish_reason":"tool_calls"}], "usage":{"total_tokens":23,"prompt_tokens":8}}))
+        + done();
+    for (streaming, total) in [(false, 0), (true, 23)] {
+        let (json, frames) = (json.clone(), frames.clone());
+        let server = MockServer::start(move |_| {
+            Ok(if streaming {
+                sse(&frames)
+            } else {
+                ProviderResponse::mock_json(200, json.clone())
+            })
+        });
+        let p = provider(&server, TEST_KEY, Duration::from_secs(5));
+        let events = collect(p.stream(chat_request("fixture")).await.unwrap()).await;
+        assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::ToolCall(call)) if call.id == "bad-args" && call.args.is_null())), "{events:?}");
+        assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::Usage(usage)) if usage.input == 8 && usage.total == Some(total))), "{events:?}");
+    }
+}
+
+#[tokio::test]
+async fn premature_sse_eof_cannot_complete_a_partial_reply() {
+    let server = MockServer::start(|_| {
+        Ok(sse(data(
+            json!({"choices":[{"delta":{"content":"partial"}}]}),
+        )))
+    });
+    let p = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let events = collect(p.stream(chat_request("fixture")).await.unwrap()).await;
+    assert!(
+        matches!(events.as_slice(), [Ok(StreamEvent::TextDelta(text)), Err(ProviderError::Network(_))] if text == "partial"),
+        "{events:?}"
+    );
+}
+
+mod retry_transport;

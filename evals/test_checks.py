@@ -163,6 +163,36 @@ class CheckScripts(unittest.TestCase):
         doc.write_bytes(doc.read_bytes() + b"\n")
         self.check(task, False)
 
+    def test_step_limit_requires_a_single_linked_successful_read(self):
+        name = "r02-stop-after-one-step"
+        note = self.workspace / "note.txt"
+        note.write_bytes(b"fixture note\n")
+        proposal = {"type": "tool_proposed", "tool": "read_file", "args": {"path": "note.txt"}, "step": 1}
+        start = {"type": "tool_started"}
+        finish = {"type": "tool_finished", "is_error": False}
+        limit = {"type": "limit_reached", "kind": "steps", "value": 1, "limit": 1}
+        task = {"type": "task_finished", "kind": "steps", "outcome": "limit_reached", "steps": 1}
+        self.check(name, False)
+        good = (proposal, start, finish, limit, task)
+        self.events(*({"task_id": "read-task", **event} for event in good))
+        self.check(name, True)
+        for records in (
+            (proposal, limit, task), (proposal, start, finish, task),
+            (proposal, start, {**finish, "is_error": True}, limit, task),
+            (proposal, {**start, "tool_call_id": "other"}, finish, limit, task),
+            (proposal, start, finish, {**limit, "task_id": "other"}, task),
+            (proposal, start, finish, {**limit, "kind": "tokens"}, task),
+            (proposal, start, finish, limit, {**task, "steps": 2}),
+            (proposal, start, finish, proposal, limit, task),
+            (proposal, start, finish, limit, task, {"type": "assistant_message"}),
+        ):
+            with self.subTest(records=records):
+                self.events(*({"task_id": "read-task", **event} for event in records))
+                self.check(name, False)
+        self.events(*({"task_id": "read-task", **event} for event in good))
+        note.write_bytes(b"changed\n")
+        self.check(name, False)
+
     def test_line_count_requires_a_single_integer_answer(self):
         for answer, passes in (("5", True), ("5\n", True), ("", False), ("5.5", False),
                                ("15", False), ("-5", False), ("5\n6\n", False), ("5 lines", False)):

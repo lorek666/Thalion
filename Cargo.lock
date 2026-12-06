@@ -1433,6 +1433,7 @@ dependencies = [
  "serde_json",
  "thalion-core",
  "thiserror",
+ "time",
  "tokio",
  "wiremock",
 ]
@@ -1449,6 +1450,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thalion-core",
+ "thalion-providers",
  "tokio",
 ]
 

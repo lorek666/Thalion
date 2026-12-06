@@ -1540,3 +1540,5 @@ async fn symlink_write_uses_the_real_target_for_authorization_and_persistence() 
 }
 
 mod checkpoints;
+
+mod agent;

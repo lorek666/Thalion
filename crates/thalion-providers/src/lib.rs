@@ -3,3 +3,6 @@
 //! M0 implements the OpenAI-compatible provider; Anthropic and Gemini follow in M1.
 
 pub mod openai;
+
+#[cfg(any(test, feature = "mock"))]
+pub mod mock;

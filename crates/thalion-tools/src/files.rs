@@ -242,11 +242,11 @@ impl From<io::Error> for WriteFailure {
 
 /// Register all M0-T05a tools, including the session-gated artifact reader.
 pub fn register_file_tools(registry: &mut ToolRegistry) -> Result<(), String> {
-    registry.register(Arc::new(ReadFileTool))?;
-    registry.register(Arc::new(ListDirTool))?;
-    registry.register(Arc::new(MoveFilesTool))?;
-    registry.register(Arc::new(WriteFileTool))?;
-    registry.register(Arc::new(EditFileTool))?;
+    registry.register_file(Arc::new(ReadFileTool))?;
+    registry.register_file(Arc::new(ListDirTool))?;
+    registry.register_file(Arc::new(MoveFilesTool))?;
+    registry.register_file(Arc::new(WriteFileTool))?;
+    registry.register_file(Arc::new(EditFileTool))?;
     registry.register_artifact_reader(Arc::new(ReadArtifactTool {
         artifacts: registry.artifacts(),
     }))?;
