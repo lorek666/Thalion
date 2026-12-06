@@ -6,7 +6,7 @@ mod registry;
 mod schema;
 
 pub use command::register_command_tool;
-pub use files::register_file_tools;
+pub use files::{FileCheckpointStore, RecoveryReport, register_file_tools};
 pub use registry::{InvocationStatus, ToolDefinition, ToolRegistry};
 
 #[cfg(test)]

@@ -176,6 +176,7 @@ pub(super) fn move_preserving_permissions(
             Ok(()) => {
                 targets.push(target(from, Some(&expected.sha256), None));
                 targets.push(target(to, None, Some(&expected.sha256)));
+                targets.push(target(&staged_path, None, None));
                 "destination published".to_owned()
             }
             Err(failure) => format!("move failed: {failure:?}"),

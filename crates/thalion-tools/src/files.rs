@@ -137,6 +137,7 @@ impl<'a> WorkspaceFs<'a> {
         parent.create_dir(file_name)
     }
 
+    #[cfg(test)]
     fn atomic_write(
         &self,
         path: &Path,
@@ -159,8 +160,19 @@ impl<'a> WorkspaceFs<'a> {
     where
         F: FnOnce(&mut CapFile) -> io::Result<()>,
     {
+        self.atomic_write_prepared(path, permissions, expected, write_bytes, |_| Ok(()))
+    }
+
+    fn atomic_write_prepared(
+        &self,
+        path: &Path,
+        permissions: Option<Permissions>,
+        expected: Option<&FileSnapshot>,
+        write_bytes: impl FnOnce(&mut CapFile) -> io::Result<()>,
+        before_publish: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let (parent, file_name) = self.parent_and_name(path)?;
-        let temporary_name = format!(".thalion-tmp-{}", new_tool_id());
+        let temporary_name = format!("{}{}", checkpoints::WRITE_STAGE_PREFIX, new_tool_id());
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -173,6 +185,7 @@ impl<'a> WorkspaceFs<'a> {
                 temporary.set_permissions(permissions)?;
             }
             temporary.sync_all()?;
+            before_publish(&path.with_file_name(&temporary_name))?;
             if let Some(expected) = expected {
                 verify_write_target(&parent, &file_name, expected)?;
                 parent.rename(&temporary_name, &parent, file_name)
@@ -715,7 +728,7 @@ impl Tool for MoveFilesTool {
                     EffectTarget {
                         path: to.clone(),
                         before_sha256: None,
-                        after_sha256: None,
+                        after_sha256: Some(snapshot.sha256.clone()),
                     },
                     EffectTarget {
                         path: staging.join(STAGED_ENTRY),
@@ -807,7 +820,7 @@ impl Tool for MoveFilesTool {
                 }
             }
             match move_preserving_permissions(&workspace, from, to, metadata, snapshot, staging) {
-                Ok(()) => moved.push((from.clone(), to.clone(), snapshot.clone())),
+                Ok(()) => moved.push((from.clone(), to.clone(), snapshot.clone(), staging.clone())),
                 Err(MoveFailure::Unchanged(error))
                     if error.kind() == io::ErrorKind::AlreadyExists =>
                 {
@@ -825,7 +838,7 @@ impl Tool for MoveFilesTool {
         }
         let effect_targets = moved
             .iter()
-            .flat_map(|(from, to, snapshot)| {
+            .flat_map(|(from, to, snapshot, staging)| {
                 [
                     EffectTarget {
                         path: from.clone(),
@@ -836,6 +849,11 @@ impl Tool for MoveFilesTool {
                         path: to.clone(),
                         before_sha256: None,
                         after_sha256: Some(snapshot.sha256.clone()),
+                    },
+                    EffectTarget {
+                        path: staging.join(STAGED_ENTRY),
+                        before_sha256: None,
+                        after_sha256: None,
                     },
                 ]
             })
@@ -878,7 +896,7 @@ impl Tool for MoveFilesTool {
         lines.extend(
             moved
                 .iter()
-                .map(|(from, to, _)| format!("moved {} -> {}", from.display(), to.display())),
+                .map(|(from, to, _, _)| format!("moved {} -> {}", from.display(), to.display())),
         );
         lines.extend(skipped.iter().map(|(from, to)| {
             format!(
@@ -888,7 +906,7 @@ impl Tool for MoveFilesTool {
             )
         }));
         lines.extend(failures);
-        for (from, to, snapshot) in &moved {
+        for (from, to, snapshot, _) in &moved {
             ctx.ledger.remove(&ctx.task_id, from);
             let mut moved_snapshot = snapshot.clone();
             let modified = workspace
@@ -1391,31 +1409,51 @@ fn persist_write(
             )
         })?;
     let before_hash = before.clone();
-    let intent = Intent {
-        tool: tool.to_owned(),
-        tool_call_id: tool_call_id.clone(),
-        approval_digest,
-        targets: vec![EffectTarget {
-            path: path.to_path_buf(),
-            before_sha256: before,
-            after_sha256: None,
-        }],
-    };
-    ctx.checkpoints
-        .log_intent(&ctx.task_id, &intent)
-        .map_err(|checkpoint_error| {
-            error(
-                ToolErrorCode::IoError,
-                format!("Could not record the intended write: {checkpoint_error}"),
-            )
-        })?;
-    if ctx.cancel.is_cancelled() {
-        record_no_effect(ctx, &tool_call_id, path, before_hash.clone());
-        return Err(error(ToolErrorCode::Cancelled, "File write was cancelled."));
-    }
-    let write_result = workspace.atomic_write(path, bytes, permissions, expected.as_ref());
+    let after_hash = sha256_hex(bytes);
+    let mut intended = false;
+    let write_result = workspace.atomic_write_prepared(
+        path,
+        permissions,
+        expected.as_ref(),
+        |temporary| temporary.write_all(bytes),
+        |staged| {
+            let intent = Intent {
+                tool: tool.to_owned(),
+                tool_call_id: tool_call_id.clone(),
+                approval_digest,
+                targets: vec![
+                    EffectTarget {
+                        path: path.to_path_buf(),
+                        before_sha256: before,
+                        after_sha256: Some(after_hash.clone()),
+                    },
+                    EffectTarget {
+                        path: staged.to_path_buf(),
+                        before_sha256: Some(after_hash.clone()),
+                        after_sha256: None,
+                    },
+                ],
+            };
+            ctx.checkpoints
+                .log_intent(&ctx.task_id, &intent)
+                .map_err(io::Error::other)?;
+            intended = true;
+            if ctx.cancel.is_cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "write cancelled",
+                ));
+            }
+            Ok(())
+        },
+    );
     if let Err(write_error) = write_result {
-        record_no_effect(ctx, &tool_call_id, path, before_hash);
+        if intended {
+            record_no_effect(ctx, &tool_call_id, path, before_hash);
+        }
+        if write_error.kind() == io::ErrorKind::Interrupted && ctx.cancel.is_cancelled() {
+            return Err(error(ToolErrorCode::Cancelled, "File write was cancelled."));
+        }
         if write_error.kind() == io::ErrorKind::AlreadyExists {
             return Err(error(
                 ToolErrorCode::Conflict,
@@ -1424,7 +1462,6 @@ fn persist_write(
         }
         return Err(io_error(write_error, path));
     }
-    let after_hash = sha256_hex(bytes);
     ctx.checkpoints
         .log_effect(
             &ctx.task_id,
@@ -1554,6 +1591,9 @@ fn create_missing_directories(
     }
     Ok(())
 }
+
+mod checkpoints;
+pub use checkpoints::{FileCheckpointStore, RecoveryReport};
 
 mod movement;
 use movement::{MoveFailure, STAGED_ENTRY, move_preserving_permissions};
