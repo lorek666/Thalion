@@ -128,7 +128,12 @@ pub enum CheckpointError { Io(std::io::Error), UnknownTask { task_id: String } }
 pub trait CheckpointStore: Send + Sync {
     fn checkpoint(&self, task_id: &str, path: &Path, op: CheckpointOp) -> Result<String, CheckpointError>;
     fn log_intent(&self, task_id: &str, intent: &Intent) -> Result<(), CheckpointError>;
+    fn log_write_stage(&self, task_id: &str, tool_call_id: &str, path: &Path,
+                       file: &cap_std::fs::File) -> Result<(), CheckpointError>;
     fn log_effect(&self, task_id: &str, effect: &Effect) -> Result<(), CheckpointError>;
+    fn log_move_effect(&self, task_id: &str, effect: &Effect,
+                       created_directories: &BTreeMap<PathBuf, Option<cap_std::fs::Metadata>>)
+                       -> Result<(), CheckpointError>;
     fn undo_task(&self, task_id: &str) -> Result<UndoReport, CheckpointError>;
     fn undo_file(&self, task_id: &str, path: &Path) -> Result<UndoReport, CheckpointError>;
 }
@@ -137,6 +142,8 @@ pub struct CancelToken { /* opaque until M0-T07, based on tokio::sync::watch */ 
 ```
 
 M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和方法分别由 T05a、T07 定义。`CheckpointStore` 的五个方法作为当前契约草案，具体实现随撤销任务完成。
+
+M0-T06 增加两个有默认实现的方法，已有存储实现可继续编译。`log_write_stage` 接收待决调用 ID、暂存路径和已同步的文件句柄。默认实现返回成功；持久存储在发布前追加该文件的身份凭据。`log_move_effect` 接收建目录后首次取得的元数据，默认转发给 `log_effect`。持久存储用这些凭据验证撤销对象。旧日志缺少凭据或用户替换了对象时，无法确认归属的条目保留并报告冲突。包装持久存储的调用方应转发这两个方法，以保留恢复能力。
 
 `ToolCtx.workspace_dir` 在构造 `ToolCtx` 时从规范化工作区打开，并在等待用户批准期间保持同一目录句柄。`workspace` 路径仍用于权限清单、摘要和恢复点记录。文件工具先解析调用时存在的符号链接并按真实目标判定敏感性，再从固定工作区目录句柄逐组件 no-follow 打开父目录；父目录组件被替换为符号链接时，操作失败。读取和移动来源通过 no-follow 文件句柄取得内容，移动目标始终写为普通文件，不会把竞态符号链接作为目标内容。
 

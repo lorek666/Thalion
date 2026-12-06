@@ -1,4 +1,4 @@
--- SQLite 表结构草案（WAL 模式）。M0 只用 checkpoints；M1 起全部启用。
+-- SQLite 表结构草案（WAL 模式），M1 起建库。M0 恢复点使用按任务存放的文件备份及 journal.jsonl。
 PRAGMA journal_mode = WAL;
 
 CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, workspace TEXT NOT NULL,
