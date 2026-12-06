@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M0
-当前优先事项：M0-T05b 命令工具与沙箱。M0-T05a 文件工具已合并。
+当前优先事项：M0-T06 文件备份与撤销。M0-T05b 命令工具与沙箱已合并。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -12,19 +12,25 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T03 中转站 Provider、连接测试与自检 | 已完成；独立复审通过并 squash 合并 | PR [#9](https://github.com/lorek666/Thalion/pull/9)，最终提交 `3d1cfd8`，于 2026-12-06 squash 合并为 `d6835c5`；七项 CI 检查通过。 |
 | M0-T04 PermissionService 与工作区白名单 | 已完成；并发审批修复经独立复审通过并合并 | [#10](https://github.com/lorek666/Thalion/pull/10) 最终 head `c83c0b8`，于 2026-12-06 squash 合并为 `dcff8a0`。 |
 | M0-T05a 文件工具（读、列目录、写、编辑、移动） | 已完成，独立复审通过并 squash 合并 | [#11](https://github.com/lorek666/Thalion/pull/11) `c20b55a` |
-| M0-T05b 命令工具与沙箱（ADR 0009） | 开发任务，基线 `c20b55a` | |
-| M0-T06 文件备份与撤销 | 未开始 | |
+| M0-T05b 命令工具与沙箱（ADR 0009） | 五项验收通过，已 squash 合并 | [#13](https://github.com/lorek666/Thalion/pull/13) `1411d9c` |
+| M0-T06 文件备份与撤销 | 开发任务，基线 `1411d9c` | |
 | M0-T07 Agent 循环与循环上限 | 未开始 | |
 | M0-T08 脱敏日志 | 未开始 | |
 | M0-T09 CLI 与首批 Eval | 未开始 | |
 
 ## 交接
 任务做到一半要停下或换对话时，在这里写（完成后清空）：
-M0-T05b 开发分支为 `m0/t05b-command-sandbox`，基线 `c20b55aca4e1ad8e143836c99e471512cf6e4d3c`。开发窗口一次性交付 PR 与验证证据后，由总工程师独立复审，再交全新只读窗口复核权限边界。
+M0-T06 开发分支为 `m0/t06-checkpoints`，工作树为 `work/m0-t06-checkpoints`，基线 `1411d9c8e090a8d55cfa6694fb7b70620922f3fb`。验收见 M0 的六项清单，重点包括真实文件工具的备份与撤销、非 Git 目录批量移动和崩溃恢复。等开发窗口一次性回报 PR、最终 SHA、逐项验收与 CI 后，由负责人独立复审。
 
-2026-12-06，负责人在 macOS 独立复跑启动对照。无效规则退出 `65`，启动不存在的目标退出 `71`；两例的退出状态、stdout 和 stderr 都与正常启动的对照程序逐字节相同。证据见本机 `work/evidence/m0-t05b-startup-review/comparison.log`。已裁定在 Seatbelt 内使用固定可信启动器及私有启动诊断通道，区分启动失败、目标非零退出及启动结果未知，见[命令沙箱规格](../spec/permissions.md#命令沙箱adr-0009)。原分支继续实现，T05b 五项产品验收均待验证。
+## 最近完成：M0-T05b 命令工具与沙箱
 
-同日，负责人在 macOS 27.2.1 独立复测 `wc -l`。根目录无例外、仅加元数据时均收到 `SIGABRT`，精确放行根目录对象的 `file-read-data` 后返回正确行数。受控目录对照中，单独放行目录本身后，一级名称可见，读取子文件和列子目录仍被拒绝。已接受名称可能经命令输出返回所选模型的影响，将例外限定在 macOS 命令沙箱，并在 PRD 和权限规格记录。证据为 `work/evidence/m0-t05b-root-scope-review/comparison.log`。其他 macOS 版本尚未验证，产品回归随 T05b 的 PR 复审。
+2026-12-06，[PR #13](https://github.com/lorek666/Thalion/pull/13) 从基线 `c20b55aca4e1ad8e143836c99e471512cf6e4d3c` 开发。负责人在独立工作树验证初版 `529a885` 的 117 项测试后，修复了无效可执行格式隐式进入 shell、命令输出中的常见凭据泄露、前台退出后后台进程持管道或正在 fork 时回收不完整，以及受限权限临时目录残留四项问题。最终 head `8313a0e64d406331437a19602e148a3f4efd58d4` 经全新只读窗口复核通过，已 squash 合并为 `1411d9c8e090a8d55cfa6694fb7b70620922f3fb`。合并树与复审提交无差异。
+
+负责人对最终 head 亲自复跑 fmt、build、Clippy、workspace 测试（124 通过）、cargo deny（有既有警告）、Eval 判定器（7/7）、秘密扫描夹具（1/1）、Gitleaks（2 个提交、0 泄露）、基线差异检查，全部退出 0。最终日志在 `work/evidence/pr13-owner/8313a0e/`。修复窗口对后台回收做了 16 路并发、128 次回归，全部通过。[三平台等七项 CI](https://github.com/lorek666/Thalion/actions/runs/47662697497) 全绿。前端尚未建立，完整 CLI Eval 与 safety 通过率留到 T09。macOS 的 `nix 0.32.0`（MIT）仅供精确路径启动和进程组信号处理，白名单为本地 docs `ef83868`。
+
+2026-12-06，负责人在 macOS 独立复跑启动对照。无效规则退出 `65`，启动不存在的目标退出 `71`；两例的退出状态、stdout 和 stderr 都与正常启动的对照程序逐字节相同。证据见本机 `work/evidence/m0-t05b-startup-review/comparison.log`。已裁定在 Seatbelt 内使用固定可信启动器及私有启动诊断通道，区分启动失败、目标非零退出及启动结果未知，见[命令沙箱规格](../spec/permissions.md#命令沙箱adr-0009)。对应实现与回归已在 #13 验收。
+
+同日，负责人在 macOS 27.2.1 独立复测 `wc -l`。根目录无例外、仅加元数据时均收到 `SIGABRT`，精确放行根目录对象的 `file-read-data` 后返回正确行数。受控目录对照中，单独放行目录本身后，一级名称可见，读取子文件和列子目录仍被拒绝。已接受名称可能经命令输出返回所选模型的影响，将例外限定在 macOS 命令沙箱，并在 PRD 和权限规格记录。证据为 `work/evidence/m0-t05b-root-scope-review/comparison.log`。产品回归已在本机和该 PR 的 macOS CI 验证。
 
 ## 最近完成：M0-T05a 文件工具
 
