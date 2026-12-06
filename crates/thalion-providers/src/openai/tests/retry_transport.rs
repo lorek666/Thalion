@@ -61,6 +61,42 @@ async fn live_http_retry_headers_reach_the_loop_without_hidden_transport_attempt
             1,
         ),
         (
+            "quota code after a long message",
+            error(429, "0").set_body_raw(
+                format!(
+                    r#"{{"error":{{"message":"{}","code":"insufficient_quota"}}}}"#,
+                    "description ".repeat(55)
+                ),
+                "application/json",
+            ),
+            Some(ProviderErrorKind::InsufficientBalance),
+            1,
+        ),
+        (
+            "timeout type after a long message",
+            error(502, "0").set_body_raw(
+                format!(
+                    r#"{{"error":{{"message":"{}","type":"upstream_timeout"}}}}"#,
+                    "description ".repeat(55)
+                ),
+                "application/json",
+            ),
+            Some(ProviderErrorKind::Timeout),
+            1,
+        ),
+        (
+            "unreadable oversized error",
+            error(429, "0").set_body_raw(
+                format!(
+                    r#"{{"error":{{"message":"{}","code":"insufficient_quota"}}}}"#,
+                    "description ".repeat(1024)
+                ),
+                "application/json",
+            ),
+            Some(ProviderErrorKind::Network),
+            1,
+        ),
+        (
             "gateway timeout",
             error(504, "0"),
             Some(ProviderErrorKind::Timeout),

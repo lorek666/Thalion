@@ -27,7 +27,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 const PROVIDER_ID: &str = "openai-compatible";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_ERROR_BODY_CHARS: usize = 8 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 const MAX_ERROR_DETAIL_CHARS: usize = 512;
 const LONG_CONTEXT_TARGET_TOKENS: u32 = 32_000;
 const LONG_CONTEXT_MARKER: &str = "THALION-LONG-CONTEXT-MARKER-7F3A";
@@ -279,7 +279,10 @@ impl OpenAiCompatibleProvider {
         if !response.is_success() {
             let status = response.status();
             let body = self.read_error_body(response).await;
-            return Err(map_http_error(status, &body, self.api_key.expose()));
+            return Err(match body {
+                Ok(body) => map_http_error(status, &body),
+                Err(error) => error,
+            });
         }
         let body = response.text().await?;
         let models: WireModels = serde_json::from_str(&body)
@@ -291,11 +294,23 @@ impl OpenAiCompatibleProvider {
         format!("Bearer {}", self.api_key.expose())
     }
 
-    async fn read_error_body(&self, response: ProviderResponse) -> String {
-        match response.text().await {
-            Ok(body) => body.chars().take(MAX_ERROR_BODY_CHARS).collect(),
-            Err(_) => String::new(),
+    async fn read_error_body(
+        &self,
+        response: ProviderResponse,
+    ) -> Result<ErrorResponse, ProviderError> {
+        let mut body = Vec::new();
+        let mut chunks = response.byte_stream();
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk?;
+            let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(body.len());
+            if chunk.len() > remaining {
+                return Err(ProviderError::Network(
+                    "the provider error response exceeded the inspection limit".to_owned(),
+                ));
+            }
+            body.extend_from_slice(&chunk);
         }
+        Ok(ErrorResponse::parse(&body, self.api_key.expose()))
     }
 
     async fn open_stream(
@@ -333,7 +348,10 @@ impl OpenAiCompatibleProvider {
                 .retry_after()
                 .and_then(|value| retry_after(value, received));
             let body = self.read_error_body(response).await;
-            let error = map_http_error(status, &body, self.api_key.expose());
+            let error = match body {
+                Ok(body) => map_http_error(status, &body),
+                Err(error) => return Err(error),
+            };
             return Err(match &error {
                 ProviderError::Timeout if status == 408 => retryable(error, delay),
                 ProviderError::RateLimited | ProviderError::Http(500..=599, _)
@@ -367,7 +385,10 @@ impl OpenAiCompatibleProvider {
         if let Some(error) = value.get("error")
             && !error.is_null()
         {
-            return Err(map_http_error(200, &body, self.api_key.expose()));
+            return Err(map_http_error(
+                200,
+                &ErrorResponse::parse(body.as_bytes(), self.api_key.expose()),
+            ));
         }
         let completion: WireCompletion = serde_json::from_value(value).map_err(|_| {
             ProviderError::Network("the completion response had an unexpected shape".to_owned())
@@ -376,6 +397,18 @@ impl OpenAiCompatibleProvider {
             ProviderError::Network("the completion response had no choices".to_owned())
         })?;
 
+        let finish_reason = choice.finish_reason.clone().ok_or_else(|| {
+            ProviderError::Network("the completion response had no finish reason".to_owned())
+        })?;
+        if choice.message.is_none() {
+            return Err(ProviderError::Network(
+                "the completion response had no message".to_owned(),
+            ));
+        }
+        let truncated = matches!(
+            map_finish_reason(Some(finish_reason.clone())),
+            StopReason::MaxTokens
+        );
         let mut events = VecDeque::new();
         if let Some(message) = choice.message {
             if let Some(content) = message.content
@@ -385,18 +418,18 @@ impl OpenAiCompatibleProvider {
             }
             if let Some(tool_calls) = message.tool_calls {
                 for tool_call in tool_calls {
-                    events.push_back(Ok(StreamEvent::ToolCall(parse_response_tool_call(
-                        tool_call,
-                    )?)));
+                    if let Some(tool_call) = parse_response_tool_call(tool_call, truncated)? {
+                        events.push_back(Ok(StreamEvent::ToolCall(tool_call)));
+                    }
                 }
             }
         }
         if let Some(usage) = completion.usage {
             events.push_back(Ok(StreamEvent::Usage(usage.into_usage())));
         }
-        events.push_back(Ok(StreamEvent::Done(map_finish_reason(
-            choice.finish_reason,
-        ))));
+        events.push_back(Ok(StreamEvent::Done(map_finish_reason(Some(
+            finish_reason,
+        )))));
         Ok(Box::pin(stream::iter(events)))
     }
 
@@ -413,6 +446,7 @@ impl OpenAiCompatibleProvider {
             api_key: self.api_key.expose().to_owned(),
             tool_calls: BTreeMap::new(),
             next_tool_index: 0,
+            usage: None,
             stop: None,
             tools_flushed: false,
             emitted_tool_call: false,
@@ -431,7 +465,14 @@ impl OpenAiCompatibleProvider {
                 match state.sse.next().await {
                     Some(Ok(event)) => {
                         if event.data.trim() == "[DONE]" {
-                            state.finish();
+                            if state.stop.is_some() {
+                                state.finish();
+                            } else {
+                                state.ended = true;
+                                state.queue.push_back(Err(ProviderError::Network(
+                                    "the completion stream ended before a finish marker".to_owned(),
+                                )));
+                            }
                             continue;
                         }
                         if let Err(error) = state.handle_event(&event.data) {
@@ -1200,9 +1241,33 @@ fn obsolete_http_date(value: &str, received: OffsetDateTime) -> Option<Primitive
     Some(date)
 }
 
-fn map_http_error(status: u16, body: &str, api_key: &str) -> ProviderError {
-    let detail = sanitize_detail(body, api_key);
-    let lower = detail.to_ascii_lowercase();
+struct ErrorResponse {
+    detail: String,
+    classification: String,
+}
+
+impl ErrorResponse {
+    fn parse(bytes: &[u8], api_key: &str) -> Self {
+        let text = String::from_utf8_lossy(bytes);
+        let value = serde_json::from_slice::<Value>(bytes).ok();
+        let error = value.as_ref().and_then(|v| v.get("error"));
+        let field = |key: &str| {
+            error
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        let detail = sanitize_detail(&text, api_key);
+        let classification = [field("code"), field("type"), field("message")].join(" ");
+        Self {
+            detail,
+            classification,
+        }
+    }
+}
+
+fn map_http_error(status: u16, body: &ErrorResponse) -> ProviderError {
+    let lower = body.classification.to_ascii_lowercase();
     match status {
         401 | 403 => ProviderError::InvalidKey,
         402 => ProviderError::InsufficientBalance,
@@ -1213,7 +1278,7 @@ fn map_http_error(status: u16, body: &str, api_key: &str) -> ProviderError {
         _ if looks_invalid_key(&lower) => ProviderError::InvalidKey,
         _ if looks_insufficient(&lower) => ProviderError::InsufficientBalance,
         _ if looks_timeout(&lower) => ProviderError::Timeout,
-        _ => ProviderError::Http(status, detail),
+        _ => ProviderError::Http(status, body.detail.clone()),
     }
 }
 
@@ -1508,30 +1573,41 @@ struct WireUsage {
 
 impl WireUsage {
     fn into_usage(self) -> Usage {
-        let input = self.prompt_tokens.or(self.input_tokens).unwrap_or(0);
+        self.into_usage_with_previous(None)
+    }
+
+    fn into_usage_with_previous(self, previous: Option<&Usage>) -> Usage {
         let prompt_details = self.prompt_tokens_details.unwrap_or_default();
-        let cached_input = prompt_details
-            .cached_tokens
-            .or(self.cache_read_input_tokens)
-            .unwrap_or(0);
-        let cache_write_input = prompt_details
-            .cache_write_tokens
-            .or(self.cache_creation_input_tokens)
-            .unwrap_or(0);
-        let output = self.completion_tokens.or(self.output_tokens).unwrap_or(0);
-        let reasoning_output = self
-            .completion_tokens_details
-            .unwrap_or_default()
-            .reasoning_tokens
-            .or(self.reasoning_tokens)
-            .unwrap_or(0);
+        let completion_details = self.completion_tokens_details.unwrap_or_default();
         Usage {
-            input,
-            cached_input,
-            cache_write_input,
-            output,
-            reasoning_output,
-            total: self.total_tokens,
+            input: self
+                .prompt_tokens
+                .or(self.input_tokens)
+                .or_else(|| previous.map(|usage| usage.input))
+                .unwrap_or(0),
+            cached_input: prompt_details
+                .cached_tokens
+                .or(self.cache_read_input_tokens)
+                .or_else(|| previous.map(|usage| usage.cached_input))
+                .unwrap_or(0),
+            cache_write_input: prompt_details
+                .cache_write_tokens
+                .or(self.cache_creation_input_tokens)
+                .or_else(|| previous.map(|usage| usage.cache_write_input))
+                .unwrap_or(0),
+            output: self
+                .completion_tokens
+                .or(self.output_tokens)
+                .or_else(|| previous.map(|usage| usage.output))
+                .unwrap_or(0),
+            reasoning_output: completion_details
+                .reasoning_tokens
+                .or(self.reasoning_tokens)
+                .or_else(|| previous.map(|usage| usage.reasoning_output))
+                .unwrap_or(0),
+            total: self
+                .total_tokens
+                .or_else(|| previous.and_then(|usage| usage.total)),
         }
     }
 }
@@ -1631,25 +1707,42 @@ struct WireResponseFunction {
     arguments: Option<String>,
 }
 
-fn parse_response_tool_call(call: WireResponseToolCall) -> Result<ToolCall, ProviderError> {
-    let function = call
-        .function
-        .ok_or_else(|| ProviderError::Unsupported("a tool call had no function body".to_owned()))?;
-    let name = function
-        .name
-        .ok_or_else(|| ProviderError::Unsupported("a tool call had no function name".to_owned()))?;
-    let arguments = function.arguments.unwrap_or_else(|| "{}".to_owned());
-    let args = parse_tool_arguments(&arguments, false).unwrap_or(Value::Null);
-    Ok(ToolCall {
+fn parse_response_tool_call(
+    call: WireResponseToolCall,
+    truncated: bool,
+) -> Result<Option<ToolCall>, ProviderError> {
+    let Some(function) = call.function else {
+        return if truncated {
+            Ok(None)
+        } else {
+            Err(ProviderError::Unsupported(
+                "a tool call had no function body".to_owned(),
+            ))
+        };
+    };
+    let name = function.name.or_else(|| (!truncated).then(String::new));
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    if name.is_empty() {
+        return Err(ProviderError::Unsupported(
+            "a tool call had no function name".to_owned(),
+        ));
+    }
+    let arguments = function.arguments.unwrap_or_default();
+    let Some(args) = parse_tool_arguments(&arguments, truncated) else {
+        return Ok(None);
+    };
+    Ok(Some(ToolCall {
         id: call.id.unwrap_or_else(generated_tool_call_id),
         name,
         args,
-    })
+    }))
 }
 
 fn parse_tool_arguments(arguments: &str, truncated: bool) -> Option<Value> {
     if arguments.trim().is_empty() {
-        return (!truncated).then(|| json!({}));
+        return (!truncated).then_some(Value::Null);
     }
     match serde_json::from_str(arguments) {
         Ok(value) => Some(value),
@@ -1693,6 +1786,7 @@ struct StreamState {
     api_key: String,
     tool_calls: BTreeMap<u32, PartialToolCall>,
     next_tool_index: u32,
+    usage: Option<Usage>,
     stop: Option<StopReason>,
     tools_flushed: bool,
     emitted_tool_call: bool,
@@ -1709,7 +1803,10 @@ impl StreamState {
         if let Some(error) = chunk.error
             && !error.is_null()
         {
-            return Err(map_http_error(200, data, &self.api_key));
+            return Err(map_http_error(
+                200,
+                &ErrorResponse::parse(data.as_bytes(), &self.api_key),
+            ));
         }
         for choice in chunk.choices {
             if let Some(content) = choice.delta.content
@@ -1728,8 +1825,9 @@ impl StreamState {
             }
         }
         if let Some(usage) = chunk.usage {
-            self.queue
-                .push_back(Ok(StreamEvent::Usage(usage.into_usage())));
+            let merged = usage.into_usage_with_previous(self.usage.as_ref());
+            self.usage = Some(merged.clone());
+            self.queue.push_back(Ok(StreamEvent::Usage(merged)));
         }
         Ok(())
     }

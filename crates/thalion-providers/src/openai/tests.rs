@@ -1260,4 +1260,5 @@ async fn premature_sse_eof_cannot_complete_a_partial_reply() {
     );
 }
 
+mod response_boundaries;
 mod retry_transport;
