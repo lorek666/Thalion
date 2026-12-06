@@ -15,6 +15,7 @@
 | thiserror | 库的错误类型 | 除 cli 外 | M0 |
 | anyhow | 入口错误处理 | thalion-cli | M0 |
 | tokio | 异步运行时 | 全部 | M0 |
+| nix（MIT，0.32，`process`） | macOS 固定启动器通过 `posix_spawn` 运行已批准的绝对路径并等待目标退出；确保无法识别的可执行文件直接启动失败 | thalion-cli（仅 macOS） | M0 |
 | async-trait | trait 中的 async 方法 | 全部 | M0 |
 | futures | Stream 工具 | 全部 | M0 |
 | tracing | 日志与 span | 全部 | M0 |
