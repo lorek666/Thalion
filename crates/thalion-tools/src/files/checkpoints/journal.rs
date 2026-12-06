@@ -122,6 +122,11 @@ pub(super) enum Record {
         targets: Vec<Target>,
         backups: Vec<String>,
     },
+    WriteStaged {
+        tool_call_id: String,
+        path: NativePath,
+        identity: Stamp,
+    },
     Effect {
         tool_call_id: String,
         state: EffectState,
@@ -257,7 +262,10 @@ impl Journal {
                     });
                     continue;
                 }
-                Record::Effect {
+                Record::WriteStaged {
+                    ref tool_call_id, ..
+                }
+                | Record::Effect {
                     ref tool_call_id, ..
                 }
                 | Record::UndoStarted {
@@ -272,6 +280,16 @@ impl Journal {
                 .ok_or_else(|| invalid("journal record without an intent"))?;
             let call = &mut journal.calls[index];
             match record {
+                Record::WriteStaged { path, identity, .. }
+                    if call.effect.is_none()
+                        && super::has_write_stage(&call.tool, &call.targets)
+                        && call.targets[1].path == path
+                        && call.targets[1].observed.is_none()
+                        && identity.hash().is_some()
+                        && identity.hash() == call.targets[0].after_sha256.as_deref() =>
+                {
+                    call.targets[1].observed = Some(identity);
+                }
                 Record::Effect { state, targets, .. } if call.effect.is_none() => {
                     call.effect = Some((state, targets))
                 }

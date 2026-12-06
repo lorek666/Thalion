@@ -184,6 +184,17 @@ pub trait CheckpointStore: Send + Sync {
     /// Record what a call is about to change, and flush it to disk before
     /// anything changes.
     fn log_intent(&self, task_id: &str, intent: &Intent) -> Result<(), CheckpointError>;
+    /// Bind the synced staging file to a pending write before it is published.
+    /// A store without staging evidence must treat an interrupted publication conservatively.
+    fn log_write_stage(
+        &self,
+        _task_id: &str,
+        _tool_call_id: &str,
+        _path: &Path,
+        _file: &cap_std::fs::File,
+    ) -> Result<(), CheckpointError> {
+        Ok(())
+    }
     /// Record what the same call changed once it finished.
     fn log_effect(&self, task_id: &str, effect: &Effect) -> Result<(), CheckpointError>;
     /// Record a move result with the directories this invocation created. Each

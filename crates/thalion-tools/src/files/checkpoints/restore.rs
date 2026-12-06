@@ -101,34 +101,26 @@ impl FileCheckpointStore {
     }
 
     fn infer(&self, call: &Call, backups: &BTreeMap<String, Backup>) -> (EffectState, Vec<Target>) {
-        if !matches!(
-            call.tool.as_str(),
-            "write_file" | "edit_file" | "move_files" | "delete_file"
-        ) || call.targets.is_empty()
+        if super::has_write_stage(&call.tool, &call.targets) {
+            return self.infer_write(call, backups, &call.targets[0], Some(&call.targets[1]));
+        }
+        if matches!(call.tool.as_str(), "write_file" | "edit_file")
+            && let [target] = call.targets.as_slice()
         {
+            return self.infer_write(call, backups, target, None);
+        }
+        if !matches!(call.tool.as_str(), "move_files" | "delete_file") || call.targets.is_empty() {
             return (EffectState::Unknown, Vec::new());
         }
         let mut before = true;
         let mut after = true;
         let mut targets = call.targets.clone();
-        let write_proof = if super::has_write_stage(&call.tool, &targets) {
-            targets.pop().and_then(|target| target.observed)
-        } else {
-            None
-        };
         for target in &mut targets {
             let Ok(observed) = self.observe(&read_path(target)) else {
                 return (EffectState::Unknown, Vec::new());
             };
             before &= observed.matches_hash(&target.before_sha256);
             after &= observed.matches_hash(&target.after_sha256);
-            if matches!(call.tool.as_str(), "write_file" | "edit_file") {
-                if let Some(proof) = &write_proof {
-                    after &= &observed == proof;
-                } else if target.before_sha256.is_none() {
-                    after = false;
-                }
-            }
             target.observed = Some(observed);
         }
         if call.tool == "move_files" {
@@ -167,6 +159,48 @@ impl FileCheckpointStore {
             // An inaccessible staging path also requires a human decision.
             _ => Ok(Some(path)),
         }
+    }
+
+    fn infer_write(
+        &self,
+        call: &Call,
+        backups: &BTreeMap<String, Backup>,
+        target: &Target,
+        stage: Option<&Target>,
+    ) -> (EffectState, Vec<Target>) {
+        // A remaining staging name could refer to a partial write or an unrelated file.
+        if stage
+            .is_some_and(|stage| !matches!(self.workspace().exists(&read_path(stage)), Ok(false)))
+        {
+            return (EffectState::Unknown, Vec::new());
+        }
+        let Ok(current) = self.observe(&read_path(target)) else {
+            return (EffectState::Unknown, Vec::new());
+        };
+        let proven_publication =
+            stage.and_then(|target| target.observed.as_ref()) == Some(&current);
+        // Older single-target modification intents distinguish different before/after bytes.
+        let legacy_distinct_hashes = stage.is_none() && target.before_sha256 != target.after_sha256;
+        let legacy_change = legacy_distinct_hashes
+            && target.before_sha256.is_some()
+            && current.matches_hash(&target.after_sha256);
+        if proven_publication || legacy_change {
+            let mut published = target.clone();
+            published.observed = Some(current);
+            return (EffectState::Applied, vec![published]);
+        }
+        let before = call
+            .backups
+            .iter()
+            .filter_map(|id| backups.get(id))
+            .find(|backup| backup.path == target.path);
+        if (legacy_distinct_hashes && current.matches_hash(&target.before_sha256))
+            || before
+                .is_some_and(|backup| backup.before.as_ref().unwrap_or(&Stamp::Missing) == &current)
+        {
+            return (EffectState::NoneApplied, Vec::new());
+        }
+        (EffectState::Unknown, Vec::new())
     }
 
     pub(super) fn undo(
@@ -341,25 +375,27 @@ impl FileCheckpointStore {
                     source.rewind()?;
                     let (parent, name) = workspace.parent_and_name(path)?;
                     let permissions = restored_permissions(&parent, &name, before)?;
-                    let published = workspace.atomic_write_prepared(
-                        path,
-                        Some(permissions),
-                        current.snapshot().as_ref(),
-                        |temporary| {
-                            io::copy(&mut source, temporary)?;
-                            Ok(())
-                        },
-                        |_, temporary| {
-                            temporary.rewind()?;
-                            let stamp = inspect_file(temporary, None)?;
-                            if stamp.hash() != before.hash() || self.observe(path)? != current {
-                                return Err(conflict());
-                            }
-                            start(&stamp, None)?;
-                            Ok(stamp)
-                        },
-                    )?;
-                    sync_directory(&parent)?;
+                    let published = workspace
+                        .atomic_write_prepared(
+                            path,
+                            &super::super::write_stage_path(path),
+                            Some(permissions),
+                            current.snapshot().as_ref(),
+                            |temporary| {
+                                io::copy(&mut source, temporary)?;
+                                Ok(())
+                            },
+                            |temporary| {
+                                temporary.rewind()?;
+                                let stamp = inspect_file(temporary, None)?;
+                                if stamp.hash() != before.hash() || self.observe(path)? != current {
+                                    return Err(conflict());
+                                }
+                                start(&stamp, None)?;
+                                Ok(stamp)
+                            },
+                        )
+                        .map_err(|failure| failure.error)?;
                     published
                 } else {
                     let staging = path.with_file_name(format!(".thalion-undo-{}", new_tool_id()));

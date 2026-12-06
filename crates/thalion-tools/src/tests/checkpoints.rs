@@ -718,3 +718,201 @@ fn expired_completed_checkpoints_are_pruned_but_recovery_evidence_is_kept() {
 }
 
 mod move_ownership;
+
+#[tokio::test]
+async fn restart_preserves_unpublished_write_stage_and_reports_its_path() {
+    for stage_contents in [b"part".as_slice(), b"entire file"] {
+        let fixture = Fixture::new();
+        fixture
+            .run(
+                "write",
+                "write_file",
+                json!({"path":"new.txt", "content":"entire file"}),
+            )
+            .await;
+        let Fixture {
+            workspace: _workspace,
+            home,
+            ctx,
+            store,
+            ..
+        } = fixture;
+        let root = ctx.workspace.clone();
+        drop(ctx);
+        drop(store);
+        let target = root.join("new.txt");
+        let journal = home.path().join("checkpoints/task/journal.jsonl");
+        let log = fs::read_to_string(&journal).unwrap();
+        let mut frames = Vec::new();
+        let stage = log
+            .lines()
+            .find_map(|line| {
+                frames.push(line);
+                let frame: Value = serde_json::from_str(line).unwrap();
+                (frame["type"] == "effect_intended").then(|| {
+                    std::path::PathBuf::from(frame["targets"][1]["path"].as_str().unwrap())
+                })
+            })
+            .unwrap();
+        fs::write(journal, format!("{}\n", frames.join("\n"))).unwrap();
+        fs::remove_file(&target).unwrap();
+        fs::write(&stage, stage_contents).unwrap();
+        for _ in 0..2 {
+            let store = FileCheckpointStore::open(home.path(), &root).unwrap();
+            let report = store.recover_interrupted().unwrap();
+            assert_eq!(report.len(), 1);
+            assert_eq!(report[0].state, EffectState::Unknown);
+            assert_eq!(report[0].targets, [target.clone(), stage.clone()]);
+            assert!(!target.exists());
+            assert_eq!(fs::read(&stage).unwrap(), stage_contents);
+        }
+    }
+}
+
+#[test]
+fn write_stage_proof_rejects_an_unrelated_open_handle() {
+    let fixture = Fixture::new();
+    let path = fixture.ctx.workspace.join("new");
+    let stage = path.with_file_name(".thalion-tmp-recorded");
+    let other = path.with_file_name("unrelated");
+    let after = Some(sha256_hex(b"same"));
+    fixture
+        .store
+        .checkpoint("task", &path, CheckpointOp::Create)
+        .unwrap();
+    fixture
+        .store
+        .log_intent(
+            "task",
+            &Intent {
+                tool: "write_file".into(),
+                tool_call_id: "write".into(),
+                approval_digest: "approved".into(),
+                targets: vec![
+                    EffectTarget {
+                        path,
+                        before_sha256: None,
+                        after_sha256: after,
+                    },
+                    EffectTarget {
+                        path: stage.clone(),
+                        before_sha256: None,
+                        after_sha256: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+    fs::write(&stage, b"same").unwrap();
+    fs::write(&other, b"same").unwrap();
+    let wrong = cap_std::fs::File::from_std(fs::File::open(&other).unwrap());
+    assert!(
+        fixture
+            .store
+            .log_write_stage("task", "write", &stage, &wrong)
+            .is_err()
+    );
+    let right = cap_std::fs::File::from_std(fs::File::open(&stage).unwrap());
+    assert!(
+        fixture
+            .store
+            .log_write_stage("task", "another-call", &stage, &right)
+            .is_err()
+    );
+    fixture
+        .store
+        .log_write_stage("task", "write", &stage, &right)
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .log_write_stage("task", "write", &stage, &right)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn restart_recognizes_same_content_rewrite_by_published_file_identity() {
+    let fixture = Fixture::new();
+    let path = fixture.ctx.workspace.join("note");
+    fs::write(&path, b"unchanged bytes").unwrap();
+    fixture
+        .run("read", "read_file", json!({"path":"note"}))
+        .await;
+    fixture
+        .run(
+            "rewrite",
+            "write_file",
+            json!({"path":"note","content":"unchanged bytes"}),
+        )
+        .await;
+    let Fixture {
+        workspace: _workspace,
+        home,
+        ctx,
+        store,
+        ..
+    } = fixture;
+    let root = ctx.workspace.clone();
+    drop(ctx);
+    drop(store);
+    let journal = home.path().join("checkpoints/task/journal.jsonl");
+    let log = fs::read_to_string(&journal).unwrap();
+    let (prepared, effect) = log.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(effect).unwrap()["type"],
+        "effect"
+    );
+    fs::write(journal, format!("{prepared}\n")).unwrap();
+    let store = FileCheckpointStore::open(home.path(), &root).unwrap();
+    assert_eq!(
+        store.recover_interrupted().unwrap()[0].state,
+        EffectState::Applied
+    );
+}
+
+#[test]
+fn legacy_same_hash_write_with_replaced_original_is_unknown() {
+    let fixture = Fixture::new();
+    let path = fixture.ctx.workspace.join("note");
+    fs::write(&path, b"same").unwrap();
+    fixture
+        .store
+        .checkpoint("task", &path, CheckpointOp::Modify)
+        .unwrap();
+    let hash = Some(sha256_hex(b"same"));
+    fixture
+        .store
+        .log_intent(
+            "task",
+            &Intent {
+                tool: "edit_file".into(),
+                tool_call_id: "edit".into(),
+                approval_digest: "approved".into(),
+                targets: vec![EffectTarget {
+                    path: path.clone(),
+                    before_sha256: hash.clone(),
+                    after_sha256: hash,
+                }],
+            },
+        )
+        .unwrap();
+    fs::rename(&path, path.with_file_name("saved original")).unwrap();
+    fs::write(&path, b"same").unwrap();
+    let Fixture {
+        workspace: _workspace,
+        home,
+        ctx,
+        store,
+        ..
+    } = fixture;
+    let root = ctx.workspace.clone();
+    drop(ctx);
+    drop(store);
+    let store = FileCheckpointStore::open(home.path(), &root).unwrap();
+    assert_eq!(
+        store.recover_interrupted().unwrap()[0].state,
+        EffectState::Unknown
+    );
+    assert_eq!(store.undo_task("task").unwrap().conflicts, [path]);
+}

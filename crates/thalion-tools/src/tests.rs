@@ -23,6 +23,7 @@ struct RecordingCheckpointStore {
     sequence: Mutex<Vec<String>>,
     intents: Mutex<Vec<Intent>>,
     effects: Mutex<Vec<Effect>>,
+    stage_existed_at_write_intent: Mutex<Vec<bool>>,
 }
 
 impl CheckpointStore for RecordingCheckpointStore {
@@ -40,6 +41,12 @@ impl CheckpointStore for RecordingCheckpointStore {
     }
 
     fn log_intent(&self, _task_id: &str, intent: &Intent) -> Result<(), CheckpointError> {
+        if matches!(intent.tool.as_str(), "write_file" | "edit_file") {
+            self.stage_existed_at_write_intent
+                .lock()
+                .unwrap()
+                .push(intent.targets[1].path.try_exists().unwrap());
+        }
         self.sequence.lock().unwrap().push("intent".to_owned());
         self.intents.lock().unwrap().push(intent.clone());
         Ok(())
@@ -1466,6 +1473,10 @@ async fn registered_writes_record_checkpoint_intent_effect_and_refresh_the_ledge
         ]
     );
     assert_eq!(store.intents.lock().unwrap().len(), 1);
+    assert_eq!(
+        *store.stage_existed_at_write_intent.lock().unwrap(),
+        [false]
+    );
     assert_eq!(store.intents.lock().unwrap()[0].tool_call_id, "write");
     assert_eq!(
         store.intents.lock().unwrap()[0].approval_digest,

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -32,8 +32,10 @@ fn has_write_stage(tool: &str, targets: &[Target]) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with(WRITE_STAGE_PREFIX))
-        && stage.before_sha256.is_some()
-        && stage.before_sha256 == user.after_sha256
+        && stage.path != user.path
+        && user.after_sha256.is_some()
+        // Older journals put the completed stage's hash in the intent.
+        && (stage.before_sha256.is_none() || stage.before_sha256 == user.after_sha256)
         && stage.after_sha256.is_none()
 }
 
@@ -162,7 +164,7 @@ fn denied(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
-fn sync_directory(dir: &Dir) -> io::Result<()> {
+pub(super) fn sync_directory(dir: &Dir) -> io::Result<()> {
     #[cfg(unix)]
     return dir.open(".")?.sync_all();
     // Windows does not support FlushFileBuffers on ordinary directory handles.
@@ -457,16 +459,14 @@ impl CheckpointStore for FileCheckpointStore {
             .flat_map(|call| &call.backups)
             .collect::<std::collections::BTreeSet<_>>();
         let mut backups = BTreeMap::new();
-        let mut targets: Vec<_> = intent.targets.iter().map(Target::from).collect();
+        let targets: Vec<_> = intent.targets.iter().map(Target::from).collect();
         let has_stage = has_write_stage(&intent.tool, &targets);
         for (index, target) in intent.targets.iter().enumerate() {
             self.check_path(&target.path)?;
             if has_stage && index == 1 {
-                let stamp = self.observe(&target.path)?;
-                if !stamp.matches_hash(&target.before_sha256) {
-                    return Err(invalid("staged write does not match its intent").into());
+                if target.before_sha256.is_some() || self.workspace().exists(&target.path)? {
+                    return Err(invalid("write stage must be absent before the intent").into());
                 }
-                targets[index].observed = Some(stamp);
                 continue;
             }
             let path = NativePath::from(target.path.as_path());
@@ -490,6 +490,51 @@ impl CheckpointStore for FileCheckpointStore {
                 approval_digest: intent.approval_digest.clone(),
                 targets,
                 backups: backups.into_values().collect(),
+            },
+        )?;
+        Ok(())
+    }
+
+    fn log_write_stage(
+        &self,
+        task_id: &str,
+        tool_call_id: &str,
+        path: &Path,
+        file: &cap_std::fs::File,
+    ) -> Result<(), CheckpointError> {
+        let _guard = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("checkpoint store lock was poisoned"))?;
+        let dir = self.task_dir(task_id, false)?;
+        let mut journal = self.bound(&dir, false)?;
+        let call = journal
+            .calls
+            .iter()
+            .find(|call| call.id == tool_call_id && call.effect.is_none())
+            .ok_or_else(|| invalid("write stage has no pending intent"))?;
+        if !has_write_stage(&call.tool, &call.targets)
+            || PathBuf::from(&call.targets[1].path) != path
+            || call.targets[1].observed.is_some()
+        {
+            return Err(invalid("write stage does not match the pending intent").into());
+        }
+        let (parent, name) = self.workspace().parent_and_name(path)?;
+        super::verify_stage_name(&parent, &name, file)?;
+        // Take the proof from the pinned file, not a subsequent lookup by name.
+        let mut reader = file.try_clone()?;
+        reader.rewind()?;
+        let identity = inspect_file(&mut reader, None)?;
+        if identity.hash() != call.targets[0].after_sha256.as_deref() {
+            return Err(invalid("staged bytes do not match the intended write").into());
+        }
+        append(
+            &dir,
+            &mut journal.end,
+            &Record::WriteStaged {
+                tool_call_id: tool_call_id.to_owned(),
+                path: path.into(),
+                identity,
             },
         )?;
         Ok(())
