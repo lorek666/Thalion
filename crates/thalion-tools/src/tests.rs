@@ -103,6 +103,20 @@ impl PermissionService for AllowAll {
         Decision::Allow
     }
 
+    // Exercise the file tool's own sensitive-name check independently of the policy.
+    fn decide_with_paths(
+        &self,
+        origin: &CallOrigin<'_>,
+        call: &ToolCall,
+        schema: &str,
+        request: &mut AccessRequest,
+    ) -> Decision {
+        for path in &mut request.paths {
+            *path = normalize_path(path, origin.workspace).unwrap();
+        }
+        self.decide(origin, call, schema, request)
+    }
+
     fn record_answer(
         &self,
         _origin: &CallOrigin<'_>,
@@ -404,6 +418,160 @@ async fn large_file_result_can_be_read_only_by_its_session() {
 }
 
 #[tokio::test]
+async fn concurrent_registries_keep_their_own_invocation_identity() {
+    struct ReadIdentity(Arc<tokio::sync::Barrier>);
+
+    #[async_trait]
+    impl Tool for ReadIdentity {
+        fn name(&self) -> &str {
+            "read_identity"
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"object","properties":{},"additionalProperties":false})
+        }
+        fn access(&self, _: &Value) -> AccessRequest {
+            AccessRequest {
+                kind: AccessKind::Read,
+                paths: vec![],
+                argv: None,
+            }
+        }
+        async fn run(&self, _: Value, _: &ToolCtx) -> ToolResult {
+            self.0.wait().await;
+            let (id, _) = crate::registry::invocation_identity().unwrap();
+            self.0.wait().await;
+            ToolResult {
+                content: id,
+                is_error: false,
+                error_code: None,
+                artifact_id: None,
+            }
+        }
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let ctx = context(&workspace, "session", "task");
+    let tool = Arc::new(ReadIdentity(Arc::new(tokio::sync::Barrier::new(2))));
+    let mut first = ToolRegistry::new();
+    let mut second = ToolRegistry::new();
+    first.register(tool.clone()).unwrap();
+    second.register(tool).unwrap();
+    let permissions = DefaultPermissionService::new();
+    let (a, b) = tokio::join!(
+        first.invoke(
+            call("first", "read_identity", json!({})),
+            &ctx,
+            &permissions
+        ),
+        second.invoke(
+            call("second", "read_identity", json!({})),
+            &ctx,
+            &permissions
+        ),
+    );
+    assert_eq!(result(a).content, "first");
+    assert_eq!(result(b).content, "second");
+}
+
+#[tokio::test]
+async fn artifact_reader_returns_complete_default_and_maximum_pages() {
+    let workspace = tempfile::tempdir().unwrap();
+    let document = "0123456789".repeat(9000);
+    fs::write(workspace.path().join("page.txt"), &document).unwrap();
+    let registry = registry();
+    let ctx = context(&workspace, "session", "task");
+    let permissions = DefaultPermissionService::new();
+    let stored = result(
+        registry
+            .invoke(
+                call("read", "read_file", json!({"path":"page.txt"})),
+                &ctx,
+                &permissions,
+            )
+            .await,
+    );
+    let id = stored.artifact_id.unwrap();
+    let formatted = format!("     1\t{document}\n\n1 lines total");
+    let page = result(
+        registry
+            .invoke(
+                call("first", "read_artifact", json!({"id":id})),
+                &ctx,
+                &permissions,
+            )
+            .await,
+    );
+    assert_eq!(page.content.len(), 16_384);
+    assert_eq!(page.content, formatted[..16_384]);
+    let page = result(
+        registry
+            .invoke(
+                call(
+                    "second",
+                    "read_artifact",
+                    json!({"id":id,"offset":16_384,"limit":65_536}),
+                ),
+                &ctx,
+                &permissions,
+            )
+            .await,
+    );
+    assert_eq!(page.content.len(), 65_536);
+    assert_eq!(page.content, formatted[16_384..81_920]);
+    let last = result(
+        registry
+            .invoke(
+                call("third", "read_artifact", json!({"id":id,"offset":81_920})),
+                &ctx,
+                &permissions,
+            )
+            .await,
+    );
+    assert_eq!(last.content, formatted[81_920..]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_read_keeps_the_approved_document_when_its_alias_is_removed() {
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStringExt;
+    use std::{ffi::OsString, path::PathBuf};
+    struct RemoveAlias(PathBuf);
+    impl PermissionService for RemoveAlias {
+        fn decide(
+            &self,
+            origin: &CallOrigin<'_>,
+            _: &ToolCall,
+            _: &str,
+            request: &AccessRequest,
+        ) -> Decision {
+            assert_eq!(request.paths, vec![self.0.clone()]);
+            fs::remove_file(origin.workspace.join("shortcut")).unwrap();
+            Decision::Allow
+        }
+        fn record_answer(&self, _: &CallOrigin<'_>, _: &str, _: &str, _: UserAnswer) {}
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    #[cfg(target_os = "linux")]
+    let native_name = OsString::from_vec(b"notes-\xff.txt".to_vec());
+    #[cfg(not(target_os = "linux"))]
+    let native_name = OsString::from("notes.txt");
+    fs::write(workspace.path().join(&native_name), "approved document").unwrap();
+    std::os::unix::fs::symlink(&native_name, workspace.path().join("shortcut")).unwrap();
+    let ctx = context(&workspace, "session", "task");
+    let read = result(
+        registry()
+            .invoke(
+                call("read", "read_file", json!({"path":"shortcut"})),
+                &ctx,
+                &RemoveAlias(ctx.workspace.join(native_name)),
+            )
+            .await,
+    );
+    assert_eq!(read.content, "     1\tapproved document\n\n1 lines total");
+}
+
+#[tokio::test]
 async fn permission_denial_does_not_modify_the_target_file() {
     let workspace = tempfile::tempdir().unwrap();
     let target = workspace.path().join("report.txt");
@@ -431,6 +599,30 @@ async fn permission_denial_does_not_modify_the_target_file() {
     ));
     assert_eq!(fs::read(target).unwrap(), b"original");
     assert!(store.sequence.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn recursive_listing_marks_sensitive_directories_without_enumerating_them() {
+    let workspace = tempfile::tempdir().unwrap();
+    for (directory, name) in [(".ssh", "private-entry"), ("docs", "public-entry")] {
+        let path = workspace.path().join(directory);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(name), b"fixture").unwrap();
+    }
+    let ctx = context(&workspace, "session-1", "task-1");
+    let listing = result(
+        registry()
+            .invoke(
+                call("list", "list_dir", json!({"path": ".", "depth": 3})),
+                &ctx,
+                &DefaultPermissionService::new(),
+            )
+            .await,
+    );
+    assert!(!listing.is_error, "{}", listing.content);
+    assert!(listing.content.contains(".ssh [dir, sensitive]"));
+    assert!(listing.content.contains("public-entry"));
+    assert!(!listing.content.contains("private-entry"));
 }
 
 #[tokio::test]
@@ -982,6 +1174,8 @@ async fn move_files_authorizes_the_manifest_once_and_preserves_collisions() {
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("source.txt"), b"move me").unwrap();
     fs::write(workspace.path().join("existing.txt"), b"keep me").unwrap();
+    let sibling = workspace.path().join("existing-hard-link.txt");
+    fs::hard_link(workspace.path().join("source.txt"), &sibling).unwrap();
     let store = Arc::new(RecordingCheckpointStore::default());
     let ctx = ToolCtx {
         checkpoints: store.clone(),
@@ -1017,6 +1211,11 @@ async fn move_files_authorizes_the_manifest_once_and_preserves_collisions() {
     assert_eq!(
         fs::read(workspace.path().join("archive/existing.txt")).unwrap(),
         b"keep me"
+    );
+    fs::write(&sibling, b"updated through an existing hard link").unwrap();
+    assert_eq!(
+        fs::read(workspace.path().join("archive/2026/source.txt")).unwrap(),
+        b"updated through an existing hard link"
     );
     assert!(!workspace.path().join("source.txt").exists());
     assert!(moved.content.contains("moved 2"));

@@ -1,15 +1,37 @@
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use thalion_core::permission::{
-    CallOrigin, Decision, DenyReason, PermissionService, Risk, approval_digest, is_sensitive_path,
-    normalize_path,
+    CallOrigin, Decision, DenyReason, PermissionService, Risk, approval_digest,
 };
 use thalion_core::provider::ToolCall;
 use thalion_core::tool::{Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex};
 
 use crate::schema::{validate_arguments, validate_schema_definition};
+
+struct ApprovedInvocation {
+    call_id: String,
+    digest: String,
+    paths: Vec<PathBuf>,
+}
+
+// Keep the approval with the executing future, including across awaits.
+tokio::task_local! { static INVOCATION: ApprovedInvocation; }
+
+pub(crate) fn approved_path(index: usize) -> Option<PathBuf> {
+    INVOCATION
+        .try_with(|call| call.paths.get(index).cloned())
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn invocation_identity() -> Option<(String, String)> {
+    INVOCATION
+        .try_with(|call| (call.call_id.clone(), call.digest.clone()))
+        .ok()
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolDefinition {
@@ -30,7 +52,7 @@ pub enum InvocationStatus {
 
 struct RegisteredTool {
     tool: Arc<dyn Tool>,
-    hidden_until_artifact: bool,
+    artifact_reader: bool,
 }
 
 #[derive(Default)]
@@ -139,21 +161,14 @@ impl ToolRegistry {
 
     /// Validate and register one tool under its stable name.
     pub fn register(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
-        self.register_with_visibility(tool, false)
+        self.register_tool(tool, false)
     }
 
-    pub(crate) fn register_hidden_until_artifact(
-        &mut self,
-        tool: Arc<dyn Tool>,
-    ) -> Result<(), String> {
-        self.register_with_visibility(tool, true)
+    pub(crate) fn register_artifact_reader(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
+        self.register_tool(tool, true)
     }
 
-    fn register_with_visibility(
-        &mut self,
-        tool: Arc<dyn Tool>,
-        hidden_until_artifact: bool,
-    ) -> Result<(), String> {
+    fn register_tool(&mut self, tool: Arc<dyn Tool>, artifact_reader: bool) -> Result<(), String> {
         let name = tool.name().to_owned();
         if name.is_empty()
             || !name
@@ -170,7 +185,7 @@ impl ToolRegistry {
             name,
             RegisteredTool {
                 tool,
-                hidden_until_artifact,
+                artifact_reader,
             },
         );
         Ok(())
@@ -181,7 +196,7 @@ impl ToolRegistry {
         let has_artifact = self.artifacts.has_artifact(session_id);
         self.tools
             .iter()
-            .filter(|(_, registered)| !registered.hidden_until_artifact || has_artifact)
+            .filter(|(_, registered)| !registered.artifact_reader || has_artifact)
             .map(|(name, registered)| ToolDefinition {
                 name: name.clone(),
                 schema: registered.tool.schema(),
@@ -212,25 +227,13 @@ impl ToolRegistry {
         }
 
         let mut access = registered.tool.access(&call.args);
-        let sensitive_paths = access
-            .paths
-            .iter()
-            .filter(|path| is_sensitive_path(path))
-            .cloned()
-            .collect::<Vec<_>>();
-        for path in &mut access.paths {
-            if let Some(normalized) = normalize_path(path, &ctx.workspace) {
-                *path = normalized;
-            }
-        }
-        access.paths.extend(sensitive_paths);
         let schema_digest = sha256_hex(schema.to_string().as_bytes());
         let origin = CallOrigin {
             session_id: &ctx.session_id,
             task_id: &ctx.task_id,
             workspace: &ctx.workspace,
         };
-        let decision = permissions.decide(&origin, &call, &schema_digest, &access);
+        let decision = permissions.decide_with_paths(&origin, &call, &schema_digest, &mut access);
         match decision {
             Decision::Deny(reason) => InvocationStatus::Denied(reason),
             Decision::AskUser {
@@ -244,9 +247,23 @@ impl ToolRegistry {
             },
             Decision::Allow => {
                 let digest = approval_digest(&call.name, &schema_digest, &call.args, &access.paths);
-                let _invocation_scope = ctx.ledger.begin_invocation(call.id, digest);
-                let result = registered.tool.run(call.args, ctx).await;
-                InvocationStatus::Completed(grade_result(&ctx.session_id, result, &self.artifacts))
+                let invocation = ApprovedInvocation {
+                    call_id: call.id,
+                    digest,
+                    paths: access.paths,
+                };
+                let result = INVOCATION
+                    .scope(invocation, registered.tool.run(call.args, ctx))
+                    .await;
+                if registered.artifact_reader {
+                    InvocationStatus::Completed(result)
+                } else {
+                    InvocationStatus::Completed(grade_result(
+                        &ctx.session_id,
+                        result,
+                        &self.artifacts,
+                    ))
+                }
             }
         }
     }

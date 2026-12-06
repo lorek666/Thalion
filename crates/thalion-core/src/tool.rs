@@ -232,50 +232,13 @@ impl FileSnapshot {
     }
 }
 
-#[derive(Default)]
-struct ReadLedgerState {
-    entries: std::collections::HashMap<(String, PathBuf), FileSnapshot>,
-    invocations: Vec<(String, (String, String))>,
-}
-
 /// Per-task snapshots of files that have been read.
 #[derive(Default)]
 pub struct ReadLedger {
-    state: Mutex<ReadLedgerState>,
+    entries: Mutex<std::collections::HashMap<(String, PathBuf), FileSnapshot>>,
 }
 
 impl ReadLedger {
-    /// Attach permission-bound metadata for the duration of a registered tool call.
-    pub fn begin_invocation(
-        &self,
-        tool_call_id: impl Into<String>,
-        approval_digest: impl Into<String>,
-    ) -> impl Drop + '_ {
-        let scope_id = new_tool_id();
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invocations
-            .push((
-                scope_id.clone(),
-                (tool_call_id.into(), approval_digest.into()),
-            ));
-        InvocationScope {
-            ledger: self,
-            scope_id,
-        }
-    }
-
-    /// Return metadata for the currently running registered tool call.
-    pub fn current_invocation(&self) -> Option<(String, String)> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invocations
-            .last()
-            .map(|(_, invocation)| invocation.clone())
-    }
-
     /// Record the version of a file observed by a read operation.
     pub fn record(
         &self,
@@ -313,29 +276,26 @@ impl ReadLedger {
     }
 
     fn insert_snapshot(&self, task_id: &str, path: &Path, snapshot: FileSnapshot) {
-        self.state
+        self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
             .insert((task_id.to_owned(), path.to_path_buf()), snapshot);
     }
 
     /// Return the snapshot recorded for a task and normalized path.
     pub fn get(&self, task_id: &str, path: &Path) -> Option<FileSnapshot> {
-        self.state
+        self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
             .get(&(task_id.to_owned(), path.to_path_buf()))
             .cloned()
     }
 
     /// Remove the read snapshot for a path after it has been moved away.
     pub fn remove(&self, task_id: &str, path: &Path) {
-        self.state
+        self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
             .remove(&(task_id.to_owned(), path.to_path_buf()));
     }
 }
@@ -376,23 +336,6 @@ where
         mtime_unix_nanos,
         len,
     })
-}
-
-/// Clears one active invocation record when its tool call leaves scope.
-pub struct InvocationScope<'a> {
-    ledger: &'a ReadLedger,
-    scope_id: String,
-}
-
-impl Drop for InvocationScope<'_> {
-    fn drop(&mut self) {
-        self.ledger
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invocations
-            .retain(|(scope_id, _)| scope_id != &self.scope_id);
-    }
 }
 
 /// Per-task cancellation signal, built on `tokio::sync::watch`.

@@ -1,4 +1,4 @@
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File as CapFile, Metadata, OpenOptions, Permissions};
 use cap_std::time::SystemTime as CapSystemTime;
 use serde_json::{Value, json};
-use thalion_core::permission::{is_sensitive_path, normalize_path};
+use thalion_core::permission::is_sensitive_path;
 use thalion_core::tool::{
     AccessKind, AccessRequest, CheckpointOp, Effect, EffectState, EffectTarget, FileSnapshot,
     Intent, Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex, snapshot_reader,
@@ -159,19 +159,14 @@ impl<'a> WorkspaceFs<'a> {
         parent.create_dir(file_name)
     }
 
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        let (parent, file_name) = self.parent_and_name(path)?;
-        parent.remove_file(file_name)
-    }
-
     fn atomic_write(
         &self,
         path: &Path,
         bytes: &[u8],
         permissions: Option<Permissions>,
-        replace_existing: bool,
+        expected: Option<&FileSnapshot>,
     ) -> io::Result<()> {
-        self.atomic_write_with(path, permissions, replace_existing, |temporary| {
+        self.atomic_write_with(path, permissions, expected, |temporary| {
             temporary.write_all(bytes)
         })
     }
@@ -180,7 +175,7 @@ impl<'a> WorkspaceFs<'a> {
         &self,
         path: &Path,
         permissions: Option<Permissions>,
-        replace_existing: bool,
+        expected: Option<&FileSnapshot>,
         write_bytes: F,
     ) -> io::Result<()>
     where
@@ -198,7 +193,8 @@ impl<'a> WorkspaceFs<'a> {
                 temporary.set_permissions(permissions)?;
             }
             temporary.sync_all()?;
-            if replace_existing {
+            if let Some(expected) = expected {
+                verify_write_target(&parent, &file_name, expected)?;
                 parent.rename(&temporary_name, &parent, file_name)
             } else {
                 parent.hard_link(&temporary_name, &parent, file_name)?;
@@ -207,34 +203,6 @@ impl<'a> WorkspaceFs<'a> {
             }
         })();
         drop(temporary);
-        if result.is_err() {
-            let _ = parent.remove_file(&temporary_name);
-        }
-        result
-    }
-
-    fn copy_atomically_noclobber<R: Read>(
-        &self,
-        path: &Path,
-        mut source: R,
-        permissions: Option<Permissions>,
-    ) -> io::Result<()> {
-        let (parent, file_name) = self.parent_and_name(path)?;
-        let temporary_name = format!(".thalion-move-{}", new_tool_id());
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        let mut temporary = parent.open_with(&temporary_name, &options)?;
-
-        let result = (|| {
-            io::copy(&mut source, &mut temporary)?;
-            if let Some(permissions) = permissions {
-                temporary.set_permissions(permissions)?;
-            }
-            temporary.sync_all()?;
-            parent.hard_link(&temporary_name, &parent, file_name)?;
-            let _ = parent.remove_file(&temporary_name);
-            Ok(())
-        })();
         if result.is_err() {
             let _ = parent.remove_file(&temporary_name);
         }
@@ -249,7 +217,7 @@ pub fn register_file_tools(registry: &mut ToolRegistry) -> Result<(), String> {
     registry.register(Arc::new(MoveFilesTool))?;
     registry.register(Arc::new(WriteFileTool))?;
     registry.register(Arc::new(EditFileTool))?;
-    registry.register_hidden_until_artifact(Arc::new(ReadArtifactTool {
+    registry.register_artifact_reader(Arc::new(ReadArtifactTool {
         artifacts: registry.artifacts(),
     }))?;
     Ok(())
@@ -285,7 +253,7 @@ impl Tool for ReadFileTool {
             return error(ToolErrorCode::Cancelled, "File read was cancelled.");
         }
         let workspace = WorkspaceFs::new(ctx);
-        let path = match resolve_path(&workspace, required_string(&args, "path"), false) {
+        let path = match approved_file_path(&workspace, 0, required_string(&args, "path"), false) {
             Ok(path) => path,
             Err(result) => return result,
         };
@@ -361,7 +329,7 @@ impl Tool for ListDirTool {
             return error(ToolErrorCode::Cancelled, "Directory listing was cancelled.");
         }
         let workspace = WorkspaceFs::new(ctx);
-        let path = match resolve_path(&workspace, required_string(&args, "path"), false) {
+        let path = match approved_file_path(&workspace, 0, required_string(&args, "path"), false) {
             Ok(path) => path,
             Err(result) => return result,
         };
@@ -417,7 +385,7 @@ impl Tool for WriteFileTool {
             return error(ToolErrorCode::Cancelled, "File write was cancelled.");
         }
         let workspace = WorkspaceFs::new(ctx);
-        let path = match resolve_path(&workspace, required_string(&args, "path"), true) {
+        let path = match approved_file_path(&workspace, 0, required_string(&args, "path"), true) {
             Ok(path) => path,
             Err(result) => return result,
         };
@@ -503,7 +471,7 @@ impl Tool for EditFileTool {
             return error(ToolErrorCode::Cancelled, "File edit was cancelled.");
         }
         let workspace = WorkspaceFs::new(ctx);
-        let path = match resolve_path(&workspace, required_string(&args, "path"), true) {
+        let path = match approved_file_path(&workspace, 0, required_string(&args, "path"), true) {
             Ok(path) => path,
             Err(result) => return result,
         };
@@ -707,11 +675,21 @@ impl Tool for MoveFilesTool {
             .unwrap_or_default();
         let mut resolved = Vec::with_capacity(movements.len());
         for (index, movement) in movements.iter().enumerate() {
-            let from = match resolve_path(&workspace, required_string(movement, "from"), false) {
+            let from = match approved_file_path(
+                &workspace,
+                2 * index,
+                required_string(movement, "from"),
+                false,
+            ) {
                 Ok(path) => path,
                 Err(result) => return with_context(result, &format!("moves[{index}].from")),
             };
-            let to = match resolve_path(&workspace, required_string(movement, "to"), true) {
+            let to = match approved_file_path(
+                &workspace,
+                2 * index + 1,
+                required_string(movement, "to"),
+                true,
+            ) {
                 Ok(path) => path,
                 Err(result) => return with_context(result, &format!("moves[{index}].to")),
             };
@@ -736,18 +714,19 @@ impl Tool for MoveFilesTool {
                 Ok(false) => {}
                 Err(error) => return io_error(error, to),
             }
-            let metadata = match workspace.metadata(from) {
-                Ok(metadata) => metadata,
+            let (snapshot, metadata) = match workspace.open(from).and_then(|file| {
+                let metadata = file.metadata()?;
+                if !metadata.is_file() {
+                    return Err(io::Error::other("only regular files can be moved"));
+                }
+                let snapshot = snapshot_reader(file, modified_time(&metadata), |_| {})?;
+                Ok((snapshot, metadata))
+            }) {
+                Ok(source) => source,
                 Err(error) => return io_error(error, from),
             };
-            let source = match workspace
-                .open(from)
-                .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
-            {
-                Ok(snapshot) => snapshot,
-                Err(error) => return io_error(error, from),
-            };
-            sources.push((from.clone(), source, metadata));
+            let staging = from.with_file_name(format!(".thalion-move-{}", new_tool_id()));
+            sources.push((from.clone(), snapshot, metadata, staging));
             targets.push(to.clone());
         }
 
@@ -759,7 +738,7 @@ impl Tool for MoveFilesTool {
         let mut target_effects = sources
             .iter()
             .zip(&targets)
-            .flat_map(|((from, snapshot, _), to)| {
+            .flat_map(|((from, snapshot, _, staging), to)| {
                 [
                     EffectTarget {
                         path: from.clone(),
@@ -771,6 +750,11 @@ impl Tool for MoveFilesTool {
                         before_sha256: None,
                         after_sha256: None,
                     },
+                    EffectTarget {
+                        path: staging.join(STAGED_ENTRY),
+                        before_sha256: None,
+                        after_sha256: None,
+                    },
                 ]
             })
             .collect::<Vec<_>>();
@@ -779,7 +763,7 @@ impl Tool for MoveFilesTool {
             before_sha256: None,
             after_sha256: None,
         }));
-        for (from, _, _) in &sources {
+        for (from, _, _, _) in &sources {
             if let Err(checkpoint_error) =
                 ctx.checkpoints
                     .checkpoint(&ctx.task_id, from, CheckpointOp::Move)
@@ -812,7 +796,7 @@ impl Tool for MoveFilesTool {
                 );
             }
         }
-        let Some(invocation) = ctx.ledger.current_invocation() else {
+        let Some(invocation) = crate::registry::invocation_identity() else {
             return error(
                 ToolErrorCode::PermissionDenied,
                 "Tool invocation was not authorized.",
@@ -834,7 +818,8 @@ impl Tool for MoveFilesTool {
         let mut moved = Vec::new();
         let mut failures = Vec::new();
         let mut created_directories = Vec::new();
-        for ((from, snapshot, metadata), to) in sources.iter().zip(&targets) {
+        let mut partial_targets = Vec::new();
+        for ((from, snapshot, metadata, staging), to) in sources.iter().zip(&targets) {
             if ctx.cancel.is_cancelled() {
                 failures.push(format!("{}: cancelled", from.display()));
                 break;
@@ -855,30 +840,21 @@ impl Tool for MoveFilesTool {
                     continue;
                 }
             }
-            let current = match workspace.metadata(from).and_then(|metadata| {
-                workspace
-                    .open(from)
-                    .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
-            }) {
-                Ok(current) => current,
-                Err(error) => {
-                    failures.push(format!("{}: {error}", from.display()));
-                    continue;
-                }
-            };
-            if &current != snapshot {
-                failures.push(format!(
-                    "{}: conflict, source changed during move",
-                    from.display()
-                ));
-                continue;
-            }
-            match move_preserving_permissions(&workspace, from, to, metadata, snapshot) {
+            match move_preserving_permissions(&workspace, from, to, metadata, snapshot, staging) {
                 Ok(()) => moved.push((from.clone(), to.clone(), snapshot.clone())),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(MoveFailure::Unchanged(error))
+                    if error.kind() == io::ErrorKind::AlreadyExists =>
+                {
                     skipped.push((from.clone(), to.clone()));
                 }
-                Err(error) => failures.push(format!("{}: {error}", to.display())),
+                Err(MoveFailure::Unchanged(error)) => {
+                    failures.push(format!("{}: {error}", to.display()))
+                }
+                Err(MoveFailure::Partial { message, targets }) => {
+                    ctx.ledger.remove(&ctx.task_id, from);
+                    partial_targets.extend(targets);
+                    failures.push(format!("{}: {message}", to.display()));
+                }
             }
         }
         let effect_targets = moved
@@ -898,7 +874,9 @@ impl Tool for MoveFilesTool {
                 ]
             })
             .collect::<Vec<_>>();
+        let has_partial = !partial_targets.is_empty();
         let mut effect_targets = effect_targets;
+        effect_targets.extend(partial_targets);
         effect_targets.extend(created_directories.iter().map(|path| EffectTarget {
             path: path.clone(),
             before_sha256: None,
@@ -907,7 +885,7 @@ impl Tool for MoveFilesTool {
         let state =
             if moved.len() == resolved.len() && created_directories.len() == directories.len() {
                 EffectState::Applied
-            } else if moved.is_empty() && created_directories.is_empty() {
+            } else if !has_partial && moved.is_empty() && created_directories.is_empty() {
                 EffectState::NoneApplied
             } else {
                 EffectState::Partial
@@ -990,6 +968,7 @@ fn append_directory_entries(
         let name = child.file_name();
         let relative_path = display_path.join(&name);
         let file_type = child.file_type()?;
+        let sensitive = is_sensitive_path(&relative_path);
         if entries.len() == MAX_DIRECTORY_ENTRIES {
             *omitted += 1;
         } else {
@@ -1001,13 +980,13 @@ fn append_directory_entries(
                 "file"
             };
             let relative = relative_path.to_string_lossy();
-            if is_sensitive_path(&relative_path) {
+            if sensitive {
                 entries.push(format!("{relative} [{kind}, sensitive]"));
             } else {
                 entries.push(format!("{relative} [{kind}]"));
             }
         }
-        if file_type.is_dir() && level < max_depth {
+        if file_type.is_dir() && !sensitive && level < max_depth {
             let child_path = directory.join(name);
             append_directory_entries(
                 workspace,
@@ -1023,8 +1002,9 @@ fn append_directory_entries(
     Ok(())
 }
 
-fn resolve_path(
+fn approved_file_path(
     workspace: &WorkspaceFs<'_>,
+    index: usize,
     raw: &str,
     allow_missing: bool,
 ) -> Result<PathBuf, ToolResult> {
@@ -1035,10 +1015,10 @@ fn resolve_path(
             "Sensitive paths are not available to file tools.",
         ));
     }
-    let normalized = normalize_path(requested, workspace.root_path()).ok_or_else(|| {
+    let normalized = crate::registry::approved_path(index).ok_or_else(|| {
         error(
-            ToolErrorCode::NotFound,
-            format!("Path could not be resolved: {raw}"),
+            ToolErrorCode::PermissionDenied,
+            "No authorized path for this file operation.",
         )
     })?;
     if !normalized.starts_with(workspace.root_path()) {
@@ -1331,6 +1311,32 @@ fn read_existing(
     Ok(Some((bytes, metadata)))
 }
 
+// Compare through the same pinned parent used for the subsequent rename.
+fn verify_write_target(parent: &Dir, name: &Path, expected: &FileSnapshot) -> io::Result<()> {
+    let conflict = || io::Error::new(io::ErrorKind::AlreadyExists, "write target changed");
+    let metadata = match parent.symlink_metadata(name) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(conflict()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.len() != expected.len {
+        return Err(conflict());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let file = match parent.open_with(name, &options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(conflict()),
+        Err(error) => return Err(error),
+    };
+    let modified = modified_time(&file.metadata()?);
+    let current = snapshot_reader(file.take(expected.len + 1), modified, |_| {})?;
+    if current != *expected {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
 fn modified_time(metadata: &Metadata) -> Option<std::time::SystemTime> {
     metadata.modified().ok().map(CapSystemTime::into_std)
 }
@@ -1373,7 +1379,7 @@ fn persist_write(
             "Write content exceeds the 10 MB file limit.",
         ));
     }
-    let Some((tool_call_id, approval_digest)) = ctx.ledger.current_invocation() else {
+    let Some((tool_call_id, approval_digest)) = crate::registry::invocation_identity() else {
         return Err(error(
             ToolErrorCode::PermissionDenied,
             "Tool invocation was not authorized.",
@@ -1411,39 +1417,17 @@ fn persist_write(
                 format!("Could not record the intended write: {checkpoint_error}"),
             )
         })?;
-    let current = match read_existing(workspace, path) {
-        Ok(current) => current,
-        Err(result) => {
-            record_no_effect(ctx, &tool_call_id, path, before_hash.clone());
-            return Err(result);
-        }
-    };
-    let unchanged = match (&expected, &current) {
-        (Some(expected), Some((bytes, metadata))) => {
-            let current = FileSnapshot::from_bytes(bytes, modified_time(metadata));
-            expected == &current
-        }
-        (None, None) => true,
-        _ => false,
-    };
-    if !unchanged {
-        record_no_effect(ctx, &tool_call_id, path, before_hash.clone());
-        return Err(error(
-            ToolErrorCode::Conflict,
-            "File changed during authorization. Read it again before writing.",
-        ));
-    }
     if ctx.cancel.is_cancelled() {
         record_no_effect(ctx, &tool_call_id, path, before_hash.clone());
         return Err(error(ToolErrorCode::Cancelled, "File write was cancelled."));
     }
-    let write_result = workspace.atomic_write(path, bytes, permissions, before_hash.is_some());
+    let write_result = workspace.atomic_write(path, bytes, permissions, expected.as_ref());
     if let Err(write_error) = write_result {
         record_no_effect(ctx, &tool_call_id, path, before_hash);
         if write_error.kind() == io::ErrorKind::AlreadyExists {
             return Err(error(
                 ToolErrorCode::Conflict,
-                "A file appeared at the target path during the write.",
+                "File changed during the write. Read it again before writing.",
             ));
         }
         return Err(io_error(write_error, path));
@@ -1550,57 +1534,8 @@ fn create_missing_directories(
     Ok(())
 }
 
-fn move_preserving_permissions(
-    workspace: &WorkspaceFs<'_>,
-    from: &Path,
-    to: &Path,
-    metadata: &Metadata,
-    expected: &FileSnapshot,
-) -> io::Result<()> {
-    let mut source = workspace.open(from)?;
-    let source_metadata = source.metadata()?;
-    let source_snapshot =
-        snapshot_reader(source.try_clone()?, modified_time(&source_metadata), |_| {})?;
-    if &source_snapshot != expected {
-        return Err(io::Error::other("source changed during move"));
-    }
-    source.seek(SeekFrom::Start(0))?;
-
-    workspace.copy_atomically_noclobber(to, source, Some(metadata.permissions()))?;
-
-    let target_snapshot = workspace.metadata(to).and_then(|metadata| {
-        workspace
-            .open(to)
-            .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
-    });
-    if !matches!(
-        &target_snapshot,
-        Ok(snapshot) if snapshot.sha256 == expected.sha256 && snapshot.len == expected.len
-    ) {
-        let _ = workspace.remove_file(to);
-        return Err(target_snapshot
-            .err()
-            .unwrap_or_else(|| io::Error::other("source changed during move")));
-    }
-
-    let current_source = workspace.metadata(from).and_then(|metadata| {
-        workspace
-            .open(from)
-            .and_then(|file| snapshot_reader(file, modified_time(&metadata), |_| {}))
-    });
-    if !matches!(&current_source, Ok(snapshot) if snapshot == expected) {
-        let _ = workspace.remove_file(to);
-        return Err(current_source
-            .err()
-            .unwrap_or_else(|| io::Error::other("source changed during move")));
-    }
-
-    if let Err(error) = workspace.remove_file(from) {
-        let _ = workspace.remove_file(to);
-        return Err(error);
-    }
-    Ok(())
-}
+mod movement;
+use movement::{MoveFailure, STAGED_ENTRY, move_preserving_permissions};
 
 fn success(content: String) -> ToolResult {
     ToolResult {
@@ -1641,7 +1576,7 @@ fn with_context(mut result: ToolResult, context: &str) -> ToolResult {
     result
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod path_security_tests {
     use std::fs;
     use std::io::Write;
@@ -1650,8 +1585,10 @@ mod path_security_tests {
     use cap_std::{ambient_authority, fs::Dir};
     use tempfile::tempdir;
     use thalion_core::permission::normalize_path;
+    #[cfg(unix)]
     use thalion_core::tool::ToolErrorCode;
 
+    #[cfg(unix)]
     #[test]
     fn workspace_capability_blocks_a_replaced_parent_symlink() {
         use std::os::unix::fs::symlink;
@@ -1694,15 +1631,12 @@ mod path_security_tests {
             error.content
         );
         assert!(
-            workspace_fs
-                .root
-                .read_dir(workspace_fs.relative_path(&resolved_parent).unwrap())
-                .is_err(),
+            workspace_fs.open_dir(&resolved_parent).is_err(),
             "directory listing must stay under the workspace root"
         );
         assert!(
             workspace_fs
-                .atomic_write(&resolved, b"replacement", None, true)
+                .atomic_write(&resolved, b"replacement", None, Some(&original_snapshot))
                 .is_err(),
             "atomic writes must stay under the workspace root"
         );
@@ -1712,6 +1646,7 @@ mod path_security_tests {
             &workspace.path().join("moved.txt"),
             &original_metadata,
             &original_snapshot,
+            &workspace.path().join(".thalion-test-stage"),
         );
         assert!(
             moved.is_err(),
@@ -1724,6 +1659,7 @@ mod path_security_tests {
         assert!(!workspace.path().join("moved.txt").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn workspace_capability_blocks_a_replaced_file_symlink_to_sensitive_data() {
         use std::os::unix::fs::symlink;
@@ -1758,8 +1694,9 @@ mod path_security_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn atomic_write_replaces_a_racing_final_symlink_without_following_it() {
+    fn atomic_write_refuses_a_changed_final_symlink() {
         use std::os::unix::fs::symlink;
 
         let workspace = tempdir().unwrap();
@@ -1775,17 +1712,20 @@ mod path_security_tests {
             root_path: &root_path,
         };
 
-        let write = workspace_fs.atomic_write_with(&resolved, None, true, |temporary| {
+        let expected = super::FileSnapshot::from_bytes(
+            b"original contents",
+            super::modified_time(&workspace_fs.metadata(&resolved).unwrap()),
+        );
+        let write = workspace_fs.atomic_write_with(&resolved, None, Some(&expected), |temporary| {
             temporary.write_all(b"replacement contents")?;
             fs::remove_file(&target)?;
             symlink(".env", &target)?;
             Ok(())
         });
 
-        assert!(write.is_ok());
-        assert_eq!(fs::read(&target).unwrap(), b"replacement contents");
+        assert!(write.is_err());
         assert!(
-            !fs::symlink_metadata(&target)
+            fs::symlink_metadata(&target)
                 .unwrap()
                 .file_type()
                 .is_symlink()
@@ -1793,6 +1733,34 @@ mod path_security_tests {
         assert_eq!(fs::read(&sensitive).unwrap(), b"secret marker");
     }
 
+    #[test]
+    fn atomic_write_detects_a_regular_file_change_before_rename() {
+        let workspace = tempdir().unwrap();
+        let target = workspace.path().join("document.txt");
+        fs::write(&target, b"original contents").unwrap();
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let resolved = normalize_path(Path::new("document.txt"), &root_path).unwrap();
+        let root = Dir::open_ambient_dir(workspace.path(), ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+
+        let expected = super::FileSnapshot::from_bytes(
+            b"original contents",
+            super::modified_time(&workspace_fs.metadata(&resolved).unwrap()),
+        );
+        let write = workspace_fs.atomic_write_with(&resolved, None, Some(&expected), |temporary| {
+            temporary.write_all(b"replacement contents")?;
+            fs::write(&target, b"concurrent user contents")?;
+            Ok(())
+        });
+
+        assert_eq!(write.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"concurrent user contents");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn move_does_not_import_a_source_symlink_replaced_after_snapshot() {
         use std::os::unix::fs::symlink;
@@ -1827,6 +1795,7 @@ mod path_security_tests {
             &resolved_target,
             &metadata,
             &snapshot,
+            &workspace.path().join(".thalion-test-stage"),
         );
 
         assert!(moved.is_err());
@@ -1844,6 +1813,7 @@ mod path_security_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn workspace_capability_blocks_a_replaced_parent_symlink_to_sensitive_directory() {
         use std::os::unix::fs::symlink;
@@ -1875,6 +1845,28 @@ mod path_security_tests {
     }
 
     #[test]
+    fn atomic_create_does_not_replace_a_file_created_at_the_same_path() {
+        let workspace = tempdir().unwrap();
+        let root_path = normalize_path(workspace.path(), workspace.path()).unwrap();
+        let target = root_path.join("created.txt");
+        let root = Dir::open_ambient_dir(&root_path, ambient_authority()).unwrap();
+        let workspace_fs = super::WorkspaceFs {
+            root: &root,
+            root_path: &root_path,
+        };
+        let result = workspace_fs.atomic_write_with(&target, None, None, |temporary| {
+            temporary.write_all(b"tool output")?;
+            fs::write(&target, b"concurrent file")
+        });
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(target).unwrap(), b"concurrent file");
+        assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn failed_atomic_write_keeps_the_original_file_and_cleans_up_temporary_file() {
         let workspace = tempdir().unwrap();
         let target = workspace.path().join("document.txt");
@@ -1887,7 +1879,11 @@ mod path_security_tests {
             root_path: &root_path,
         };
 
-        let write = workspace_fs.atomic_write_with(&resolved, None, true, |temporary| {
+        let expected = super::FileSnapshot::from_bytes(
+            b"original contents",
+            super::modified_time(&workspace_fs.metadata(&resolved).unwrap()),
+        );
+        let write = workspace_fs.atomic_write_with(&resolved, None, Some(&expected), |temporary| {
             temporary.write_all(b"partial replacement")?;
             Err(std::io::Error::other("injected write failure"))
         });
