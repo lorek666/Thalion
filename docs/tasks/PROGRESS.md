@@ -26,7 +26,7 @@ M1 已开始实施。M1-T01、M1-T19、M1-T02 已交付；当前下一项为 M1-
 |---|---|---|---|---|
 | M1-T01 | 模型能力表：数据、优先级、用户覆盖接口 | 无 | 无 | 已完成，PR #12 已合并 |
 | M1-T02 | 四项自检与连接测试的共享编排 | T01、T19 | 无 | 已完成，PR #20 已合并 |
-| M1-T02a | Provider 用量字段可选化与事件 v2 | T02 | M0-T07、M0-T08 | 当前待派发 |
+| M1-T02a | Provider 用量字段可选化与事件 v2 | T02 | M0-T07、M0-T08 | 已派发给 DeepSeek 窗口，等待完整回报 |
 | M1-T03 | Anthropic 官方 Provider | T01、T02、T02a | 无 | 等待 T02a |
 | M1-T04 | Gemini 官方 Provider | T01、T02、T02a | 无 | 等待 T02a 和 T03 |
 | M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 未开始 |
@@ -66,7 +66,7 @@ Astra 独立运行 fmt、全目标 build、Clippy、workspace tests（252 通过
 按授权裁定 D13 为用量字段可选、`usage_recorded` v2 且兼容 v1，并明确预算在计数不完整时不伪造零值或估值。D24 采用 M1 不实现 thinking、图片与 PDF 输入，能力表仍记录对应能力。为隔离核心类型、事件版本和循环预算变更，新增前置任务 M1-T02a，再开始 M1-T03。
 
 ## 交接
-下一项 M1-T02a 将派发给现有“deepseek开发”窗口，使用基线 `c1897b9ad49884bcad8620be6ae5a7a80d98c3f9`、分支 `m1/t02a-usage-v2`、worktree `work/m1-t02a-usage-v2`。完成后立即交给现有“Astra复审”窗口独立复审与交付。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
+M1-T02a 已派发给现有“deepseek开发”窗口，使用基线 `c1897b9ad49884bcad8620be6ae5a7a80d98c3f9`、分支 `m1/t02a-usage-v2`、worktree `work/m1-t02a-usage-v2`。等待完整回报后立即交给现有“Astra复审”窗口独立复审与交付。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
 
