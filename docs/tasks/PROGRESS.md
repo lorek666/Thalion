@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M1
-当前优先事项：M1-T03 Anthropic 官方 Provider。已派发给现有 DeepSeek 开发窗口，等待完整回报；M1-T02a 已独立复审并 squash 合并为 `ac06e448a938d413204c0efe872de6dbe1ef777f`，T03 的前置依赖已满足。
+当前优先事项：M1-T03 Anthropic 官方 Provider。开发已完成，PR #22 已交现有 Astra 复审窗口独立复审；M1-T02a 已独立复审并 squash 合并为 `ac06e448a938d413204c0efe872de6dbe1ef777f`，T03 的前置依赖已满足。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -27,7 +27,7 @@ M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a 已交付；当前下一
 | M1-T01 | 模型能力表：数据、优先级、用户覆盖接口 | 无 | 无 | 已完成，PR #12 已合并 |
 | M1-T02 | 四项自检与连接测试的共享编排 | T01、T19 | 无 | 已完成，PR #20 已合并 |
 | M1-T02a | Provider 用量字段可选化与事件 v2 | T02 | M0-T07、M0-T08 | 已完成，PR #21 已合并为 `ac06e44` |
-| M1-T03 | Anthropic 官方 Provider | T01、T02、T02a | 无 | 已派发，开发中 |
+| M1-T03 | Anthropic 官方 Provider | T01、T02、T02a | 无 | 开发完成，PR #22 复审中 |
 | M1-T04 | Gemini 官方 Provider | T01、T02、T02a | 无 | 等待 T03 |
 | M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 未开始 |
 | M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 未开始 |
@@ -72,7 +72,7 @@ Astra 独立运行 fmt、全目标 build、Clippy、workspace tests（252 通过
 Astra 环境未安装 `gitleaks`，本机秘密扫描未能运行；PR 与 main CI 的 secrets job 均通过。T02a 的开发 worktree 与 Astra 复审 worktree 已清理，根目录 main 干净并停在 `ac06e44`。
 
 ## 交接
-M1-T03 Anthropic 官方 Provider 已派发给现有 DeepSeek 开发窗口，基线 `ac06e448a938d413204c0efe872de6dbe1ef777f`，分支 `m1/t03-anthropic-provider`、worktree `work/m1-t03-anthropic-provider`。等待完整回报后立即交给现有 Astra 复审窗口，不在总控重复复审。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
+M1-T03 的分支 `m1/t03-anthropic-provider` 从基线 `ac06e448a938d413204c0efe872de6dbe1ef777f` 开发，head `8abd1530c3c58f9999aac8cb043cd328f7e7df23`，PR [#22](https://github.com/lorek666/Thalion/pull/22) 已交给现有 Astra 复审窗口独立复审、按授权修复明确问题并合并。PR CI run `47863042389` 报告 9/9 通过；合并前不勾选 T03 验收，不派发 T04。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
 
