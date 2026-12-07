@@ -5,12 +5,13 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use thalion_core::tool::{AccessKind, AccessRequest, Tool, ToolCtx, ToolResult};
 
+#[cfg(target_os = "macos")]
+use thalion_core::telemetry::redact;
+
 use crate::registry::{ToolRegistry, error_result};
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
-mod redaction;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::resolve_program;
 
@@ -72,7 +73,7 @@ impl Tool for RunCommandTool {
         return macos::run(&self.launcher, &self.runtime, args, ctx)
             .await
             .map(|result| ToolResult {
-                content: redaction::redact(result.content),
+                content: redact(&result.content, &ctx.workspace),
                 ..result
             })
             .unwrap_or_else(|(code, message)| error_result(code, message.to_owned()));

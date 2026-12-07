@@ -353,7 +353,17 @@ mod macos {
                 ]))
                 .await?;
             assert!(!result.is_error, "{result:?}");
-            assert_eq!(result.content, format!("exit_code: {code}\n{diagnostic}"));
+            assert!(!result.content.contains("/nonexistent-thalion-test-command"));
+            if diagnostic.contains("/nonexistent-thalion-test-command") {
+                assert!(result.content.contains("execvp() of '<outside>'"));
+            }
+            assert_eq!(
+                result.content,
+                format!(
+                    "exit_code: {code}\n{}",
+                    diagnostic.replace("/nonexistent-thalion-test-command", "<outside>")
+                )
+            );
         }
         Ok(())
     }
@@ -473,23 +483,45 @@ mod macos {
             .lines()
             .filter_map(|line| line.split_once('='))
             .collect();
-        assert_eq!(
-            variables.remove("PATH"),
-            Some("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin")
-        );
-        assert_eq!(variables.remove("TERM"), Some("dumb"));
-        let home = variables
-            .remove("HOME")
-            .ok_or_else(|| io::Error::other("missing isolated HOME"))?;
-        assert_eq!(variables.remove("TMPDIR"), Some(home));
-        let sandbox_root = fixture.home.path().canonicalize()?.join("sandbox");
-        let task_home = Path::new(home);
-        assert_eq!(task_home, sandbox_root.join(&fixture.ctx.task_id));
-        assert!(!task_home.exists());
+        let mut expected_names = vec!["HOME", "PATH", "TERM", "TMPDIR"];
         for name in ["LANG", "LC_ALL"] {
-            assert_eq!(variables.remove(name), std::env::var(name).ok().as_deref());
+            if std::env::var(name).is_ok() {
+                expected_names.push(name);
+            }
         }
+        expected_names.sort_unstable();
+        assert_eq!(
+            variables.keys().copied().collect::<Vec<_>>(),
+            expected_names
+        );
+        assert!(variables.values().all(|value| *value == "[REDACTED]"));
         assert!(!variables.contains_key(MARKER));
+
+        let sandbox_root = fixture.home.path().canonicalize()?.join("sandbox");
+        let task_home = sandbox_root.join(&fixture.ctx.task_id);
+        assert!(!task_home.exists());
+        let expected_home = task_home
+            .to_str()
+            .ok_or_else(|| io::Error::other("isolated HOME is not UTF-8"))?;
+        let expected_lang = std::env::var("LANG").unwrap_or_default();
+        let expected_lc_all = std::env::var("LC_ALL").unwrap_or_default();
+        let checks = r#"[[ "$PATH" == "$1" && "$TERM" == "dumb" && "$HOME" == "$2" && "$TMPDIR" == "$HOME" && "${LANG-}" == "$3" && "${LC_ALL-}" == "$4" && "${THALION_COMMAND_TEST_FAKE_KEY+x}" == "" ]] && printf 'environment-allowlist-ok\n'"#;
+        let checked = fixture
+            .run(command(&[
+                "/bin/bash",
+                "-c",
+                checks,
+                "test",
+                "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+                expected_home,
+                &expected_lang,
+                &expected_lc_all,
+            ]))
+            .await?;
+        assert_eq!(checked.content, "exit_code: 0\nenvironment-allowlist-ok\n");
+        for name in expected_names {
+            assert_eq!(variables.remove(name), Some("[REDACTED]"));
+        }
         assert!(variables.is_empty());
         Ok(())
     }
