@@ -21,8 +21,9 @@ pub struct ModelCapabilities {
 
 pub enum StreamEvent { TextDelta(String), ToolCall(ToolCall), Usage(Usage), Done(StopReason) }
 
-pub struct Usage { pub input: u64, pub cached_input: u64, pub cache_write_input: u64,
-                   pub output: u64, pub reasoning_output: u64, pub total: Option<u64> }
+pub struct Usage { pub input: Option<u64>, pub cached_input: Option<u64>,
+                   pub cache_write_input: Option<u64>, pub output: Option<u64>,
+                   pub reasoning_output: Option<u64>, pub total: Option<u64> }
 
 pub enum ProviderError { BadUrl, InvalidKey, InsufficientBalance, RateLimited, Timeout,
                          Unsupported(String), Http(u16, String), Network(String),
@@ -67,7 +68,7 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 
 `Provider::stream` 继续使用上面的签名。Provider 在可重试的错误上有服务端等待提示，或需要声明本次超时、网络故障发生在可安全重发的阶段时，使用一层 `Retryable`。`source` 保留原错误分类及原有 `Http` 状态码，事件的 `ProviderErrorKind` 与用户提示均取原类别。`retry_after` 只携带解析后的时长。Provider 负责判断传输阶段，Agent 循环负责调度。可重试条件和时间边界见[循环规格](../spec/agent-loop.md#重试)。
 
-`Usage.total` 保存 Provider 实报的总 token 数。OpenAI 兼容接口的 JSON 回复与 SSE 用量块均取自 `usage.total_tokens`。显式 `0` 保留为 `Some(0)`，缺失或 `null` 读作 `None`。`UsageRecorded` 通过展平 `usage` 输出原有的顶层 `total`，Rust 结构只保留 `Usage.total` 一处来源。有值时顶层只出现一次 `total`，无值时省略。两种旧版 v1 事件均可读回。
+`Usage` 中的计数均表示 Provider 实际报告的值。显式 `0` 保留为 `Some(0)`，缺失或 `null` 读作 `None`，不得将缺失值填成零。OpenAI 兼容接口的 JSON 回复与 SSE 用量块的 `total` 取自 `usage.total_tokens`。`UsageRecorded` 通过展平 `usage` 输出原有的顶层字段，Rust 结构只保留各计数一处来源。新 `usage_recorded` 事件使用 v2，缺失的 Option 字段省略；读取器继续兼容全部 v1 事件，其他未改变结构的事件仍使用 v1。之后持久化到 `usage_records` 时，缺失字段写入 SQL `NULL`。
 
 ## 事件（events 表 payload，serde tag = "type"）
 `session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`

@@ -1,7 +1,7 @@
 # 可观测性规格
 
 ## usage_records
-`id, session_id, task_id, turn, provider, model, input, cached_input, cache_write_input, output, reasoning_output, total, estimated_input, created_at`。provider 未返回的字段存 NULL，不用估算值填充。`turn` 为提议字段，`schema.sql` 尚未包含（见 PROGRESS 待办）。
+`id, session_id, task_id, turn, provider, model, input, cached_input, cache_write_input, output, reasoning_output, total, estimated_input, created_at`。Provider 未返回的字段存 SQL `NULL`，不用估算值填充。新的 `usage_recorded` v2 事件省略未报告的 Option 字段；读取器兼容 v1。`turn` 为提议字段，`schema.sql` 尚未包含（见 PROGRESS 待办）。
 
 ## trace
 - `tracing` span：每次模型调用一个，工具调用为子 span；字段参照 OpenTelemetry GenAI 语义约定：name、start/end、status、error_kind、tokens、cache_hit。
