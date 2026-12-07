@@ -61,8 +61,6 @@ jobs:
       - run: pnpm i18n:check
 
   eval-checks:
-    env:
-      EVAL_PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +77,12 @@ jobs:
       - run: cargo build -p thalion-cli --bins --locked
       - if: runner.os == 'Windows'
         run: python evals/test_checks.py
+        env:
+          EVAL_PYTHON: python
       - if: runner.os != 'Windows'
         run: python3 evals/test_checks.py
+        env:
+          EVAL_PYTHON: python3
       - run: cargo run -p thalion-cli --locked -- eval run evals/tasks --min-pass 0.9
+        env:
+          EVAL_PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
