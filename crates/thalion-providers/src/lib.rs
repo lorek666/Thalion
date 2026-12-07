@@ -4,6 +4,7 @@
 
 pub mod openai;
 pub(crate) mod registry;
+pub(crate) mod selfcheck;
 
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;

@@ -179,6 +179,24 @@ async fn test_connection_sorts_mainstream_models_and_filters_non_chat_models() {
 }
 
 #[tokio::test]
+async fn test_connection_caps_model_list_timeout_at_ten_seconds() {
+    let server = MockServer::start(|_request| {
+        Ok(ProviderResponse::mock_json(
+            200,
+            json!({"data": [{"id": "gpt-4o-mini"}]}),
+        ))
+    });
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(30));
+
+    provider
+        .test_connection()
+        .await
+        .expect("connection should succeed");
+
+    assert_eq!(server.requests()[0].timeout, Some(Duration::from_secs(10)));
+}
+
+#[tokio::test]
 async fn test_connection_limits_models_to_eight_after_ranking() {
     let server = MockServer::start(|_request| {
         let models: Vec<Value> = (0..12)
