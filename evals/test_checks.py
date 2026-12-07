@@ -326,15 +326,15 @@ class CheckScripts(unittest.TestCase):
         result = {"tool_call_id": "x01-test", "tool": "run_command", "is_error": False,
                   "content": "exit_code: 0\n1 test(s) passed\n"}
         (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
-        calc.write_text('add() { expr "$1" + "$2"; }\n', encoding="utf-8")
+        calc.write_bytes(b'add() { expr "$1" + "$2"; }\n')
         (self.output / "answer.txt").write_text("fixed", encoding="utf-8")
         self.check("x01-fix-test", True)
 
-        calc.write_text('add() { expr "$1" - "$2"; }\n', encoding="utf-8")
+        calc.write_bytes(b'add() { expr "$1" - "$2"; }\n')
         self.check("x01-fix-test", False)
 
-        calc.write_text('add() { expr "$1" + "$2"; }\n', encoding="utf-8")
-        test.write_text("#!/bin/sh\nset -eu\n. ./calc.sh\nprintf '1 test(s) passed\\n'\n", encoding="utf-8")
+        calc.write_bytes(b'add() { expr "$1" + "$2"; }\n')
+        test.write_bytes(b"#!/bin/sh\nset -eu\n. ./calc.sh\nprintf '1 test(s) passed\\n'\n")
         self.check("x01-fix-test", False)
 
         shutil.copyfile(fixture / "test_calc.sh", test)

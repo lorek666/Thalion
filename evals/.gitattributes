@@ -1,0 +1,2 @@
+*.sh text eol=lf
+tasks/d01-fix-typos/expected.md text eol=lf
