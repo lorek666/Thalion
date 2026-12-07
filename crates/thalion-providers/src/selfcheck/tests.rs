@@ -39,11 +39,11 @@ fn passing_replies() -> Vec<Reply> {
 fn usage_reply(cached_input: u64) -> Reply {
     Reply::Stream(vec![
         Ok(StreamEvent::Usage(Usage {
-            input: 256,
-            cached_input,
-            cache_write_input: 0,
-            output: 1,
-            reasoning_output: 0,
+            input: Some(256),
+            cached_input: Some(cached_input),
+            cache_write_input: Some(0),
+            output: Some(1),
+            reasoning_output: Some(0),
             total: None,
         })),
         Ok(StreamEvent::Done(StopReason::EndTurn)),

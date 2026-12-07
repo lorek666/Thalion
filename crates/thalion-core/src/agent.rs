@@ -164,14 +164,19 @@ impl<'a> Agent<'a> {
                 duration_ms = model_duration,
             );
             if let Some(usage) = response.usage.take() {
-                let total = usage
-                    .total
-                    .unwrap_or_else(|| usage.input.saturating_add(usage.output));
-                model_span.record("input_tokens", usage.input);
-                model_span.record("output_tokens", usage.output);
-                model_span.record("total_tokens", total);
-                model_span.record("cache_hit", usage.cached_input > 0);
-                tokens = tokens.saturating_add(total);
+                if let Some(input) = usage.input {
+                    model_span.record("input_tokens", input);
+                }
+                if let Some(output) = usage.output {
+                    model_span.record("output_tokens", output);
+                }
+                if let Some(total) = budgeted_tokens(&usage) {
+                    model_span.record("total_tokens", total);
+                    tokens = tokens.saturating_add(total);
+                }
+                if let Some(cached_input) = usage.cached_input {
+                    model_span.record("cache_hit", cached_input > 0);
+                }
                 events.emit(|meta| {
                     Event::UsageRecorded(UsageRecorded {
                         step: steps,
@@ -314,6 +319,15 @@ impl<'a> Agent<'a> {
         };
         finish
     }
+}
+
+fn budgeted_tokens(usage: &crate::provider::Usage) -> Option<u64> {
+    usage.total.or_else(|| {
+        usage
+            .input
+            .zip(usage.output)
+            .map(|(input, output)| input.saturating_add(output))
+    })
 }
 
 fn model_trace_status(result: &Result<StopReason, Stop>) -> (&'static str, &'static str) {

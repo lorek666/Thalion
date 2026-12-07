@@ -1258,28 +1258,23 @@ impl WireUsage {
             input: self
                 .prompt_tokens
                 .or(self.input_tokens)
-                .or_else(|| previous.map(|usage| usage.input))
-                .unwrap_or(0),
+                .or_else(|| previous.and_then(|usage| usage.input)),
             cached_input: prompt_details
                 .cached_tokens
                 .or(self.cache_read_input_tokens)
-                .or_else(|| previous.map(|usage| usage.cached_input))
-                .unwrap_or(0),
+                .or_else(|| previous.and_then(|usage| usage.cached_input)),
             cache_write_input: prompt_details
                 .cache_write_tokens
                 .or(self.cache_creation_input_tokens)
-                .or_else(|| previous.map(|usage| usage.cache_write_input))
-                .unwrap_or(0),
+                .or_else(|| previous.and_then(|usage| usage.cache_write_input)),
             output: self
                 .completion_tokens
                 .or(self.output_tokens)
-                .or_else(|| previous.map(|usage| usage.output))
-                .unwrap_or(0),
+                .or_else(|| previous.and_then(|usage| usage.output)),
             reasoning_output: completion_details
                 .reasoning_tokens
                 .or(self.reasoning_tokens)
-                .or_else(|| previous.map(|usage| usage.reasoning_output))
-                .unwrap_or(0),
+                .or_else(|| previous.and_then(|usage| usage.reasoning_output)),
             total: self
                 .total_tokens
                 .or_else(|| previous.and_then(|usage| usage.total)),

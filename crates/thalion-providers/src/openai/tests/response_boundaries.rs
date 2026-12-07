@@ -102,11 +102,11 @@ async fn partial_sse_usage_updates_only_reported_counts_including_zero() {
     assert_eq!(
         last_usage,
         Some(&Usage {
-            input: 97,
-            output: 0,
-            reasoning_output: 0,
-            cached_input: 0,
-            cache_write_input: 0,
+            input: Some(97),
+            output: Some(0),
+            reasoning_output: None,
+            cached_input: Some(0),
+            cache_write_input: None,
             total: Some(17)
         })
     );
@@ -114,8 +114,8 @@ async fn partial_sse_usage_updates_only_reported_counts_including_zero() {
         events.iter().any(|event| matches!(
             event,
             Ok(StreamEvent::Usage(Usage {
-                input: 97,
-                output: 8,
+                input: Some(97),
+                output: Some(8),
                 ..
             }))
         )),
@@ -125,6 +125,46 @@ async fn partial_sse_usage_updates_only_reported_counts_including_zero() {
         events.last(),
         Some(&Ok(StreamEvent::Done(StopReason::EndTurn)))
     );
+}
+
+#[tokio::test]
+async fn missing_and_null_usage_counts_stay_unknown_in_json_and_sse() {
+    let usage = json!({
+        "prompt_tokens": null,
+        "completion_tokens": 0,
+        "total_tokens": null
+    });
+    for response in [
+        ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],
+            "usage": usage.clone()
+        })),
+        ResponseTemplate::new(200).set_body_raw(
+            data(json!({
+                "choices":[{"delta":{},"finish_reason":"stop"}],
+                "usage": usage
+            })) + done(),
+            "text/event-stream",
+        ),
+    ] {
+        let events = completion(response).await;
+        let reported = events.iter().rev().find_map(|event| match event {
+            Ok(StreamEvent::Usage(usage)) => Some(usage),
+            _ => None,
+        });
+        assert_eq!(
+            reported,
+            Some(&Usage {
+                input: None,
+                cached_input: None,
+                cache_write_input: None,
+                output: Some(0),
+                reasoning_output: None,
+                total: None,
+            }),
+            "{events:?}"
+        );
+    }
 }
 
 #[tokio::test]

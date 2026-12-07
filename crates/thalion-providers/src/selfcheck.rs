@@ -174,7 +174,7 @@ async fn check_prompt_cache(provider: &dyn Provider, model: &str) -> bool {
     }
     sample_usage(provider, model, &prefix)
         .await
-        .is_some_and(|usage| usage.cached_input > 0)
+        .is_some_and(|usage| usage.cached_input.is_some_and(|cached| cached > 0))
 }
 
 async fn sample_usage(provider: &dyn Provider, model: &str, prefix: &str) -> Option<Usage> {

@@ -171,15 +171,18 @@ fn one_of_each_event() -> Vec<Sample> {
                 provider: "relay".to_owned(),
                 model: "m1".to_owned(),
                 usage: Usage {
-                    input: 100,
-                    cached_input: 64,
-                    cache_write_input: 0,
-                    output: 20,
-                    reasoning_output: 0,
+                    input: Some(100),
+                    cached_input: Some(64),
+                    cache_write_input: Some(0),
+                    output: Some(20),
+                    reasoning_output: Some(0),
                     total: Some(120),
                 },
                 estimated_input: Some(110),
-                meta: meta(11),
+                meta: EventMeta {
+                    v: USAGE_RECORDED_VERSION,
+                    ..meta(11)
+                },
             }),
             &[
                 "step",
@@ -362,7 +365,12 @@ fn every_event_round_trips_with_its_type_name_version_and_fields() {
         );
         let recorded = line(event);
         assert_eq!(recorded["type"], *name);
-        assert_eq!(recorded["v"], 1, "{name}");
+        let expected_version = if *name == "usage_recorded" {
+            USAGE_RECORDED_VERSION
+        } else {
+            EVENT_VERSION
+        };
+        assert_eq!(recorded["v"], expected_version, "{name}");
         // The common fields are stored in their documented form, not just round-tripped.
         assert_eq!(recorded["id"], "01ARZ3NDEKTSV4RRFFQ69G5FAV", "{name}");
         assert_eq!(recorded["ts"], "2026-12-05T00:00:00Z", "{name}");
@@ -515,6 +523,92 @@ fn reading_requires_a_known_type_and_the_version_field() {
         serde_json::from_str::<Event>(&text).is_err(),
         "an unknown event type must not be read"
     );
+}
+
+#[test]
+fn only_usage_recorded_uses_payload_version_two() {
+    let mut usage = Event::UsageRecorded(UsageRecorded {
+        step: 1,
+        provider: "mock".to_owned(),
+        model: "fixture".to_owned(),
+        usage: Usage {
+            input: Some(0),
+            cached_input: None,
+            cache_write_input: None,
+            output: Some(1),
+            reasoning_output: None,
+            total: None,
+        },
+        estimated_input: None,
+        meta: meta(1),
+    });
+    usage.set_payload_version();
+    let Event::UsageRecorded(usage) = &usage else {
+        unreachable!("expected usage")
+    };
+    assert_eq!(usage.meta.v, USAGE_RECORDED_VERSION);
+
+    let mut started = Event::ToolStarted(ToolStarted {
+        tool_call_id: CALL.to_owned(),
+        meta: meta(2),
+    });
+    started.set_payload_version();
+    let Event::ToolStarted(started) = &started else {
+        unreachable!("expected tool start")
+    };
+    assert_eq!(started.meta.v, EVENT_VERSION);
+}
+
+#[test]
+fn v2_usage_omits_unknown_counts_and_serializes_each_count_once() {
+    let event = Event::UsageRecorded(UsageRecorded {
+        step: 1,
+        provider: "mock".to_owned(),
+        model: "fixture".to_owned(),
+        usage: Usage {
+            input: Some(0),
+            cached_input: None,
+            cache_write_input: None,
+            output: Some(9),
+            reasoning_output: None,
+            total: None,
+        },
+        estimated_input: None,
+        meta: EventMeta {
+            v: USAGE_RECORDED_VERSION,
+            ..meta(1)
+        },
+    });
+    let text = serde_json::to_string(&event).expect("serializes");
+    let recorded: Value = serde_json::from_str(&text).expect("one JSON object");
+    assert_eq!(recorded["v"], 2);
+    assert_eq!(recorded["input"], 0);
+    assert_eq!(recorded["output"], 9);
+    for absent in [
+        "cached_input",
+        "cache_write_input",
+        "reasoning_output",
+        "total",
+        "estimated_input",
+    ] {
+        assert!(recorded.get(absent).is_none(), "{recorded}");
+    }
+    for field in [
+        "input",
+        "cached_input",
+        "cache_write_input",
+        "output",
+        "reasoning_output",
+        "total",
+    ] {
+        let expected = usize::from(recorded.get(field).is_some());
+        assert_eq!(
+            text.matches(&format!("\"{field}\":")).count(),
+            expected,
+            "`{field}` must have at most one JSON source: {text}"
+        );
+    }
+    assert_eq!(serde_json::from_str::<Event>(&text).unwrap(), event);
 }
 
 #[test]
@@ -706,6 +800,11 @@ fn v1_usage_total_is_optional_and_round_trips_once() {
         let Event::UsageRecorded(record) = &event else {
             unreachable!("expected usage")
         };
+        assert_eq!(record.usage.input, Some(2));
+        assert_eq!(record.usage.cached_input, Some(1));
+        assert_eq!(record.usage.cache_write_input, Some(0));
+        assert_eq!(record.usage.output, Some(3));
+        assert_eq!(record.usage.reasoning_output, Some(2));
         assert_eq!(record.usage.total, total);
         let output = serde_json::to_string(&event).unwrap();
         assert_eq!(
