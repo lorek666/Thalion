@@ -322,3 +322,78 @@ fn entries_without_limits_are_dropped_and_duplicate_ids_are_an_error() {
     )
     .is_err());
 }
+
+#[test]
+fn missing_or_null_snapshot_capabilities_use_defaults_without_losing_known_values() {
+    let table = parse(
+        r#"{"vendors":{"openai":[
+            {"id":"gpt-unknown-flags","context_window":32,"max_output":8,
+             "thinking":null,"prompt_cache":null,"image_input":true},
+            {"id":"gpt-known-flags","context_window":64,"max_output":16,
+             "tools":true,"thinking":true,"prompt_cache":true,"image_input":true,"pdf_input":true}
+        ]}}"#,
+    );
+
+    let partial = table
+        .lookup(Vendor::OpenAi, "gpt-unknown-flags")
+        .expect("missing capabilities must not discard a model entry");
+    assert_eq!(partial.context_window, 32);
+    assert_eq!(partial.max_output, 8);
+    assert!(!partial.tools);
+    assert!(partial.streaming);
+    assert!(!partial.thinking);
+    assert!(partial.image_input);
+    assert!(!partial.pdf_input);
+    assert!(!partial.prompt_cache);
+
+    let complete = table
+        .lookup(Vendor::OpenAi, "gpt-known-flags")
+        .expect("a neighboring entry must remain available");
+    assert!(complete.tools);
+    assert!(complete.streaming);
+    assert!(complete.thinking);
+    assert!(complete.image_input);
+    assert!(complete.pdf_input);
+    assert!(complete.prompt_cache);
+}
+
+#[test]
+fn runtime_overrides_and_self_checks_match_only_the_exact_model_id() {
+    let store = CapabilityStore::new();
+    store.set_override("gpt-4o-mini", entry(9_999, 999));
+    store.record_self_check("gpt-5", entry(32_000, 3_200));
+
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, "gpt-4o-mini").source,
+        CapabilitySource::UserOverride
+    );
+    assert!(!store.clear_override("GPT-4O-MINI"));
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, "gpt-4o-mini").source,
+        CapabilitySource::UserOverride,
+        "clearing is bound to the exact model id"
+    );
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, "GPT-4O-MINI").source,
+        CapabilitySource::Builtin,
+        "case-insensitive matching applies only to built-in entries"
+    );
+    assert_eq!(
+        store
+            .resolve(Vendor::OpenAi, "gpt-4o-mini-high")
+            .context_window,
+        builtin(Vendor::OpenAi, "gpt-4o-mini-high")
+            .expect("built-in relay variant resolves through the table")
+            .context_window,
+        "an override must not apply to a built-in variant"
+    );
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, "gpt-5").context_window,
+        32_000
+    );
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, "GPT-5").source,
+        CapabilitySource::Builtin,
+        "self-check state remains bound to the exact checked id"
+    );
+}

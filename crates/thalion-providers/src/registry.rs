@@ -122,11 +122,23 @@ struct SnapshotEntry {
     id: String,
     context_window: u32,
     max_output: u32,
+    #[serde(default, deserialize_with = "deserialize_conservative_capability")]
     tools: bool,
+    #[serde(default, deserialize_with = "deserialize_conservative_capability")]
     thinking: bool,
+    #[serde(default, deserialize_with = "deserialize_conservative_capability")]
     prompt_cache: bool,
+    #[serde(default, deserialize_with = "deserialize_conservative_capability")]
     image_input: bool,
+    #[serde(default, deserialize_with = "deserialize_conservative_capability")]
     pdf_input: bool,
+}
+
+fn deserialize_conservative_capability<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
 }
 
 #[derive(Deserialize)]

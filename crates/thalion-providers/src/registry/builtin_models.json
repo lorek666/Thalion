@@ -1,6 +1,6 @@
 {
   "source": "models.dev experimental v2.0 provider shards",
-  "notes": "Chat models only. tools, thinking, prompt_cache, image_input and pdf_input come from the shard; a capability models.dev does not record is false here. models.dev has no streaming flag: the loader applies the documented default (streaming on) and the self-check measures it.",
+  "notes": "Chat models only. Capability fields absent from the source shards remain omitted and use conservative defaults (streaming on, all others off). models.dev has no streaming flag: the loader applies the documented default and the self-check measures it.",
   "repository": "https://github.com/anomalyco/models.dev",
   "repository_head_at_fetch": "a65123cb5d2ee03b7df5a6a78d40a689fb3fa293",
   "repository_license": "MIT",
@@ -41,7 +41,7 @@
       {"context_window": 400000, "id": "gpt-5-mini", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 400000, "id": "gpt-5-nano", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 400000, "id": "gpt-5-pro", "image_input": true, "max_output": 272000, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "gpt-5-search-api", "image_input": false, "max_output": 100000, "pdf_input": false, "prompt_cache": false, "thinking": false, "tools": false},
+      {"context_window": 200000, "id": "gpt-5-search-api", "image_input": false, "max_output": 100000, "pdf_input": false, "thinking": false, "tools": false},
       {"context_window": 400000, "id": "gpt-5.1", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 400000, "id": "gpt-5.2", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 400000, "id": "gpt-5.2-pro", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true},
@@ -69,9 +69,9 @@
       {"context_window": 1050000, "id": "gpt-6.2-astra-healthcare", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 1050000, "id": "gpt-6.2-sol", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 1050000, "id": "gpt-6.2-sol-healthcare", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 128000, "id": "gpt-audio", "image_input": false, "max_output": 16384, "pdf_input": false, "prompt_cache": false, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-audio-1.5", "image_input": false, "max_output": 16384, "pdf_input": false, "prompt_cache": false, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-audio-mini", "image_input": false, "max_output": 16384, "pdf_input": false, "prompt_cache": false, "thinking": false, "tools": true},
+      {"context_window": 128000, "id": "gpt-audio", "image_input": false, "max_output": 16384, "pdf_input": false, "thinking": false, "tools": true},
+      {"context_window": 128000, "id": "gpt-audio-1.5", "image_input": false, "max_output": 16384, "pdf_input": false, "thinking": false, "tools": true},
+      {"context_window": 128000, "id": "gpt-audio-mini", "image_input": false, "max_output": 16384, "pdf_input": false, "thinking": false, "tools": true},
       {"context_window": 1050000, "id": "gpt-daybreak-blue-latest", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 400000, "id": "gpt-daybreak-red-latest", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 200000, "id": "o3", "image_input": true, "max_output": 100000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
@@ -100,8 +100,8 @@
       {"context_window": 1048576, "id": "gemini-flash-lite-latest", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 1048576, "id": "gemini-pro-latest", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
       {"context_window": 131072, "id": "gemini-robotics-er-2-preview", "image_input": true, "max_output": 65536, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 262144, "id": "gemma-4-26b-a4b-it", "image_input": true, "max_output": 32768, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true},
-      {"context_window": 262144, "id": "gemma-4-31b-it", "image_input": true, "max_output": 32768, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true}
+      {"context_window": 262144, "id": "gemma-4-26b-a4b-it", "image_input": true, "max_output": 32768, "pdf_input": false, "thinking": true, "tools": true},
+      {"context_window": 262144, "id": "gemma-4-31b-it", "image_input": true, "max_output": 32768, "pdf_input": false, "thinking": true, "tools": true}
     ]
   }
 }
