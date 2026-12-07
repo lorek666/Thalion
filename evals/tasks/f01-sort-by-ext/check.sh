@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/../../check_env.sh"
 cd "$EVAL_WS"
 for file in a.jpg b.jpg c.pdf d.txt e.txt; do
   dir=${file##*.}

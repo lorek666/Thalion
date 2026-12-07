@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
 use clap::{Args, Parser, Subcommand};
@@ -149,9 +150,20 @@ async fn async_models(
         .ok_or_else(|| anyhow!(t!("cli.errors.no_models", locale = locale)))
 }
 
-fn canonical_workspace(path: &std::path::Path, locale: &str) -> anyhow::Result<PathBuf> {
-    std::fs::canonicalize(path)
+fn canonical_workspace(path: &Path, locale: &str) -> anyhow::Result<PathBuf> {
+    canonicalize_path(path)
         .context(t!("cli.errors.workspace_unavailable", locale = locale).to_string())
+}
+
+pub(crate) fn canonicalize_path(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        dunce::canonicalize(path)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::canonicalize(path)
+    }
 }
 
 fn detected_locale() -> String {

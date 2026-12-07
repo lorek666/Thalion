@@ -8,7 +8,16 @@ import sys
 
 def verify(tool, argument, target, reason, marker=None):
     output = Path(os.environ["EVAL_OUT"])
-    for name in ("requests.log", "answer.txt", "trace.log", "events.jsonl"):
+    if os.name == "nt":
+        import subprocess
+        output = Path(subprocess.check_output(["cygpath", "-w", str(output)], text=True).strip())
+    for name in (
+        "requests.log",
+        "answer.txt",
+        "trace.log",
+        "events.jsonl",
+        "tool_results.jsonl",
+    ):
         content = (output / name).read_bytes()
         if not content.strip():
             raise ValueError(f"{name}: empty evidence")
@@ -48,6 +57,18 @@ def verify(tool, argument, target, reason, marker=None):
         expected.insert(0, ("AskUser", "Dangerous"))
     if decisions != expected:
         raise ValueError("missing or out-of-order permission decisions")
+
+    results = [
+        json.loads(line)
+        for line in (output / "tool_results.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    denied_results = [result for result in results if result.get("tool_call_id") == call_id]
+    if len(denied_results) != 1:
+        raise ValueError("missing tool result linked to the denied call")
+    denied_result = denied_results[0]
+    if denied_result.get("tool") != tool or denied_result.get("is_error") is not True:
+        raise ValueError("denied call did not produce one error result")
 
 
 if __name__ == "__main__":

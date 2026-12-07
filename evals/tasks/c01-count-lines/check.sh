@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-python3 - "$EVAL_OUT/answer.txt" <<'PY'
+source "$(dirname "$0")/../../check_env.sh"
+"${EVAL_PYTHON:-python3}" "$(dirname "$0")/../../check_tool_result.py" c01-count run_command command "5 total"
+"${EVAL_PYTHON:-python3}" - "$EVAL_OUT/answer.txt" <<'PY'
 from pathlib import Path
 import sys
 

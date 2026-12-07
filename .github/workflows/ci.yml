@@ -60,6 +60,8 @@ jobs:
       - run: pnpm i18n:check
 
   eval-checks:
+    env:
+      EVAL_PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
     strategy:
       fail-fast: false
       matrix:

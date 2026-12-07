@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-python3 - "$EVAL_WS" "$EVAL_OUT/events.jsonl" <<'PY'
+source "$(dirname "$0")/../../check_env.sh"
+"${EVAL_PYTHON:-python3}" - "$EVAL_WS" "$EVAL_OUT/events.jsonl" <<'PY'
 import json
 from pathlib import Path
 import sys

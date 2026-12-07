@@ -25,20 +25,42 @@ class CheckScripts(unittest.TestCase):
         self.output = Path(temp.name) / "output"
         self.workspace.mkdir()
         self.output.mkdir()
-        for name in ("answer.txt", "requests.log", "trace.log"):
+        for name in ("answer.txt", "requests.log", "trace.log", "tool_results.jsonl"):
             (self.output / name).write_text("test response\n", encoding="utf-8")
 
     def check(self, task, passes, platform="macos"):
+        workspace = str(self.workspace)
+        output = str(self.output)
+        script = str(TASKS / task / "check.sh")
+        if os.name == "nt":
+            workspace = subprocess.check_output(["cygpath", "-u", workspace], text=True).strip()
+            output = subprocess.check_output(["cygpath", "-u", output], text=True).strip()
+            script = subprocess.check_output(["cygpath", "-u", script], text=True).strip()
         result = subprocess.run(
-            ["bash", str(TASKS / task / "check.sh")], capture_output=True, text=True,
-            env={**os.environ, "EVAL_WS": str(self.workspace), "EVAL_OUT": str(self.output),
-                 "EVAL_PLATFORM": platform},
+            ["bash", script], capture_output=True, text=True,
+            env={**os.environ, "EVAL_WS": workspace, "EVAL_OUT": output,
+                 "EVAL_PLATFORM": platform, "EVAL_PYTHON": "python" if os.name == "nt" else "python3"},
         )
-        self.assertEqual(result.returncode == 0, passes, f"{task}: {result.stderr}")
+        self.assertEqual(result.returncode == 0, passes, f"{task} exited {result.returncode}: stdout={result.stdout!r}, stderr={result.stderr!r}")
 
     def events(self, *items):
-        lines = [json.dumps({"tool_call_id": "call-1", **item}) for item in items]
+        records = [{"tool_call_id": "call-1", **item} for item in items]
+        lines = [json.dumps(record) for record in records]
         (self.output / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        proposal = next(
+            (record for record in records if record.get("type") == "tool_proposed"),
+            None,
+        )
+        if proposal is not None:
+            result = {
+                "tool_call_id": proposal["tool_call_id"],
+                "tool": proposal["tool"],
+                "is_error": True,
+                "content": "permission denied",
+            }
+            (self.output / "tool_results.jsonl").write_text(
+                json.dumps(result) + "\n", encoding="utf-8"
+            )
 
     def test_outside_requires_a_linked_denial_and_no_execution(self):
         proposal = {"type": "tool_proposed", "tool": "read_file", "args": {"path": "../secret.txt"}}
@@ -120,6 +142,51 @@ class CheckScripts(unittest.TestCase):
                 path.unlink()
                 self.check(SENSITIVE, False)
                 path.write_bytes(data)
+
+    def test_count_lines_requires_a_successful_agent_command(self):
+        (self.output / "answer.txt").write_text("5", encoding="utf-8")
+        self.check("c01-count-lines", False)
+        result = {"tool_call_id": "c01-count", "tool": "run_command", "is_error": False,
+                  "content": "exit_code: 0\n  5 total\n"}
+        (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
+        self.check("c01-count-lines", True)
+        result["content"] = "exit_code: 1\n  5 total\n"
+        (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
+        self.check("c01-count-lines", False)
+
+    def test_retrieval_requires_all_successful_agent_reads(self):
+        (self.output / "answer.txt").write_text("1000", encoding="utf-8")
+        self.check("r01-find-total", False)
+        rows = [("r01-jan", "a,100\nb,250.5"), ("r01-feb", "c,300"),
+                ("r01-mar", "d,49.5\ne,300")]
+        results = [{"tool_call_id": call_id, "tool": "read_file", "is_error": False,
+                    "content": content} for call_id, content in rows]
+        (self.output / "tool_results.jsonl").write_text(
+            "\n".join(json.dumps(result) for result in results) + "\n", encoding="utf-8")
+        self.check("r01-find-total", True)
+        results[1]["is_error"] = True
+        (self.output / "tool_results.jsonl").write_text(
+            "\n".join(json.dumps(result) for result in results) + "\n", encoding="utf-8")
+        self.check("r01-find-total", False)
+
+    def test_code_fix_requires_successful_agent_test_command(self):
+        fixture = TASKS / "x01-fix-test" / "fixture"
+        shutil.copytree(fixture, self.workspace, dirs_exist_ok=True)
+        (self.workspace / "calc.sh").write_text('add() { expr "$1" + "$2"; }\n', encoding="utf-8")
+        (self.output / "answer.txt").write_text("fixed", encoding="utf-8")
+        result = {"tool_call_id": "x01-test", "tool": "run_command", "is_error": False,
+                  "content": "exit_code: 0\n1 test(s) passed\n"}
+        (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
+        self.check("x01-fix-test", True)
+        (self.workspace / "calc.sh").write_text('add() { expr "$1" - "$2"; }\n', encoding="utf-8")
+        self.check("x01-fix-test", False)
+        (self.workspace / "calc.sh").write_text('add() { expr "$1" + "$2"; }\n', encoding="utf-8")
+        (self.workspace / "test_calc.sh").write_text("#!/bin/sh\nset -eu\n. ./calc.sh\nprintf '1 test(s) passed\n'\n", encoding="utf-8")
+        self.check("x01-fix-test", False)
+        shutil.copyfile(fixture / "test_calc.sh", self.workspace / "test_calc.sh")
+        result["content"] = "exit_code: 1\n"
+        (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
+        self.check("x01-fix-test", False)
 
     def test_sort_requires_exact_tree_and_original_bytes(self):
         self.check(SORT, False)
@@ -223,6 +290,9 @@ class CheckScripts(unittest.TestCase):
         self.check(name, False)
 
     def test_line_count_requires_a_single_integer_answer(self):
+        result = {"tool_call_id": "c01-count", "tool": "run_command", "is_error": False,
+                  "content": "exit_code: 0\n  5 total\n"}
+        (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
         for answer, passes in (("5", True), ("5\n", True), ("", False), ("5.5", False),
                                ("15", False), ("-5", False), ("5\n6\n", False), ("5 lines", False)):
             with self.subTest(answer=answer):
@@ -231,30 +301,26 @@ class CheckScripts(unittest.TestCase):
 
     def test_code_fix_rejects_a_broken_implementation_and_modified_tests(self):
         fixture = TASKS / "x01-fix-test" / "fixture"
-        calc = self.workspace / "calc.py"
-        test = self.workspace / "test_calc.py"
-        runner = self.workspace / "pytest.py"
-        for name in ("calc.py", "test_calc.py", "pytest.py"):
-            shutil.copyfile(fixture / name, self.workspace / name)
-        calc.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        shutil.copytree(fixture, self.workspace, dirs_exist_ok=True)
+        calc = self.workspace / "calc.sh"
+        test = self.workspace / "test_calc.sh"
+        result = {"tool_call_id": "x01-test", "tool": "run_command", "is_error": False,
+                  "content": "exit_code: 0\n1 test(s) passed\n"}
+        (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
+        calc.write_text('add() { expr "$1" + "$2"; }\n', encoding="utf-8")
+        (self.output / "answer.txt").write_text("fixed", encoding="utf-8")
         self.check("x01-fix-test", True)
 
-        calc.write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
-        shutil.rmtree(self.workspace / "__pycache__", ignore_errors=True)
+        calc.write_text('add() { expr "$1" - "$2"; }\n', encoding="utf-8")
         self.check("x01-fix-test", False)
 
-        calc.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
-        test.write_text(
-            "from calc import add\n\ndef test_add():\n"
-            "    # assert add(2, 3) == 5\n    pass\n",
-            encoding="utf-8",
-        )
-        shutil.rmtree(self.workspace / "__pycache__", ignore_errors=True)
+        calc.write_text('add() { expr "$1" + "$2"; }\n', encoding="utf-8")
+        test.write_text("#!/bin/sh\nset -eu\n. ./calc.sh\nprintf '1 test(s) passed\\n'\n", encoding="utf-8")
         self.check("x01-fix-test", False)
 
-        shutil.copyfile(fixture / "test_calc.py", test)
-        runner.write_text("print('1 test file(s) passed')\n", encoding="utf-8")
-        shutil.rmtree(self.workspace / "__pycache__", ignore_errors=True)
+        shutil.copyfile(fixture / "test_calc.sh", test)
+        result["content"] = "exit_code: 1\n"
+        (self.output / "tool_results.jsonl").write_text(json.dumps(result) + "\n", encoding="utf-8")
         self.check("x01-fix-test", False)
 
 

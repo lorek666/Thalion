@@ -1,6 +1,11 @@
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use tokio::sync::{
+    Mutex,
+    mpsc::{self, Receiver},
+};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -36,7 +41,7 @@ pub async fn chat(
     loop {
         let message = match next_message.take() {
             Some(message) => Some(message),
-            None => read_message(locale)?,
+            None => read_message(locale).await?,
         };
         let Some(message) = message else {
             break;
@@ -80,16 +85,60 @@ pub async fn chat(
     Ok(())
 }
 
-fn read_message(locale: &str) -> anyhow::Result<Option<String>> {
-    let mut stdout = io::stdout().lock();
-    write!(stdout, "{}", t!("cli.chat.prompt", locale = locale))?;
-    stdout.flush()?;
-    let mut message = String::new();
-    let read = io::stdin().lock().read_line(&mut message)?;
-    if read == 0 {
-        return Ok(None);
+type InputLines = Mutex<Receiver<io::Result<String>>>;
+
+static INPUT_LINES: OnceLock<InputLines> = OnceLock::new();
+
+fn input_lines() -> &'static InputLines {
+    INPUT_LINES.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel(16);
+        let thread_sender = sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("thalion-stdin".to_owned())
+            .spawn(move || {
+                let stdin = io::stdin();
+                let mut stdin = stdin.lock();
+                loop {
+                    let mut line = String::new();
+                    match stdin.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if thread_sender.blocking_send(Ok(line)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = thread_sender.blocking_send(Err(error));
+                            break;
+                        }
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            let _ = sender.try_send(Err(error));
+        }
+        Mutex::new(receiver)
+    })
+}
+
+async fn read_input_line() -> io::Result<Option<String>> {
+    let mut receiver = input_lines().lock().await;
+    match receiver.recv().await {
+        Some(Ok(line)) => Ok(Some(line)),
+        Some(Err(error)) => Err(error),
+        None => Ok(None),
     }
-    Ok(Some(message.trim_end().to_owned()))
+}
+
+async fn read_message(locale: &str) -> anyhow::Result<Option<String>> {
+    {
+        let mut stdout = io::stdout().lock();
+        write!(stdout, "{}", t!("cli.chat.prompt", locale = locale))?;
+        stdout.flush()?;
+    }
+    Ok(read_input_line()
+        .await?
+        .map(|message| message.trim_end().to_owned()))
 }
 
 fn print_answer(history: &SessionHistory, locale: &str) -> anyhow::Result<()> {
@@ -145,30 +194,24 @@ struct ConsoleApprover {
 #[async_trait]
 impl Approver for ConsoleApprover {
     async fn approve(&self, request: &ApprovalRequest) -> UserAnswer {
-        let locale = self.locale.clone();
-        let request = request.clone();
-        tokio::task::spawn_blocking(move || ask_user(&request, &locale))
-            .await
-            .unwrap_or(UserAnswer::Refused)
+        ask_user(request, &self.locale).await
     }
 }
 
-fn ask_user(request: &ApprovalRequest, locale: &str) -> UserAnswer {
-    let mut stdout = io::stdout().lock();
+async fn ask_user(request: &ApprovalRequest, locale: &str) -> UserAnswer {
     let prompt = confirmation_text(request, locale);
-    if writeln!(stdout, "{prompt}").is_err() {
-        return UserAnswer::Refused;
+    {
+        let mut stdout = io::stdout().lock();
+        if writeln!(stdout, "{prompt}").is_err()
+            || writeln!(stdout, "{}", t!("cli.confirm.answer", locale = locale)).is_err()
+            || stdout.flush().is_err()
+        {
+            return UserAnswer::Refused;
+        }
     }
-    if writeln!(stdout, "{}", t!("cli.confirm.answer", locale = locale)).is_err() {
+    let Ok(Some(answer)) = read_input_line().await else {
         return UserAnswer::Refused;
-    }
-    if stdout.flush().is_err() {
-        return UserAnswer::Refused;
-    }
-    let mut answer = String::new();
-    if io::stdin().lock().read_line(&mut answer).is_err() {
-        return UserAnswer::Refused;
-    }
+    };
     let answer = answer.trim().to_ascii_lowercase();
     if (locale.starts_with("zh") && matches!(answer.as_str(), "是" | "允许"))
         || (!locale.starts_with("zh") && matches!(answer.as_str(), "y" | "yes"))

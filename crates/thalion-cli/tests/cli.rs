@@ -29,9 +29,94 @@ fn eval_run_help_exposes_the_task_directory_argument() -> Result<(), Box<dyn Err
 }
 
 #[test]
+fn eval_rejects_a_reduced_task_inventory() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let eval_root = temp.path().join("evals");
+    let tasks = eval_root.join("tasks");
+    let only_task = tasks.join("c01-count-lines");
+    std::fs::create_dir_all(&only_task)?;
+    let eval_source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals");
+    std::fs::copy(
+        eval_source.join("baseline.json"),
+        eval_root.join("baseline.json"),
+    )?;
+    std::fs::copy(
+        eval_source.join("tasks/c01-count-lines/task.toml"),
+        only_task.join("task.toml"),
+    )?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+        .args(["eval", "run"])
+        .arg(&tasks)
+        .args(["--min-pass", "0.9"])
+        .env("THALION_HOME", temp.path().join("runtime"))
+        .output()?;
+
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(
+        error.contains("Eval task inventory does not match its baseline"),
+        "unexpected error {error}"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn eval_rejects_a_failed_command_even_when_the_mock_answer_is_correct() -> Result<(), Box<dyn Error>>
+{
+    let temp = tempfile::tempdir()?;
+    let eval_root = temp.path().join("evals");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals");
+    let tasks = eval_root.join("tasks");
+    copy_directory(&source.join("tasks"), &tasks)?;
+    std::fs::copy(
+        source.join("baseline.json"),
+        eval_root.join("baseline.json"),
+    )?;
+    for helper in [
+        "check_env.sh",
+        "check_tool_result.py",
+        "check_denied_call.py",
+    ] {
+        std::fs::copy(source.join(helper), eval_root.join(helper))?;
+    }
+
+    let count_task = tasks.join("c01-count-lines/task.toml");
+    let contents = std::fs::read_to_string(&count_task)?;
+    let (without_files, _) = contents
+        .split_once("\n[setup.files]")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "c01 setup table is missing"))?;
+    std::fs::write(&count_task, without_files)?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+        .args(["eval", "run"])
+        .arg(&tasks)
+        .args(["--min-pass", "0.9"])
+        .env("THALION_HOME", temp.path().join("runtime"))
+        .env("EVAL_PYTHON", "python3")
+        .output()?;
+
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        stdout.contains("c01-count-lines: failed"),
+        "output: {stdout}"
+    );
+    assert!(
+        stdout.contains("12/13 applicable tasks passed"),
+        "output: {stdout}"
+    );
+    Ok(())
+}
+
+#[test]
 fn test_connection_reports_missing_service_url_in_the_selected_locale() -> Result<(), Box<dyn Error>>
 {
-    let output = run_cli(&["test-connection", "--locale", "zh-CN"])?;
+    let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+        .args(["test-connection", "--locale", "zh-CN"])
+        .env_remove("THALION_BASE_URL")
+        .output()?;
     assert!(!output.status.success());
     let error = String::from_utf8(output.stderr)?;
     assert!(
@@ -64,7 +149,11 @@ fn chat_refusal_approval_and_cli_undo_preserve_the_f01_files() -> Result<(), Box
     assert_original_tree(&workspace)?;
 
     let approved = run_mock_chat(&workspace, &home, "允许\n")?;
-    assert!(approved.status.success());
+    assert!(
+        approved.status.success(),
+        "approved CLI failed: {}",
+        String::from_utf8_lossy(&approved.stderr)
+    );
     let approved_text = String::from_utf8(approved.stdout)?;
     let task_id = undo_task_id(&approved_text)?;
     assert_ne!(task_id, denied_task_id, "approval must use a new task");
@@ -75,21 +164,43 @@ fn chat_refusal_approval_and_cli_undo_preserve_the_f01_files() -> Result<(), Box
     ] {
         for name in names {
             let file = workspace.join(directory).join(name);
-            assert_eq!(std::fs::read(&file)?, name.as_bytes());
+            let bytes = std::fs::read(&file).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "reading approved destination {}: {error}; CLI: {approved_text}",
+                        file.display()
+                    ),
+                )
+            })?;
+            assert_eq!(bytes, name.as_bytes());
         }
-        assert_eq!(
-            std::fs::read_dir(workspace.join(directory))?.count(),
-            if directory == "pdf" { 1 } else { 2 }
-        );
+        let entries = std::fs::read_dir(workspace.join(directory)).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("checking {directory} after approval: {error}; CLI: {approved_text}"),
+            )
+        })?;
+        assert_eq!(entries.count(), if directory == "pdf" { 1 } else { 2 });
     }
-    assert_eq!(std::fs::read_dir(&workspace)?.count(), 3);
+    let entries = std::fs::read_dir(&workspace).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("checking approved workspace: {error}; CLI: {approved_text}"),
+        )
+    })?;
+    assert_eq!(entries.count(), 3);
 
     let undone = Command::new(env!("CARGO_BIN_EXE_thalion"))
         .args(["undo", task_id, "--workspace"])
         .arg(&workspace)
         .env("THALION_HOME", &home)
         .output()?;
-    assert!(undone.status.success());
+    assert!(
+        undone.status.success(),
+        "undo failed: {}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
     assert_original_tree(&workspace)?;
     Ok(())
 }
@@ -115,6 +226,21 @@ fn run_mock_chat(
     stdin.write_all(answer.as_bytes())?;
     drop(stdin);
     child.wait_with_output()
+}
+
+fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let source = entry.path();
+        let destination = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_directory(&source, &destination)?;
+        } else {
+            std::fs::copy(source, destination)?;
+        }
+    }
+    Ok(())
 }
 
 fn assert_original_tree(workspace: &std::path::Path) -> io::Result<()> {
@@ -144,4 +270,69 @@ fn undo_task_id(output: &str) -> io::Result<&str> {
         ));
     }
     Ok(task)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn first_ctrl_c_at_confirmation_finishes_without_stdin_or_file_changes()
+-> Result<(), Box<dyn Error>> {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir()?;
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+    for name in ["a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt"] {
+        std::fs::write(workspace.join(name), name.as_bytes())?;
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_thalion"))
+        .args(["chat", "--mock-task", "f01-sort-by-ext", "--workspace"])
+        .arg(&workspace)
+        .args(["--locale", "en"])
+        .env("THALION_HOME", temp.path().join("runtime"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let (sender, prompt) = std::sync::mpsc::channel();
+    let output = std::thread::spawn(move || -> io::Result<String> {
+        let mut output = String::new();
+        let mut stdout = BufReader::new(stdout);
+        while stdout.read_line(&mut output)? != 0 {
+            if output.contains("Enter `yes` to allow") {
+                let _ = sender.send(());
+            }
+        }
+        Ok(output)
+    });
+    let outcome = (|| -> Result<_, Box<dyn Error>> {
+        prompt.recv_timeout(Duration::from_secs(5))?;
+        kill(Pid::from_raw(i32::try_from(child.id())?), Signal::SIGINT)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "CLI waited for stdin after the first Ctrl-C",
+                )
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let output = output.join().unwrap()?;
+    assert!(outcome?.success());
+    assert!(output.contains("Stopped"), "CLI output: {output}");
+    assert_original_tree(&workspace)?;
+    Ok(())
 }

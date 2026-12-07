@@ -1774,6 +1774,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "clap",
+ "dunce",
  "nix",
  "rust-i18n",
  "serde",
