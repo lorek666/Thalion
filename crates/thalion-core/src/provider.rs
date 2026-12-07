@@ -35,6 +35,9 @@ pub struct ModelCapabilities {
     pub image_input: bool,
     pub pdf_input: bool,
     pub prompt_cache: bool,
+    /// The context threshold at which input pricing increases, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_step: Option<u32>,
     pub source: CapabilitySource,
 }
 

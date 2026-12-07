@@ -1,10 +1,16 @@
 use thalion_core::provider::{CapabilitySource, ModelCapabilities};
 
 use super::{
-    BUILTIN, BUILTIN_SNAPSHOT, BuiltinTable, CapabilityStore, Vendor, builtin, conservative_default,
+    BUILTIN, BUILTIN_SNAPSHOT, BuiltinTable, CapabilityStore, Vendor, builtin, builtin_compatible,
+    conservative_default,
 };
 
-const VENDORS: [Vendor; 3] = [Vendor::Anthropic, Vendor::OpenAi, Vendor::Google];
+const VENDORS: [Vendor; 4] = [
+    Vendor::Anthropic,
+    Vendor::OpenAi,
+    Vendor::Google,
+    Vendor::Xai,
+];
 
 fn entry(context_window: u32, max_output: u32) -> ModelCapabilities {
     ModelCapabilities {
@@ -16,6 +22,7 @@ fn entry(context_window: u32, max_output: u32) -> ModelCapabilities {
         image_input: false,
         pdf_input: false,
         prompt_cache: false,
+        price_step: None,
         source: CapabilitySource::Default,
     }
 }
@@ -27,13 +34,18 @@ fn parse(json: &str) -> BuiltinTable {
 #[test]
 fn the_embedded_snapshot_covers_every_vendor() {
     let table = parse(BUILTIN_SNAPSHOT);
-    for vendor in VENDORS {
+    for (vendor, expected_count) in [
+        (Vendor::Anthropic, 16),
+        (Vendor::OpenAi, 46),
+        (Vendor::Google, 24),
+        (Vendor::Xai, 7),
+    ] {
         let count = table
             .exact
             .keys()
             .filter(|(owner, _)| *owner == vendor)
             .count();
-        assert!(count > 0, "{vendor:?} has no built-in models");
+        assert_eq!(count, expected_count, "unexpected {vendor:?} model count");
     }
 
     // The table the product uses is the parsed snapshot, not the empty fallback.
@@ -69,7 +81,7 @@ fn the_snapshot_records_where_it_came_from() {
             "{field} is missing"
         );
     }
-    for vendor in ["anthropic", "openai", "google"] {
+    for vendor in ["anthropic", "openai", "google", "xai"] {
         let shard = &snapshot["shards"][vendor];
         assert_eq!(shard["sha256"].as_str().map(str::len), Some(64));
         assert!(shard["bytes"].as_u64().is_some_and(|bytes| bytes > 0));
@@ -87,6 +99,7 @@ fn unknown_models_fall_back_to_the_conservative_default() {
         image_input: false,
         pdf_input: false,
         prompt_cache: false,
+        price_step: None,
         source: CapabilitySource::Default,
     };
     assert_eq!(conservative_default(), expected);
@@ -122,6 +135,182 @@ fn built_in_entries_come_from_the_data_file() {
     let no_cache = builtin(Vendor::OpenAi, "gpt-5-pro").expect("listed");
     assert!(!no_cache.prompt_cache);
     assert!(no_cache.tools);
+}
+
+#[test]
+fn input_limit_and_input_price_steps_are_mapped_from_the_snapshot() {
+    let gpt = builtin(Vendor::OpenAi, "gpt-5").expect("listed");
+    assert_eq!(gpt.context_window, 272_000);
+
+    let gpt_with_price_step = builtin(Vendor::OpenAi, "gpt-5.4").expect("listed");
+    assert_eq!(gpt_with_price_step.price_step, Some(272_000));
+
+    let model_without_a_price_step = builtin(Vendor::OpenAi, "gpt-4o-mini").expect("listed");
+    assert_eq!(model_without_a_price_step.price_step, None);
+
+    let xai = builtin(Vendor::Xai, "grok-4.5").expect("listed");
+    assert_eq!(xai.price_step, Some(200_000));
+
+    let snapshot: serde_json::Value =
+        serde_json::from_str(BUILTIN_SNAPSHOT).expect("valid embedded snapshot");
+    let openai_input_limits = snapshot["vendors"]["openai"]
+        .as_array()
+        .expect("OpenAI entries are an array")
+        .iter()
+        .filter(|entry| entry["input_limit"].as_u64().is_some())
+        .count();
+    assert_eq!(openai_input_limits, 34);
+}
+
+#[test]
+fn embedded_snapshot_contains_only_the_expected_price_increase_steps() {
+    let table = parse(BUILTIN_SNAPSHOT);
+    for (vendor, expected_count) in [
+        (Vendor::Anthropic, 1),
+        (Vendor::OpenAi, 21),
+        (Vendor::Google, 5),
+        (Vendor::Xai, 7),
+    ] {
+        let count = table
+            .exact
+            .iter()
+            .filter(|((owner, _), capabilities)| {
+                *owner == vendor && capabilities.price_step.is_some()
+            })
+            .count();
+        assert_eq!(count, expected_count, "unexpected {vendor:?} price steps");
+    }
+}
+
+#[test]
+fn staircase_parser_ignores_cheaper_tiers_and_uses_the_first_price_increase() {
+    let table = parse(
+        r#"{"vendors":{"openai":[
+            {"id":"tiered-model","context_window":1000,"max_output":100,
+             "cost":{"text":{"input":{"price":1.0,"overrides":[
+                 {"when":{"context":{"gt":800}},"price":0.5},
+                 {"when":{"context":{"gt":900}},"price":3.0},
+                 {"when":{"context":{"gt":600}},"price":2.0}
+             ]}}}}
+        ]}}"#,
+    );
+    assert_eq!(
+        table
+            .lookup(Vendor::OpenAi, "tiered-model")
+            .expect("listed")
+            .price_step,
+        Some(600)
+    );
+
+    let stable_tiered = parse(
+        r#"{"vendors":{"openai":[
+            {"id":"stable-tiered-model","context_window":1000,"max_output":100,
+             "cost":{"input":1.0,"tiers":[
+                 {"tier":{"type":"context","size":800},"input":0.75},
+                 {"tier":{"type":"context","size":900},"input":2.0}
+             ]}}
+        ]}}"#,
+    );
+    assert_eq!(
+        stable_tiered
+            .lookup(Vendor::OpenAi, "stable-tiered-model")
+            .expect("listed")
+            .price_step,
+        Some(900)
+    );
+}
+
+#[test]
+fn older_capability_records_without_price_step_deserialize_to_none() {
+    let old_record = r#"{
+        "context_window":128000,
+        "max_output":4096,
+        "tools":false,
+        "streaming":true,
+        "thinking":false,
+        "image_input":false,
+        "pdf_input":false,
+        "prompt_cache":false,
+        "source":"builtin"
+    }"#;
+    let capabilities: ModelCapabilities =
+        serde_json::from_str(old_record).expect("pre-T19 capability data remains readable");
+    assert_eq!(capabilities.price_step, None);
+}
+
+#[test]
+fn openai_compatible_lookup_finds_other_vendors_without_changing_dedicated_scope() {
+    assert_eq!(
+        builtin(Vendor::Xai, "grok-4.5"),
+        builtin_compatible("GROK-4.5-fast")
+    );
+    assert!(builtin(Vendor::OpenAi, "grok-4.5").is_none());
+    assert!(builtin(Vendor::Anthropic, "grok-4.5").is_none());
+    assert!(builtin(Vendor::Google, "grok-4.5").is_none());
+
+    let xai_models = BUILTIN
+        .exact
+        .keys()
+        .filter(|(vendor, _)| *vendor == Vendor::Xai)
+        .count();
+    assert_eq!(xai_models, 7);
+    assert!(builtin(Vendor::Xai, "grok-imagine-image").is_none());
+    assert!(builtin(Vendor::Xai, "grok-imagine-video").is_none());
+}
+
+#[test]
+fn snapshot_rejects_model_ids_repeated_across_vendors() {
+    let duplicate = r#"{"vendors":{
+        "openai":[{"id":"shared-model","context_window":10,"max_output":10}],
+        "xai":[{"id":"SHARED-MODEL","context_window":0,"max_output":20}]
+    }}"#;
+    let error = BuiltinTable::parse(duplicate)
+        .err()
+        .expect("cross-vendor duplicate must fail");
+    assert!(error.to_string().contains("shared-model"));
+}
+
+#[test]
+fn compatible_lookup_uses_the_longest_prefix_across_vendors() {
+    let table = parse(
+        r#"{"vendors":{
+            "openai":[{"id":"relay-model","context_window":10,"max_output":10}],
+            "xai":[{"id":"relay-model-fast","context_window":20,"max_output":20}]
+        }}"#,
+    );
+    assert_eq!(
+        table
+            .lookup_any("RELAY-MODEL-FAST-preview")
+            .expect("longest model family should match")
+            .context_window,
+        20
+    );
+}
+
+#[test]
+fn self_check_preserves_builtin_price_step_and_user_override_can_replace_it() {
+    let store = CapabilityStore::new();
+    let model = "gpt-5.4";
+    let mut self_checked = entry(32_000, 4_000);
+    self_checked.price_step = Some(64_000);
+
+    store.record_self_check(model, self_checked);
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, model).price_step,
+        Some(272_000)
+    );
+
+    let mut user_override = entry(64_000, 8_000);
+    user_override.price_step = Some(50_000);
+    store.set_override(model, user_override.clone());
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, model).price_step,
+        Some(50_000)
+    );
+
+    user_override.price_step = None;
+    store.set_override(model, user_override);
+    assert_eq!(store.resolve(Vendor::OpenAi, model).price_step, None);
 }
 
 #[test]
@@ -270,6 +459,7 @@ fn every_vendor_resolves_through_the_same_code() {
         (Vendor::Anthropic, "claude-opus-5-5"),
         (Vendor::OpenAi, "gpt-5"),
         (Vendor::Google, "gemini-4-carbon"),
+        (Vendor::Xai, "grok-4.5"),
     ] {
         assert_eq!(
             store.resolve(vendor, model).source,

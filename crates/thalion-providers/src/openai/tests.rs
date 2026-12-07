@@ -1153,6 +1153,7 @@ fn capability_sources_follow_override_then_self_check_then_builtin_then_default(
             image_input: false,
             pdf_input: false,
             prompt_cache: false,
+            price_step: None,
             source: thalion_core::provider::CapabilitySource::Builtin,
         },
     );
@@ -1204,6 +1205,7 @@ fn override_entry(context_window: u32) -> ModelCapabilities {
         image_input: false,
         pdf_input: false,
         prompt_cache: false,
+        price_step: None,
         source: thalion_core::provider::CapabilitySource::Builtin,
     }
 }
@@ -1217,6 +1219,38 @@ fn the_provider_resolves_built_ins_through_the_shared_table() {
     let shared = crate::registry::builtin(crate::registry::Vendor::OpenAi, "gpt-4o-mini")
         .expect("gpt-4o-mini is in the built-in table");
     assert_eq!(provider.capabilities("gpt-4o-mini"), shared);
+}
+
+#[test]
+fn the_openai_compatible_provider_uses_cross_vendor_builtin_models() {
+    let server =
+        MockServer::start(|_request| Ok(ProviderResponse::mock_json(200, json!({"data": []}))));
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(1));
+
+    let grok = provider.capabilities("GROK-4.5-fast");
+    assert_eq!(
+        grok.source,
+        thalion_core::provider::CapabilitySource::Builtin
+    );
+    assert_eq!(grok.context_window, 500_000);
+    assert_eq!(grok.price_step, Some(200_000));
+}
+
+#[test]
+fn openai_compatible_self_check_preserves_cross_vendor_price_step() {
+    let server =
+        MockServer::start(|_request| Ok(ProviderResponse::mock_json(200, json!({"data": []}))));
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(1));
+
+    provider.apply_self_check("grok-4.5", &[]);
+
+    let grok = provider.capabilities("grok-4.5");
+    assert_eq!(grok.context_window, 500_000);
+    assert_eq!(grok.price_step, Some(200_000));
+    assert_eq!(
+        grok.source,
+        thalion_core::provider::CapabilitySource::SelfCheck
+    );
 }
 
 #[test]

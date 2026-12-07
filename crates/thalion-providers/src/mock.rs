@@ -57,6 +57,7 @@ impl Provider for MockProvider {
             image_input: false,
             pdf_input: false,
             prompt_cache: false,
+            price_step: None,
             source: CapabilitySource::Builtin,
         }
     }

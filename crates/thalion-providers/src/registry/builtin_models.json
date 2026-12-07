@@ -1,107 +1,1901 @@
 {
   "source": "models.dev experimental v2.0 provider shards",
-  "notes": "Chat models only. Capability fields absent from the source shards remain omitted and use conservative defaults (streaming on, all others off). models.dev has no streaming flag: the loader applies the documented default and the self-check measures it.",
+  "notes": "Chat models only. Capability fields absent from the source shards remain omitted and use conservative defaults (streaming on, all others off). models.dev has no streaming flag. input_limit preserves limit.input when supplied. cost stores only input-price data needed to derive a price_step.",
   "repository": "https://github.com/anomalyco/models.dev",
-  "repository_head_at_fetch": "a65123cb5d2ee03b7df5a6a78d40a689fb3fa293",
+  "repository_head_at_fetch": "1f43f18388828fd7a1f7732e9af55a55fa3574ca",
   "repository_license": "MIT",
-  "fetched_at": "2026-12-06T11:49:46Z",
+  "fetched_at": "2026-12-07T05:59:46Z",
   "shards": {
-    "anthropic": {"sha256": "d407889ef5d0fdbd2ac6295bcdcf556ddf54e9885fc133121ff6891745549036", "bytes": 27569},
-    "openai": {"sha256": "c40dd745c4dbe4542768ef6137f8f92136c06fb6c79398ca3334b36a2fd9000f", "bytes": 109179},
-    "google": {"sha256": "67a84ee9ebe0c0ebfa702125d476f411af886cbc40ea6a8c7412bc6beabaa838", "bytes": 94114}
+    "anthropic": {
+      "sha256": "d407889ef5d0fdbd2ac6295bcdcf556ddf54e9885fc133121ff6891745549036",
+      "bytes": 27569
+    },
+    "openai": {
+      "sha256": "810790439a2a6556d3761d3e67e977e9565ba5a801fdada0fbe8fdb8b89a7339",
+      "bytes": 109179
+    },
+    "google": {
+      "sha256": "67a84ee9ebe0c0ebfa702125d476f411af886cbc40ea6a8c7412bc6beabaa838",
+      "bytes": 94114
+    },
+    "xai": {
+      "sha256": "ae357182b63bce8006d3eefdf3546fe4050f04bc4a755d81ec580781832b7604",
+      "bytes": 19960
+    }
   },
   "vendors": {
     "anthropic": [
-      {"context_window": 1000000, "id": "claude-fable-5", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-fable-5-1", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-fable-5-2", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "claude-haiku-4-5", "image_input": true, "max_output": 64000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "claude-haiku-4-5-20251001", "image_input": true, "max_output": 64000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-haiku-5-5", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "claude-opus-4-5", "image_input": true, "max_output": 64000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "claude-opus-4-5-20251101", "image_input": true, "max_output": 64000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-opus-4-6", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-opus-4-7", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-opus-4-8", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-opus-5", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-opus-5-5", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-sonnet-4-6", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-sonnet-5", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1000000, "id": "claude-sonnet-5-5", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true}
+      {
+        "id": "claude-fable-5",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-fable-5-1",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-fable-5-2",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-haiku-4-5",
+        "context_window": 200000,
+        "max_output": 64000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-haiku-4-5-20251001",
+        "context_window": 200000,
+        "max_output": 64000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-haiku-5-5",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 0.1,
+              "cache": {
+                "read": 0.01,
+                "write": {
+                  "5m": 0.125,
+                  "1h": 0.2
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 100000
+                    }
+                  },
+                  "price": 0.5,
+                  "cache": {
+                    "read": 0.05,
+                    "write": {
+                      "5m": 0.625,
+                      "1h": 1
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "claude-opus-4-5",
+        "context_window": 200000,
+        "max_output": 64000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-opus-4-5-20251101",
+        "context_window": 200000,
+        "max_output": 64000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-opus-4-6",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-opus-4-7",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-opus-4-8",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-opus-5",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-opus-5-5",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-sonnet-4-6",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-sonnet-5",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      }
     ],
     "openai": [
-      {"context_window": 400000, "id": "chat-latest", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1047576, "id": "gpt-4.1", "image_input": true, "max_output": 32768, "pdf_input": true, "prompt_cache": true, "thinking": false, "tools": true},
-      {"context_window": 1047576, "id": "gpt-4.1-mini", "image_input": true, "max_output": 32768, "pdf_input": true, "prompt_cache": true, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-4o", "image_input": true, "max_output": 16384, "pdf_input": true, "prompt_cache": true, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-4o-2024-08-06", "image_input": true, "max_output": 16384, "pdf_input": false, "prompt_cache": true, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-4o-2024-11-20", "image_input": true, "max_output": 16384, "pdf_input": false, "prompt_cache": true, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-4o-mini", "image_input": true, "max_output": 16384, "pdf_input": true, "prompt_cache": true, "thinking": false, "tools": true},
-      {"context_window": 400000, "id": "gpt-5", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5-mini", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5-nano", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5-pro", "image_input": true, "max_output": 272000, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "gpt-5-search-api", "image_input": false, "max_output": 100000, "pdf_input": false, "thinking": false, "tools": false},
-      {"context_window": 400000, "id": "gpt-5.1", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5.2", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5.2-pro", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5.3-codex", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.4", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5.4-mini", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5.4-nano", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.4-pro", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.5", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.5-pro", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": false, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.6", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-5.6-cyber", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.6-luna", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.6-sol", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-5.6-terra", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6-astra", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6-astra-healthcare", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6-cyber", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6-luna", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6-sol", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6.1-sol", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6.1-sol-healthcare", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6.1-terra", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6.2-astra", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6.2-astra-healthcare", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6.2-sol", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1050000, "id": "gpt-6.2-sol-healthcare", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 128000, "id": "gpt-audio", "image_input": false, "max_output": 16384, "pdf_input": false, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-audio-1.5", "image_input": false, "max_output": 16384, "pdf_input": false, "thinking": false, "tools": true},
-      {"context_window": 128000, "id": "gpt-audio-mini", "image_input": false, "max_output": 16384, "pdf_input": false, "thinking": false, "tools": true},
-      {"context_window": 1050000, "id": "gpt-daybreak-blue-latest", "image_input": true, "max_output": 128000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 400000, "id": "gpt-daybreak-red-latest", "image_input": true, "max_output": 128000, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "o3", "image_input": true, "max_output": 100000, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 200000, "id": "o3-pro", "image_input": true, "max_output": 100000, "pdf_input": false, "prompt_cache": false, "thinking": true, "tools": true}
+      {
+        "id": "chat-latest",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-4.1",
+        "context_window": 1047576,
+        "max_output": 32768,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gpt-4.1-mini",
+        "context_window": 1047576,
+        "max_output": 32768,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gpt-4o",
+        "context_window": 128000,
+        "max_output": 16384,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gpt-4o-2024-08-06",
+        "context_window": 128000,
+        "max_output": 16384,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false
+      },
+      {
+        "id": "gpt-4o-2024-11-20",
+        "context_window": 128000,
+        "max_output": 16384,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false
+      },
+      {
+        "id": "gpt-4o-mini",
+        "context_window": 128000,
+        "max_output": 16384,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gpt-5",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5-mini",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5-nano",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5-pro",
+        "context_window": 400000,
+        "max_output": 272000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": false,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5-search-api",
+        "context_window": 200000,
+        "max_output": 100000,
+        "tools": false,
+        "thinking": false,
+        "prompt_cache": false,
+        "image_input": false,
+        "pdf_input": false
+      },
+      {
+        "id": "gpt-5.1",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5.2",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5.2-pro",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": false,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5.3-codex",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5.4",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2.5,
+              "cache": {
+                "read": 0.25
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 5,
+                  "cache": {
+                    "read": 0.5
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-5.4-mini",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5.4-nano",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5.4-pro",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": false,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 30,
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 60
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-5.5",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 5,
+              "cache": {
+                "read": 0.5
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 10,
+                  "cache": {
+                    "read": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-5.5-pro",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": false,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 30,
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 60
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-5.6",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 5,
+              "cache": {
+                "read": 0.5,
+                "write": {
+                  "30m": 6.25,
+                  "12h": 12.5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 10,
+                  "cache": {
+                    "read": 1,
+                    "write": {
+                      "30m": 12.5,
+                      "12h": 25
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-5.6-cyber",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 0.2,
+              "cache": {
+                "read": 0.02,
+                "write": {
+                  "30m": 0.25,
+                  "12h": 0.5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 0.4,
+                  "cache": {
+                    "read": 0.04,
+                    "write": {
+                      "30m": 0.5,
+                      "12h": 1
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 5,
+              "cache": {
+                "read": 0.5,
+                "write": {
+                  "30m": 6.25,
+                  "12h": 12.5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 10,
+                  "cache": {
+                    "read": 1,
+                    "write": {
+                      "30m": 12.5,
+                      "12h": 25
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.2,
+                "write": {
+                  "30m": 2.5,
+                  "12h": 5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.4,
+                    "write": {
+                      "30m": 5,
+                      "12h": 10
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6-astra",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 10,
+              "cache": {
+                "read": 1,
+                "write": {
+                  "30m": 12.5,
+                  "12h": 25
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 20,
+                  "cache": {
+                    "read": 2,
+                    "write": {
+                      "30m": 25,
+                      "12h": 50
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6-astra-healthcare",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 10,
+              "cache": {
+                "read": 1
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 20,
+                  "cache": {
+                    "read": 2
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6-cyber",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 20,
+              "cache": {
+                "read": 2,
+                "write": {
+                  "30m": 25,
+                  "12h": 50
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 40,
+                  "cache": {
+                    "read": 4,
+                    "write": {
+                      "30m": 50,
+                      "12h": 100
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6-luna",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 0.1,
+              "cache": {
+                "read": 0.01,
+                "write": {
+                  "30m": 0.125,
+                  "12h": 0.25
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 0.2,
+                  "cache": {
+                    "read": 0.02,
+                    "write": {
+                      "30m": 0.25,
+                      "12h": 0.5
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6-sol",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.2,
+                "write": {
+                  "30m": 2.5,
+                  "12h": 5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.4,
+                    "write": {
+                      "30m": 5,
+                      "12h": 10
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.1,
+                "write": {
+                  "30m": 2.5,
+                  "12h": 5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.2,
+                    "write": {
+                      "30m": 5,
+                      "12h": 10
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.1-sol-healthcare",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.1
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.2
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 1,
+              "cache": {
+                "read": 0.05,
+                "write": {
+                  "30m": 1.25,
+                  "12h": 2.5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 2,
+                  "cache": {
+                    "read": 0.1,
+                    "write": {
+                      "30m": 2.5,
+                      "12h": 5
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 8,
+              "cache": {
+                "read": 0.4,
+                "write": {
+                  "30m": 10,
+                  "12h": 20
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 16,
+                  "cache": {
+                    "read": 0.8,
+                    "write": {
+                      "30m": 20,
+                      "12h": 40
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.2-astra-healthcare",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 8,
+              "cache": {
+                "read": 0.4,
+                "write": {
+                  "30m": 10,
+                  "12h": 20
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 16,
+                  "cache": {
+                    "read": 0.8,
+                    "write": {
+                      "30m": 20,
+                      "12h": 40
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.1,
+                "write": {
+                  "30m": 2.5,
+                  "12h": 5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.2,
+                    "write": {
+                      "30m": 5,
+                      "12h": 10
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.2-sol-healthcare",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.1,
+                "write": {
+                  "30m": 2.5,
+                  "12h": 5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.2,
+                    "write": {
+                      "30m": 5,
+                      "12h": 10
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-audio",
+        "context_window": 128000,
+        "max_output": 16384,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": false,
+        "image_input": false,
+        "pdf_input": false
+      },
+      {
+        "id": "gpt-audio-1.5",
+        "context_window": 128000,
+        "max_output": 16384,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": false,
+        "image_input": false,
+        "pdf_input": false
+      },
+      {
+        "id": "gpt-audio-mini",
+        "context_window": 128000,
+        "max_output": 16384,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": false,
+        "image_input": false,
+        "pdf_input": false
+      },
+      {
+        "id": "gpt-daybreak-blue-latest",
+        "context_window": 1050000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "input_limit": 922000,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 5,
+              "cache": {
+                "read": 0.5,
+                "write": {
+                  "30m": 6.25,
+                  "12h": 12.5
+                }
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 272000
+                    }
+                  },
+                  "price": 10,
+                  "cache": {
+                    "read": 1,
+                    "write": {
+                      "30m": 12.5,
+                      "12h": 25
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-daybreak-red-latest",
+        "context_window": 400000,
+        "max_output": 128000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false,
+        "input_limit": 272000
+      },
+      {
+        "id": "o3",
+        "context_window": 200000,
+        "max_output": 100000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "o3-pro",
+        "context_window": 200000,
+        "max_output": 100000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": false,
+        "image_input": true,
+        "pdf_input": false
+      }
     ],
     "google": [
-      {"context_window": 1048576, "id": "deep-research-max-preview-04-2026", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "deep-research-preview-04-2026", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-2.5-flash", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-2.5-flash-lite", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-2.5-pro", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3-flash-preview", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.1-flash-lite", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.1-pro-preview", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.1-pro-preview-customtools", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.5-flash", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.5-flash-lite", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.6-flash", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.7-flash", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-3.8-flash", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-4-argon", "image_input": true, "max_output": 32768, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-4-carbon", "image_input": true, "max_output": 32768, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-4-hydrogen", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-4-neon", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-flash-latest", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-flash-lite-latest", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 1048576, "id": "gemini-pro-latest", "image_input": true, "max_output": 65536, "pdf_input": true, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 131072, "id": "gemini-robotics-er-2-preview", "image_input": true, "max_output": 65536, "pdf_input": false, "prompt_cache": true, "thinking": true, "tools": true},
-      {"context_window": 262144, "id": "gemma-4-26b-a4b-it", "image_input": true, "max_output": 32768, "pdf_input": false, "thinking": true, "tools": true},
-      {"context_window": 262144, "id": "gemma-4-31b-it", "image_input": true, "max_output": 32768, "pdf_input": false, "thinking": true, "tools": true}
+      {
+        "id": "deep-research-max-preview-04-2026",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.2
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "deep-research-preview-04-2026",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.2
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gemini-2.5-flash",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-2.5-flash-lite",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-2.5-pro",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-3-flash-preview",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-3.1-flash-lite",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-3.1-pro-preview",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.2,
+                "storage": 4.5
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gemini-3.1-pro-preview-customtools",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.2,
+                "storage": 4.5
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gemini-3.5-flash",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-3.5-flash-lite",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-3.6-flash",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-3.7-flash",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-3.8-flash",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-4-argon",
+        "context_window": 1048576,
+        "max_output": 32768,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-4-carbon",
+        "context_window": 1048576,
+        "max_output": 32768,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-4-hydrogen",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-4-neon",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-flash-latest",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-flash-lite-latest",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true
+      },
+      {
+        "id": "gemini-pro-latest",
+        "context_window": 1048576,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.2,
+                "storage": 4.5
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gt": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "gemini-robotics-er-2-preview",
+        "context_window": 131072,
+        "max_output": 65536,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": false
+      },
+      {
+        "id": "gemma-4-26b-a4b-it",
+        "context_window": 262144,
+        "max_output": 32768,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": false,
+        "image_input": true,
+        "pdf_input": false
+      },
+      {
+        "id": "gemma-4-31b-it",
+        "context_window": 262144,
+        "max_output": 32768,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": false,
+        "image_input": true,
+        "pdf_input": false
+      }
+    ],
+    "xai": [
+      {
+        "id": "grok-4.20-0309-non-reasoning",
+        "context_window": 1000000,
+        "max_output": 30000,
+        "tools": true,
+        "thinking": false,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 1.25,
+              "cache": {
+                "read": 0.2
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gte": 200000
+                    }
+                  },
+                  "price": 2.5,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "grok-4.20-0309-reasoning",
+        "context_window": 1000000,
+        "max_output": 30000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 1.25,
+              "cache": {
+                "read": 0.2
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gte": 200000
+                    }
+                  },
+                  "price": 2.5,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "grok-4.20-multi-agent-0309",
+        "context_window": 1000000,
+        "max_output": 30000,
+        "tools": false,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 1.25,
+              "cache": {
+                "read": 0.2
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gte": 200000
+                    }
+                  },
+                  "price": 2.5,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "grok-4.3",
+        "context_window": 1000000,
+        "max_output": 30000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 1.25,
+              "cache": {
+                "read": 0.2
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gte": 200000
+                    }
+                  },
+                  "price": 2.5,
+                  "cache": {
+                    "read": 0.4
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "grok-4.5",
+        "context_window": 500000,
+        "max_output": 500000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.3
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gte": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 0.6
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "grok-4.6",
+        "context_window": 500000,
+        "max_output": 500000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.5
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gte": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "grok-4.7",
+        "context_window": 500000,
+        "max_output": 500000,
+        "tools": true,
+        "thinking": true,
+        "prompt_cache": true,
+        "image_input": true,
+        "pdf_input": true,
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": {
+                "read": 0.5
+              },
+              "overrides": [
+                {
+                  "when": {
+                    "context": {
+                      "gte": 200000
+                    }
+                  },
+                  "price": 4,
+                  "cache": {
+                    "read": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
     ]
   }
 }

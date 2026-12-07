@@ -23,7 +23,7 @@ use thalion_core::session::{Message, Part, Role};
 use time::macros::format_description;
 use time::{OffsetDateTime, PrimitiveDateTime};
 
-use crate::registry::{CapabilityStore, Vendor, builtin, conservative_default};
+use crate::registry::{CapabilityStore, builtin_compatible, conservative_default};
 
 const PROVIDER_ID: &str = "openai-compatible";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -315,7 +315,7 @@ impl OpenAiCompatibleProvider {
         &self,
         request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
-        let capabilities = self.capabilities.resolve(Vendor::OpenAi, &request.model);
+        let capabilities = self.capabilities.resolve_compatible(&request.model);
         self.open_stream_with_mode(request, RequestMode::from_capabilities(&capabilities))
             .await
     }
@@ -693,7 +693,7 @@ impl OpenAiCompatibleProvider {
     }
 
     fn apply_self_check(&self, model: &str, items: &[SelfCheckItem]) {
-        let mut capabilities = builtin(Vendor::OpenAi, model).unwrap_or_else(conservative_default);
+        let mut capabilities = builtin_compatible(model).unwrap_or_else(conservative_default);
         for item in items {
             match item.kind {
                 SelfCheckKind::Tools => capabilities.tools = item.passed,
@@ -888,7 +888,7 @@ impl Provider for OpenAiCompatibleProvider {
     }
 
     fn capabilities(&self, model: &str) -> ModelCapabilities {
-        self.capabilities.resolve(Vendor::OpenAi, model)
+        self.capabilities.resolve_compatible(model)
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
