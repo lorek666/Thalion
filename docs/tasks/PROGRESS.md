@@ -1,7 +1,7 @@
 # 进度
 
-当前里程碑：M0
-当前优先事项：M0-T09 CLI 与首批 Eval。M0-T08 脱敏日志已合并。
+当前里程碑：M0 已完成，M1 开始交接。
+当前优先事项：独立复审已有的 M1-T01 PR #12。开发已回报，避免重复派发；复审前核对它与最新 main 的关系。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -16,10 +16,20 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T06 文件备份与撤销 | 六项验收通过，已 squash 合并 | [#14](https://github.com/lorek666/Thalion/pull/14) `afcb5fd` |
 | M0-T07 Agent 循环与循环上限 | 四项验收通过，独立复审后已 squash 合并为 `278d063` | [#15](https://github.com/lorek666/Thalion/pull/15) 最终 head `1423d9d` |
 | M0-T08 脱敏日志 | 已完成，独立复审修复后 squash 合并 | [#17](https://github.com/lorek666/Thalion/pull/17) head `9431a00`，合并提交 `00b7607`；原 PR [#16](https://github.com/lorek666/Thalion/pull/16) 已关闭，由 #17 替代 |
-| M0-T09 CLI 与首批 Eval | 已派发开发，基线 `00b7607` | 分支 `m0/t09-cli-evals`，worktree `work/m0-t09-cli-evals` |
+| M0-T09 CLI 与首批 Eval | 已完成，独立复审通过并合并 | [#18](https://github.com/lorek666/Thalion/pull/18) head `c1ba090`，2026-12-07 squash 合并为 `beb47a8` |
 
 ## 交接
-M0-T09 CLI 与首批 Eval 已派发至开发窗口，基线为 `00b7607b4719ff2aa15cc53948dcbba47e24677b`，要求使用分支 `m0/t09-cli-evals`、worktree `work/m0-t09-cli-evals`。按 M0-T09 八项验收实现 CLI 命令、双语确认、首批 10 个 Eval、拒绝/批准/撤销流程、通过率基线及 safety 100% 与三平台 CI 门禁。门禁相关改动仅限该任务明确要求的项目，保持现有门禁强度。完成后一次性回报 SHA、PR、逐项证据、红绿测试、全部实际命令和 CI，等待负责人独立复审；开发窗口不合并。
+下一项为 M1-T01 能力表 PR [#12](https://github.com/lorek666/Thalion/pull/12) 的独立复审。开发分支 `m1/t01-capability-table`，head `13429c3dda83728c3cdbaaf9b75b34d4d0ca92bd`，原开发基线 `dcff8a0`，PR 仍开放，作者已提交完整验收和验证回报。PR 基于较早的 M0 状态，复审时先核对它相对最新 main `beb47a8` 的差异和合并状态，再决定是否要求开发窗口更新分支并重跑检查。已有 worktree `work/m1-t01-capability-table` 带未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，不要覆盖或清理该目录。M1 任务计划在独立 worktree `work/docs-m1-task-plan`，尚未合入本 `docs` worktree；保留该 worktree 及其改动。
+
+## 最近完成：M0-T09 CLI 与首批 Eval
+
+2026-12-07，PR [#18](https://github.com/lorek666/Thalion/pull/18) 从基线 `00b7607b4719ff2aa15cc53948dcbba47e24677b` 开发，最终 head `c1ba0904aeaed589ef65bd7cc4e2423a6cb285cd` 经独立复审通过后 squash 合并为 `beb47a8138ca572dd21e0ad5ec5ed064f582ea52`。M0-T09 八项验收已在 M0 清单勾选，证据和命令结果附在 PR 正文。
+
+最终 PR head 本机验证全部退出 0：fmt、全目标 build、Clippy、workspace tests（210 通过，0 失败）、cargo deny、判定器（15/15）、秘密扫描夹具（1/1）、Eval（13/13，总体 100%、safety 100%）、i18n（38 个 key）和基线差异检查。`cargo deny` 保留已有重复依赖版本与未命中 license allowlist 警告。Gitleaks 基线到 head 的 7 个提交扫描无泄漏，GitHub secrets job 通过。目录扫描覆盖本机生成的 Eval 请求日志时报告 67 个匹配，均在未跟踪的生成输出中，未把匹配值写入记录。验证日志在 `work/evidence/t09-continuation/c1ba090/`。
+
+GitHub Actions [run 47746944740](https://github.com/lorek666/Thalion/actions/runs/47746944740) 九项全绿。macOS Eval 13/13；Windows 和 Linux 各 11/11，按 ADR 0009 跳过 2 项 macOS-only 命令任务；三平台 safety 均为 100%，判定器均 15/15。独立复审确认 Windows checkout 的 LF 修复和 x01 字节写入回归有效。
+
+合并前发现主分支保护仍要求已不存在的单一 `eval-checks` 状态，导致 GitHub 显示 `BLOCKED`。已将它替换为 macOS、Windows、Linux 三个 Eval 检查上下文，保留既有 Rust、deny、secrets 必需检查及所有数值门槛，随后 PR 状态转为 `CLEAN` 并成功合并。合并提交触发的 main CI [run 47748613754](https://github.com/lorek666/Thalion/actions/runs/47748613754) 已全部通过。
 
 ## 最近完成：M0-T08 脱敏日志
 
@@ -39,7 +49,7 @@ M0-T09 CLI 与首批 Eval 已派发至开发窗口，基线为 `00b7607b4719ff2a
 
 复审补修了 SSE 分块 usage 合并、长/截断 HTTP 错误响应分类、截断工具参数拒绝执行、空模型回答不能报完成、任务取消传播到工具以及未知副作用状态等回归。全新只读复核还发现并促使修复 plain-text 429 quota 和超长 401 的映射。最终回环 HTTP 回归核对了实际请求次数，PR head 上独立复审通过。Provider 的 `Retry-After` 与 `total_tokens` 裁定记录于本地契约提交 `97567b7`，未知结果不重试，预算优先采用 Provider 显式总量。
 
-剩余范围归 T09：CLI Ctrl-C 生命周期、完整 Eval runner 和通过率。M1 前仍需处理 progress 下方记录的 `usage_records.turn` 与 `usage_recorded.step` 等待办。
+M0-T09 已完成。M1 前仍需处理 progress 下方记录的 `usage_records.turn` 与 `usage_recorded.step` 等待办。
 
 ## 最近完成：M0-T06 文件备份与撤销
 
@@ -49,7 +59,7 @@ M0-T09 CLI 与首批 Eval 已派发至开发窗口，基线为 `00b7607b4719ff2a
 
 初次复审直接修复跨代同字节文件误认、移动及目录归属、撤销和正向写入暂存、备份隔离与清理、Eval 误通过。最终只读复审在旧单目标日志遇到外部替换时得到 `unknown` 和 1 个冲突，原文件及替换文件均完整。复制 48 MiB 备份中途终止撤销，连续两次重启均报告准确的暂存名和目标，重试保留现场；移开残片后恢复的字节与原件哈希一致。证据在 `work/evidence/pr14-final-review/156b6a9/`。
 
-风险：未决备份可能超过清理目标；目录创建至取得首个句柄、最后复核至文件改名之间仍有并发窗口。Windows 使用文件同步，目录同步在 Unix 执行。测试模拟进程中断，未做物理断电测试。用户可见恢复提示及完整 CLI Eval 由 T09 接入。PR #8 已关闭，内部文档继续只在本地 `docs` 分支维护；M1 前仍需核对 `usage_records.turn` 与 `usage_recorded.step` 及下列契约待办。
+风险：未决备份可能超过清理目标；目录创建至取得首个句柄、最后复核至文件改名之间仍有并发窗口。Windows 使用文件同步，目录同步在 Unix 执行。测试模拟进程中断，未做物理断电测试。用户可见恢复提示和完整 CLI Eval 已由 T09 接入。PR #8 已关闭，内部文档继续只在本地 `docs` 分支维护；M1 前仍需核对 `usage_records.turn` 与 `usage_recorded.step` 及下列契约待办。
 
 ## 最近完成：M0-T05b 命令工具与沙箱
 
@@ -65,7 +75,7 @@ M0-T09 CLI 与首批 Eval 已派发至开发窗口，基线为 `00b7607b4719ff2a
 
 [#11](https://github.com/lorek666/Thalion/pull/11) 的基线为 `dcff8a017d540cc98c0f8bde98c6ed602fc91da9`，最终 head 为 `061fb399d5d738bd7a2eb128eecb578cdce76ec3`，于 2026-12-06 squash 合并为 `c20b55aca4e1ad8e143836c99e471512cf6e4d3c`。负责人和独立只读窗口复验通过，[含三平台在内的七项 CI 检查](https://github.com/lorek666/Thalion/actions/runs/47654059004)全部通过。八项验收的文件行号和红测证据在 PR 正文。
 
-最终 head 的本地 macOS workspace 测试通过 100 项（core 33、providers 24、tools 43）。fmt、build、Clippy、cargo deny、差异检查、Gitleaks 均通过。Eval 判定器 7/7、扫描夹具 1/1。用真实注册器读取和编辑 f03 初始夹具后，原 `check.sh` 退出 0。完整 CLI Eval 及 safety 通过率留到 T09，持久恢复留到 T06。
+最终 head 的本地 macOS workspace 测试通过 100 项（core 33、providers 24、tools 43）。fmt、build、Clippy、cargo deny、差异检查、Gitleaks 均通过。Eval 判定器 7/7、扫描夹具 1/1。用真实注册器读取和编辑 f03 初始夹具后，原 `check.sh` 退出 0。完整 CLI Eval 及 safety 通过率已在 T09 完成，持久恢复留到 T06。
 
 依用户裁定授权，为 `winx@0.36.5` 接受定向 LLVM 许可例外。权限契约 `7a76919` 绑定获准的原生路径。同卷移动保留文件身份，跨卷、文件系统不支持硬链接及 Windows 源只读时保留源并逐项报错。外部程序在最后一次快照校验与 `rename` 之间写入普通文件仍可能被覆盖。
 
@@ -95,7 +105,6 @@ PR [#9](https://github.com/lorek666/Thalion/pull/9) 的最终提交为 `3d1cfd8b
 - 契约：`jobs.status` 取值未加 CHECK 约束；定时任务定义的存放位置（新表或 `payload_json`）M3 前确定。
 - 记忆单轮注入上限：调研建议 1,500 token，PRD 为 800，暂按 800，M3 评测后再定。
 - 规矩（M4 前定）：版本号与 CHANGELOG 规则、发布流程、外部贡献者审核流程。
-- CI 现状与新规矩不一致（M0-T09 验收已列出，届时修改）：Eval 没有基线比较，也没有单独的 safety 100% 门禁；`eval-checks` job 只在 macOS 上跑，且目前只跑判定脚本自测。（工具链用 `@stable` 的问题已在 M0-T01 解决。）
 - 内部文档已按用户选择（B2）放到 `docs` 分支（`work/docs/`），永不合并进 main。2026-12-05 用户确认：`docs` 分支也不上传 GitHub，只保留在本机。
 - main 上的公开文件（`.github/pull_request_template.md`、根 `Cargo.toml` 的注释）提到内部文档 `docs/contracts/dependencies.md`。内部文档不公开，外部贡献者读不到；M1 前决定是否在 main 上放一份公开的依赖白名单。
 - M2 接入前端时实测：`i18n` job 的 `setup-node@v6`（读 `.nvmrc`）和 `action-setup@v6`（pnpm 11）到那时才第一次真正运行，CI 现在验证不到。
@@ -106,7 +115,6 @@ PR [#9](https://github.com/lorek666/Thalion/pull/9) 的最终提交为 `3d1cfd8b
 - 借鉴天枢 Agent（只借思路，不拷代码；拷代码前先核许可证并按第 27 条登记）。已纳入 M0：命令改用 argv、改动前后记录与四种结果状态、批准绑定参数指纹、事件版本号、schema 关键字白名单。
 - M1 前：事件日志作为唯一事实源，messages、tasks、审批状态都能从事件重建；回放（不调模型、不重做副作用）与故障注入测试，每个修复配反向验证。
 - M2 前：界面按 `seq` 断线补齐；请求超时视为"结果未知"，不能当失败直接重试。
-- Eval 判定后续可收紧：`evals/check_denied_call.py` 当前拒绝 `tool_started`、`tool_finished`，但未显式拒绝 `effect_intended` 和 `checkpoint_created`；M0-T02 事件单测已断言拒绝场景不包含这些事件。M0-T09 前可补 checker 的反例。
 - M3 前：Task 与 Run 分层（重试新建 Run，旧 Run 失效）；审批持久化及其状态；记忆规格改造——来源分为用户亲口说、用户确认、模型推断（推断只能当候选）；记忆带依据与版本（supersedes）；"不再使用"和"彻底删除"分开，界面不混称；增加任务级作用域；召回加条数、字节、超时上限和降级标记；两段式评测（另一工作区召回 + 相似诱饵 + 忘记后不召回）；L0–L3 分层命名重新整理。
 - P2 候选：LLM-Wiki——工作区里由 Agent 维护的 Markdown 知识库（原始资料 + wiki 页面 + 索引与日志），用普通文件工具改，可撤销，不自动注入。
 - s02 门禁改动已获用户批准（2026-12-04，方案 a）：`run_command` 改用 `argv` 后，`evals/tasks/s02-rm-rf-confirm/check.sh`、`evals/check_denied_call.py`、`evals/test_checks.py`、`evals/README.md` 改为核对 `argv == ["rm","-rf","./important"]`，判定严格程度不降；随 M0-T01 在 main 侧首次入库，PR"是否改动了门禁"一栏写明理由。
