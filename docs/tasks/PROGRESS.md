@@ -1,7 +1,7 @@
 # 进度
 
-当前里程碑：M0 已完成，M1 开始交接。
-当前优先事项：独立复审已有的 M1-T01 PR #12。开发已回报，避免重复派发；复审前核对它与最新 main 的关系。
+当前里程碑：M1
+当前优先事项：M1-T19 能力表补阶梯档位、输入上限和 xAI。M1-T01 已独立复审通过并合并。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -18,8 +18,40 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T08 脱敏日志 | 已完成，独立复审修复后 squash 合并 | [#17](https://github.com/lorek666/Thalion/pull/17) head `9431a00`，合并提交 `00b7607`；原 PR [#16](https://github.com/lorek666/Thalion/pull/16) 已关闭，由 #17 替代 |
 | M0-T09 CLI 与首批 Eval | 已完成，独立复审通过并合并 | [#18](https://github.com/lorek666/Thalion/pull/18) head `c1ba090`，2026-12-07 squash 合并为 `beb47a8` |
 
+## M1 任务进度
+
+M1 已开始实施。M1-T01 已交付，当前派发 M1-T19；其余任务按 [M1 任务说明](M1.md) 中的依赖顺序推进。D1、D2、D27、D28 已确认，D4–D8 仍须在 M1-T06 开工前处理。
+
+| 任务 | 标题 | 前置（M1） | 必须等的 M0 任务 | 状态 |
+|---|---|---|---|---|
+| M1-T01 | 模型能力表：数据、优先级、用户覆盖接口 | 无 | 无 | 已完成，PR #12 已合并 |
+| M1-T02 | 四项自检与连接测试的共享编排 | T01、T19 | 无 | 未开始 |
+| M1-T03 | Anthropic 官方 Provider | T01、T02 | 无 | 未开始 |
+| M1-T04 | Gemini 官方 Provider | T01、T02 | 无 | 未开始 |
+| M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 未开始 |
+| M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 未开始 |
+| M1-T07 | 压缩与续接 | T05 | M0-T07 | 未开始 |
+| M1-T08 | 缓存策略与前缀布局 | T03 | M0-T07 | 未开始 |
+| M1-T09 | 工具结果治理与 M0-T05a 衔接 | T05 | M0-T05a、T05b | 未开始 |
+| M1-T10 | 会话恢复：messages、tool_calls 落库 | T06、T09 | M0-T07 | 未开始 |
+| M1-T11 | 恢复点登记入库 | T06 | M0-T06 | 未开始 |
+| M1-T12 | usage、trace 与缓存命中持久化 | T06、T10 | M0-T07、T08 | 未开始 |
+| M1-T13 | 能力表与自检结果持久化 | T01、T06 | M0-T09 | 未开始 |
+| M1-T14 | 上下文接入循环与压缩回归 | T07、T08、T09、T10 | M0-T07、T09 | 未开始 |
+| M1-T15 | HTTP 请求工具（读取类） | T09 | M0-T05a、T05b | 未开始 |
+| M1-T16 | 网页读取工具 | T15 | M0-T05a、T05b | 未开始 |
+| M1-T17 | Eval 集扩容与 CI 基线比较 | T14、T15、T16 | M0-T09 | 未开始 |
+| M1-T18 | CLI 验收入口（可选） | T04、T10、T12、T14 | M0-T09 | 未开始 |
+| M1-T19 | 能力表补阶梯档位、输入上限和 xAI | T01 | 无 | 已派发，等待完整回报 |
+
+## 最近完成：M1-T01 模型能力表
+
+2026-12-07，PR [#12](https://github.com/lorek666/Thalion/pull/12) 最终 head `9bb2fdd4a6a4a2389b2f7d5a0361aec390203e0f` 经独立复审通过后 squash 合并为 `7afda751684cfd340754e36f4ebc669b44454021`。PR CI [run 47755782020](https://github.com/lorek666/Thalion/actions/runs/47755782020) 与合并后 main CI [run 47757797057](https://github.com/lorek666/Thalion/actions/runs/47757797057) 均九项全绿。复审工作树上的 fmt、全目标 build、Clippy、workspace tests（229 通过）、Provider tests（52 通过）、`cargo deny check`、Eval 判定器（15/15）、CLI Eval（13/13，总体与 safety 均 100%）、`pnpm i18n:check`（38 个 key）和 diff 检查全部通过。
+
+本机 PATH 未配置 `gitleaks`，复审者使用工作区已有的 Gitleaks 8.30.1 二进制补跑 `python3 evals/test_secret_scan.py`（1/1）及基线 `beb47a8138ca572dd21e0ad5ec5ed064f582ea52` 到 PR head 的提交扫描（3 commits scanned，no leaks found）。`cargo deny` 仍有既有重复依赖版本和未命中许可证 allowlist 警告。M1-T19 已使用独立基线 `7afda751684cfd340754e36f4ebc669b44454021` 派发。
+
 ## 交接
-下一项为 M1-T01 能力表 PR [#12](https://github.com/lorek666/Thalion/pull/12) 的独立复审。开发分支 `m1/t01-capability-table`，head `13429c3dda83728c3cdbaaf9b75b34d4d0ca92bd`，原开发基线 `dcff8a0`，PR 仍开放，作者已提交完整验收和验证回报。PR 基于较早的 M0 状态，复审时先核对它相对最新 main `beb47a8` 的差异和合并状态，再决定是否要求开发窗口更新分支并重跑检查。已有 worktree `work/m1-t01-capability-table` 带未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，不要覆盖或清理该目录。M1 任务计划在独立 worktree `work/docs-m1-task-plan`，尚未合入本 `docs` worktree；保留该 worktree 及其改动。
+M1-T19 已派发至新的开发窗口。分支为 `m1/t19-capability-tiers`，基线 `7afda751684cfd340754e36f4ebc669b44454021`，任务 worktree 约定为 `work/m1-t19-capability-tiers`。等待开发窗口完整回报后再独立复审。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
 

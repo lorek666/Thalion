@@ -1,8 +1,13 @@
 # Provider 规格
 
 ## 能力表（ModelCapabilities）
-字段：`context_window`、`max_output`、`tools`、`streaming`、`thinking`、`image_input`、`pdf_input`、`prompt_cache`。
-来源优先级：用户手动覆盖 > 自检结果 > 内置配置 > 保守默认（128k / 4k / 全部 false 除 streaming）。
+字段：`context_window`、`max_output`、`tools`、`streaming`、`thinking`、`image_input`、`pdf_input`、`prompt_cache`、`price_step`（可空）。
+来源优先级：用户手动覆盖 > 自检结果 > 内置配置 > 保守默认（128k / 4k / 全部 false 除 streaming / `price_step` 为空）。
+
+2026-12-06 定的三条（M1 的 D27）：
+- `context_window` 记该型号一次请求能输入的最大 token 数。models.dev 另外标了输入上限（`limit.input`）的型号记输入上限，没标的记 `limit.context`。例如 gpt-5 记 272k，不记 400k。
+- `price_step` 是阶梯档位：上下文超过这么多 token 后输入价格变贵。取自 models.dev 的阶梯价格，只取价格变贵的档，多档取最先变贵的一档；没有阶梯为空。压缩阈值默认取它和"窗口 × 0.8"中较小的那个（见 [上下文规格"预算"](context.md)）。自检测不了价格，写回自检结果时保留原来的 `price_step`。
+- 查内置数据：Anthropic、Gemini 的专用通道只查自己一家；OpenAI 兼容通道按型号名查整张内置表，因为中转站会用原厂的型号名转卖别家的模型（如 `grok-4.5`）。内置表因此覆盖 OpenAI、Anthropic、Google、xAI 四家；同一个型号名不能在两家各有一条。
 
 ## 连接测试
 - `/v1/models` 超时 10s；列表按"主流模型优先"排序，最多显示 8 个，可搜索、可手填。

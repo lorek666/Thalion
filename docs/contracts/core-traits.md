@@ -15,6 +15,7 @@ pub struct ModelCapabilities {
     pub context_window: u32, pub max_output: u32,
     pub tools: bool, pub streaming: bool, pub thinking: bool,
     pub image_input: bool, pub pdf_input: bool, pub prompt_cache: bool,
+    pub price_step: Option<u32>,   // 阶梯档位：上下文超过这么多 token 后输入价格变贵；没有阶梯则 None（D27）
     pub source: CapabilitySource, // Builtin | SelfCheck | UserOverride
 }
 
@@ -86,7 +87,7 @@ pub struct ChatRequest {
     pub system: String,
     pub messages: Vec<Message>,
     pub tools: Vec<ToolSpec>,        // 已按名称排序
-    pub max_output: u32,
+    pub max_output: u32,             // 回答上限，怎么填见 context.md"预算"（D28）
     pub cache_key: Option<String>,   // OpenAI prompt_cache_key = session_id
 }
 pub struct ToolSpec { pub name: String, pub description: String, pub schema: serde_json::Value }
