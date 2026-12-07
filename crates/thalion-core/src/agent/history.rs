@@ -88,6 +88,7 @@ impl ToolEventSink {
             if let Event::SessionStarted(start) = &mut event {
                 start.meta.task_id = None;
             }
+            event.set_payload_version();
             if !matches!(event, Event::AssistantDelta(_)) {
                 journal.events.push(event.clone());
             }

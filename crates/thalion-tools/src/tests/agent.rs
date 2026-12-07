@@ -198,11 +198,11 @@ async fn agent_traces_model_calls_and_child_tools_without_sensitive_content() {
                 proposed("private", "read_file", json!({"path":"private.txt"})),
                 proposed("env", "read_file", json!({"path":".env"})),
                 StreamEvent::Usage(Usage {
-                    input: 12,
-                    cached_input: 5,
-                    cache_write_input: 0,
-                    output: 4,
-                    reasoning_output: 0,
+                    input: Some(12),
+                    cached_input: Some(5),
+                    cache_write_input: Some(0),
+                    output: Some(4),
+                    reasoning_output: Some(0),
                     total: Some(20),
                 }),
             ],
@@ -212,11 +212,11 @@ async fn agent_traces_model_calls_and_child_tools_without_sensitive_content() {
             vec![
                 StreamEvent::TextDelta("done".into()),
                 StreamEvent::Usage(Usage {
-                    input: 18,
-                    cached_input: 0,
-                    cache_write_input: 0,
-                    output: 2,
-                    reasoning_output: 0,
+                    input: Some(18),
+                    cached_input: Some(0),
+                    cache_write_input: Some(0),
+                    output: Some(2),
+                    reasoning_output: Some(0),
                     total: Some(20),
                 }),
             ],
@@ -611,11 +611,11 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
                 vec![
                     proposed("read", "read_file", json!({"path":"original"})),
                     StreamEvent::Usage(Usage {
-                        input: 70,
-                        output: 80,
-                        cached_input: 52,
-                        cache_write_input: 9,
-                        reasoning_output: 4,
+                        input: Some(70),
+                        output: Some(80),
+                        cached_input: Some(52),
+                        cache_write_input: Some(9),
+                        reasoning_output: Some(4),
                         total: Some(32),
                     }),
                 ],
@@ -629,11 +629,11 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
                 vec![
                     proposed("write", "write_file", json!({"path":"new","content":"ok"})),
                     StreamEvent::Usage(Usage {
-                        input: 4,
-                        output: 3,
-                        cached_input: 3,
-                        cache_write_input: 1,
-                        reasoning_output: 2,
+                        input: Some(4),
+                        output: Some(3),
+                        cached_input: Some(3),
+                        cache_write_input: Some(1),
+                        reasoning_output: Some(2),
                         total: None,
                     }),
                 ],
@@ -678,6 +678,155 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
             assert_eq!(finish.outcome, TaskOutcome::Completed);
         }
     }
+}
+
+#[tokio::test]
+async fn incomplete_usage_is_not_budgeted_but_later_complete_usage_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                proposed("list", "list_dir", json!({"path":"."})),
+                StreamEvent::Usage(Usage {
+                    input: Some(100),
+                    cached_input: None,
+                    cache_write_input: None,
+                    output: None,
+                    reasoning_output: None,
+                    total: None,
+                }),
+            ],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![
+                StreamEvent::TextDelta("done".into()),
+                StreamEvent::Usage(Usage {
+                    input: Some(8),
+                    cached_input: None,
+                    cache_write_input: None,
+                    output: Some(7),
+                    reasoning_output: None,
+                    total: None,
+                }),
+            ],
+            StopReason::EndTurn,
+        ),
+    ]);
+    let registry = registry();
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut input = request();
+    input.limits.max_tokens = 15;
+    let mut history = SessionHistory::default();
+
+    let finish = agent.run_task(&mut history, input, &ctx, |_| {}).await;
+
+    assert_eq!(
+        provider.requests().len(),
+        2,
+        "the first incomplete usage must not consume the later step's budget"
+    );
+    assert_eq!(finish.kind, Some(TaskEndKind::Limit(LimitKind::Tokens)));
+    assert!(history.events().iter().any(
+        |event| matches!(event, Event::LimitReached(limit) if limit.value == 15 && limit.limit == 15)
+    ));
+    let usage = history
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::UsageRecorded(event) => Some((
+                event.step,
+                event.usage.input,
+                event.usage.output,
+                event.usage.total,
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        usage,
+        [(1, Some(100), None, None), (2, Some(8), Some(7), None)]
+    );
+
+    for event in history.events() {
+        let recorded = serde_json::to_value(&event).unwrap();
+        let expected = if recorded["type"] == "usage_recorded" {
+            2
+        } else {
+            1
+        };
+        assert_eq!(recorded["v"], expected, "{recorded}");
+    }
+}
+
+#[tokio::test]
+async fn split_usage_events_merge_reported_counts_for_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                proposed("list", "list_dir", json!({"path":"."})),
+                StreamEvent::Usage(Usage {
+                    input: Some(100),
+                    cached_input: None,
+                    cache_write_input: None,
+                    output: None,
+                    reasoning_output: None,
+                    total: None,
+                }),
+                StreamEvent::Usage(Usage {
+                    input: None,
+                    cached_input: None,
+                    cache_write_input: None,
+                    output: Some(20),
+                    reasoning_output: None,
+                    total: None,
+                }),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+
+    let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    let usage = history
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::UsageRecorded(event) => Some(event.usage),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        usage,
+        [Usage {
+            input: Some(100),
+            cached_input: None,
+            cache_write_input: None,
+            output: Some(20),
+            reasoning_output: None,
+            total: None,
+        }]
+    );
 }
 
 #[tokio::test]
@@ -1367,12 +1516,12 @@ async fn explicit_zero_and_overflowing_fallback_are_budgeted_without_wrapping() 
             vec![
                 proposed("allowed", "list_dir", json!({"path":"."})),
                 StreamEvent::Usage(Usage {
-                    input: u64::MAX,
-                    output: 2,
+                    input: Some(u64::MAX),
+                    output: Some(2),
                     total: Some(0),
-                    cached_input: 0,
-                    cache_write_input: 0,
-                    reasoning_output: 0,
+                    cached_input: Some(0),
+                    cache_write_input: Some(0),
+                    reasoning_output: Some(0),
                 }),
             ],
             StopReason::ToolUse,
@@ -1385,12 +1534,12 @@ async fn explicit_zero_and_overflowing_fallback_are_budgeted_without_wrapping() 
                     json!({"path":"never","content":"unexecuted"}),
                 ),
                 StreamEvent::Usage(Usage {
-                    input: u64::MAX,
-                    output: 2,
+                    input: Some(u64::MAX),
+                    output: Some(2),
                     total: None,
-                    cached_input: 0,
-                    cache_write_input: 0,
-                    reasoning_output: 0,
+                    cached_input: Some(0),
+                    cache_write_input: Some(0),
+                    reasoning_output: Some(0),
                 }),
             ],
             StopReason::ToolUse,

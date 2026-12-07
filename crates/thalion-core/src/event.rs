@@ -15,9 +15,10 @@ use crate::provider::{ProviderErrorKind, Usage};
 use crate::session::{LimitKind, TaskEndKind, TaskOutcome};
 use crate::tool::{CheckpointOp, EffectState, EffectTarget, ResultKind, ToolErrorCode};
 
-/// Version of the event payloads in this module. An event type whose payload
-/// changes meaning gets a new version; readers keep accepting the old ones.
+/// Version of event payloads that have not changed.
 pub const EVENT_VERSION: u32 = 1;
+/// The first version with optional provider usage counts.
+pub const USAGE_RECORDED_VERSION: u32 = 2;
 
 /// The fields every event carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +61,38 @@ pub enum Event {
     TaskFinished(TaskFinished),
     UndoApplied(UndoApplied),
     Error(ErrorEvent),
+}
+
+impl Event {
+    pub(crate) fn set_payload_version(&mut self) {
+        let version = if matches!(self, Self::UsageRecorded(_)) {
+            USAGE_RECORDED_VERSION
+        } else {
+            EVENT_VERSION
+        };
+        self.meta_mut().v = version;
+    }
+
+    fn meta_mut(&mut self) -> &mut EventMeta {
+        match self {
+            Self::SessionStarted(event) => &mut event.meta,
+            Self::UserMessage(event) => &mut event.meta,
+            Self::AssistantDelta(event) => &mut event.meta,
+            Self::AssistantMessage(event) => &mut event.meta,
+            Self::ToolProposed(event) => &mut event.meta,
+            Self::PermissionDecided(event) => &mut event.meta,
+            Self::EffectIntended(event) => &mut event.meta,
+            Self::ToolStarted(event) => &mut event.meta,
+            Self::ToolFinished(event) => &mut event.meta,
+            Self::CheckpointCreated(event) => &mut event.meta,
+            Self::UsageRecorded(event) => &mut event.meta,
+            Self::Compacted(event) => &mut event.meta,
+            Self::LimitReached(event) => &mut event.meta,
+            Self::TaskFinished(event) => &mut event.meta,
+            Self::UndoApplied(event) => &mut event.meta,
+            Self::Error(event) => &mut event.meta,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

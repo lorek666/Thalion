@@ -64,13 +64,19 @@ pub enum StreamEvent {
 }
 
 /// Token counts of one model call, as the provider reports them.
+/// `None` means no count was reported; `Some(0)` is an explicit zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
-    pub input: u64,
-    pub cached_input: u64,
-    pub cache_write_input: u64,
-    pub output: u64,
-    pub reasoning_output: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_output: Option<u64>,
     /// The provider's explicit total, when supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,

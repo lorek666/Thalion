@@ -455,11 +455,11 @@ async fn stream_parses_text_usage_and_request_shape() {
             Ok(StreamEvent::TextDelta("Hel".to_owned())),
             Ok(StreamEvent::TextDelta("lo".to_owned())),
             Ok(StreamEvent::Usage(Usage {
-                input: 10,
-                cached_input: 4,
-                cache_write_input: 0,
-                output: 3,
-                reasoning_output: 1,
+                input: Some(10),
+                cached_input: Some(4),
+                cache_write_input: None,
+                output: Some(3),
+                reasoning_output: Some(1),
                 total: None,
             })),
             Ok(StreamEvent::Done(StopReason::EndTurn)),
@@ -593,11 +593,11 @@ async fn stream_assembles_multiple_tool_calls_by_index() {
                 args: json!({"text": "second"}),
             })),
             Ok(StreamEvent::Usage(Usage {
-                input: 7,
-                cached_input: 0,
-                cache_write_input: 0,
-                output: 2,
-                reasoning_output: 0,
+                input: Some(7),
+                cached_input: None,
+                cache_write_input: None,
+                output: Some(2),
+                reasoning_output: None,
                 total: None,
             })),
             Ok(StreamEvent::Done(StopReason::ToolUse)),
@@ -682,11 +682,11 @@ async fn non_stream_json_fallback_still_returns_complete_events() {
                 args: json!({"text": "json"}),
             })),
             Ok(StreamEvent::Usage(Usage {
-                input: 5,
-                cached_input: 0,
-                cache_write_input: 0,
-                output: 4,
-                reasoning_output: 0,
+                input: Some(5),
+                cached_input: None,
+                cache_write_input: None,
+                output: Some(4),
+                reasoning_output: None,
                 total: None,
             })),
             Ok(StreamEvent::Done(StopReason::ToolUse)),
@@ -1014,11 +1014,11 @@ async fn failed_capabilities_disable_features_but_self_checks_can_retry_them() {
         vec![
             Ok(StreamEvent::TextDelta("fallback response".to_owned())),
             Ok(StreamEvent::Usage(Usage {
-                input: 6,
-                cached_input: 0,
-                cache_write_input: 0,
-                output: 2,
-                reasoning_output: 0,
+                input: Some(6),
+                cached_input: None,
+                cache_write_input: None,
+                output: Some(2),
+                reasoning_output: None,
                 total: None,
             })),
             Ok(StreamEvent::Done(StopReason::EndTurn)),
@@ -1381,7 +1381,7 @@ async fn explicit_total_and_invalid_call_survive_json_and_sse_conversion() {
         let p = provider(&server, TEST_KEY, Duration::from_secs(5));
         let events = collect(p.stream(chat_request("fixture")).await.unwrap()).await;
         assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::ToolCall(call)) if call.id == "bad-args" && call.args.is_null())), "{events:?}");
-        assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::Usage(usage)) if usage.input == 8 && usage.total == Some(total))), "{events:?}");
+        assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::Usage(usage)) if usage.input == Some(8) && usage.total == Some(total))), "{events:?}");
     }
 }
 

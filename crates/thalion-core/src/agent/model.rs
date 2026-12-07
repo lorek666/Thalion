@@ -107,12 +107,22 @@ pub(super) async fn complete(
                                 }
                                 response.parts.push(Part::ToolCall(call));
                             }
-                            StreamEvent::Usage(mut usage) => {
-                                if usage.total.is_none() {
-                                    usage.total =
-                                        response.usage.as_ref().and_then(|prior| prior.total);
-                                }
-                                response.usage = Some(usage);
+                            StreamEvent::Usage(usage) => {
+                                response.usage = Some(match response.usage.take() {
+                                    Some(previous) => Usage {
+                                        input: usage.input.or(previous.input),
+                                        cached_input: usage.cached_input.or(previous.cached_input),
+                                        cache_write_input: usage
+                                            .cache_write_input
+                                            .or(previous.cache_write_input),
+                                        output: usage.output.or(previous.output),
+                                        reasoning_output: usage
+                                            .reasoning_output
+                                            .or(previous.reasoning_output),
+                                        total: usage.total.or(previous.total),
+                                    },
+                                    None => usage,
+                                });
                             }
                             StreamEvent::Done(reason) => return Ok(reason),
                         }
