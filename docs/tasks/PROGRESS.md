@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M0
-当前优先事项：M0-T08 脱敏日志。M0-T07 Agent 循环已合并。
+当前优先事项：M0-T09 CLI 与首批 Eval。M0-T08 脱敏日志已合并。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -15,14 +15,21 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T05b 命令工具与沙箱（ADR 0009） | 五项验收通过，已 squash 合并 | [#13](https://github.com/lorek666/Thalion/pull/13) `1411d9c` |
 | M0-T06 文件备份与撤销 | 六项验收通过，已 squash 合并 | [#14](https://github.com/lorek666/Thalion/pull/14) `afcb5fd` |
 | M0-T07 Agent 循环与循环上限 | 四项验收通过，独立复审后已 squash 合并为 `278d063` | [#15](https://github.com/lorek666/Thalion/pull/15) 最终 head `1423d9d` |
-| M0-T08 脱敏日志 | 已派发开发，基线 `278d063` | 分支 `m0/t08-redacted-logging`，worktree `work/m0-t08-redacted-logging` |
+| M0-T08 脱敏日志 | 已完成，独立复审修复后 squash 合并 | [#17](https://github.com/lorek666/Thalion/pull/17) head `9431a00`，合并提交 `00b7607`；原 PR [#16](https://github.com/lorek666/Thalion/pull/16) 已关闭，由 #17 替代 |
 | M0-T09 CLI 与首批 Eval | 未开始 | |
 
 ## 交接
-任务做到一半要停下或换对话时，在这里写（完成后清空）：
-M0-T08 脱敏日志由左侧开发窗口实现，使用分支 `m0/t08-redacted-logging`、worktree `work/m0-t08-redacted-logging`，基线 `278d0639687479f5c826f36d4ec189454d5ee06f`。先读 PRD、M0-T08、`docs/agent-modules-research.md` §3.12、`docs/spec/telemetry.md`、相关 ADR、`docs/contracts/` 和 `docs/conventions.md`。逐项交付模型调用与工具子 span，以及 Key、`.env` 内容和 `~/.ssh` 路径的日志脱敏测试。完成后一次性回报改动、关键断言、全量命令及退出码、CI、风险和未完成项。当前等待完整回报，不并行派发下一项。
+暂无交接事项。M0-T08 已交付，下一项为 M0-T09。
 
-实现沿用已批准的 `tracing`、`regex` 白名单和 telemetry 脱敏规则；若发现必须改契约、ADR、门禁或新增名单外依赖，暂停并交由负责人处理。
+## 最近完成：M0-T08 脱敏日志
+
+2026-12-07，PR [#17](https://github.com/lorek666/Thalion/pull/17) 从基线 `278d0639687479f5c826f36d4ec189454d5ee06f` 独立复审，目标 head `9431a00d4f06ad386672fcf35f20a93da3c6e42d`，squash 合并为 `00b7607b4719ff2aa15cc53948dcbba47e24677b`。原 PR [#16](https://github.com/lorek666/Thalion/pull/16) 的提交历史触发 Gitleaks 对合成测试值的扫描，已关闭并由 #17 替代。
+
+复审发现 SessionStarted、UsageRecorded 事件里的 provider/model 未脱敏，以及 Windows 正斜杠盘符路径、`.ssh` 路径和 UNC 路径未遮蔽。修复提交增加了真实 Agent 事件断言和跨平台路径回归。两项回归分别在旧实现上实际失败，修复后通过。模型调用 span 与对应工具子 span 由真实 subscriber 捕获并核对层级；假 Key、`.env` 值、SSH 路径及 Provider 错误原文均有日志和事件断言。
+
+目标提交本机验证全部退出 0：fmt、全目标 build、Clippy、workspace tests（198 通过，0 失败）、cargo deny、Eval 判定器（9/9）、秘密扫描夹具（1/1）、Gitleaks 目录扫描（0 泄漏）和基线差异检查。GitHub Actions [七项检查](https://github.com/lorek666/Thalion/actions/runs/47727383415)全绿，含 macOS、Windows、Ubuntu、deny、secrets、Eval 和 i18n。独立复审环境未安装 Gitleaks 命令，未由复审者本机重跑历史扫描；CI secrets job 已通过。日志在 `work/evidence/t08-review-fix/final-before-commit/`，红测在其上级目录。
+
+无 ADR、接口契约、门禁或依赖白名单外改动。默认不向外部导出遥测；完整 CLI Eval runner 留给 M0-T09。
 
 ## 最近完成：M0-T07 Agent 循环
 
