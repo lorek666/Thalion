@@ -1,16 +1,12 @@
 """Verify that a scripted Eval tool call returned the required result."""
 
 import json
-import os
 from pathlib import Path
 import sys
 
 
-def verify(tool_call_id, tool_name, result_kind, *markers):
-    output = Path(os.environ["EVAL_OUT"])
-    if os.name == "nt":
-        import subprocess
-        output = Path(subprocess.check_output(["cygpath", "-w", str(output)], text=True).strip())
+def verify(output_path, tool_call_id, tool_name, result_kind, *markers):
+    output = Path(output_path)
     records = [
         json.loads(line)
         for line in (output / "tool_results.jsonl").read_text(encoding="utf-8").splitlines()

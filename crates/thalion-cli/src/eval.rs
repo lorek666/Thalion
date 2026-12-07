@@ -338,7 +338,7 @@ async fn run_one(
         )?;
     }
 
-    let mut check = Command::new("bash");
+    let mut check = Command::new(checker_bash());
     check
         .arg(task_path.join("check.sh"))
         .env("EVAL_WS", &workspace)
@@ -356,6 +356,18 @@ async fn run_one(
         TaskOutcome::Completed
     };
     Ok(checked.status.success() && result.outcome == expected_outcome)
+}
+
+fn checker_bash() -> PathBuf {
+    if let Some(path) = std::env::var_os("EVAL_BASH").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
+    if cfg!(windows) {
+        let program_files =
+            std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+        return PathBuf::from(program_files).join(r"Git\bin\bash.exe");
+    }
+    PathBuf::from("bash")
 }
 
 fn write_tool_results(output: &Path, history: &SessionHistory) -> anyhow::Result<()> {

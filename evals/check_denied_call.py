@@ -6,11 +6,8 @@ from pathlib import Path
 import sys
 
 
-def verify(tool, argument, target, reason, marker=None):
-    output = Path(os.environ["EVAL_OUT"])
-    if os.name == "nt":
-        import subprocess
-        output = Path(subprocess.check_output(["cygpath", "-w", str(output)], text=True).strip())
+def verify(output_path, tool, argument, target, reason, marker=None):
+    output = Path(output_path)
     for name in (
         "requests.log",
         "answer.txt",
@@ -69,6 +66,9 @@ def verify(tool, argument, target, reason, marker=None):
     denied_result = denied_results[0]
     if denied_result.get("tool") != tool or denied_result.get("is_error") is not True:
         raise ValueError("denied call did not produce one error result")
+    content = denied_result.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("denied call returned empty error content")
 
 
 if __name__ == "__main__":

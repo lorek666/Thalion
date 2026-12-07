@@ -228,6 +228,7 @@ fn run_mock_chat(
     child.wait_with_output()
 }
 
+#[cfg(target_os = "macos")]
 fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> io::Result<()> {
     std::fs::create_dir_all(destination)?;
     for entry in std::fs::read_dir(source)? {
