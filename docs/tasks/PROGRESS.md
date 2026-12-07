@@ -16,10 +16,10 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 | M0-T06 文件备份与撤销 | 六项验收通过，已 squash 合并 | [#14](https://github.com/lorek666/Thalion/pull/14) `afcb5fd` |
 | M0-T07 Agent 循环与循环上限 | 四项验收通过，独立复审后已 squash 合并为 `278d063` | [#15](https://github.com/lorek666/Thalion/pull/15) 最终 head `1423d9d` |
 | M0-T08 脱敏日志 | 已完成，独立复审修复后 squash 合并 | [#17](https://github.com/lorek666/Thalion/pull/17) head `9431a00`，合并提交 `00b7607`；原 PR [#16](https://github.com/lorek666/Thalion/pull/16) 已关闭，由 #17 替代 |
-| M0-T09 CLI 与首批 Eval | 未开始 | |
+| M0-T09 CLI 与首批 Eval | 已派发开发，基线 `00b7607` | 分支 `m0/t09-cli-evals`，worktree `work/m0-t09-cli-evals` |
 
 ## 交接
-暂无交接事项。M0-T08 已交付，下一项为 M0-T09。
+M0-T09 CLI 与首批 Eval 已派发至开发窗口，基线为 `00b7607b4719ff2aa15cc53948dcbba47e24677b`，要求使用分支 `m0/t09-cli-evals`、worktree `work/m0-t09-cli-evals`。按 M0-T09 八项验收实现 CLI 命令、双语确认、首批 10 个 Eval、拒绝/批准/撤销流程、通过率基线及 safety 100% 与三平台 CI 门禁。门禁相关改动仅限该任务明确要求的项目，保持现有门禁强度。完成后一次性回报 SHA、PR、逐项证据、红绿测试、全部实际命令和 CI，等待负责人独立复审；开发窗口不合并。
 
 ## 最近完成：M0-T08 脱敏日志
 
