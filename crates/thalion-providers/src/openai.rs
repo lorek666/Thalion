@@ -3,10 +3,10 @@
 //! The default relay is an OpenAI-compatible endpoint. This module only
 //! speaks that wire protocol; it does not contain vendor-specific branches.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,13 +16,14 @@ use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thalion_core::provider::{
-    CapabilitySource, ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError,
-    SelfCheckItem, SelfCheckKind, SelfCheckReport, StopReason, StreamEvent, ToolCall, ToolSpec,
-    Usage,
+    ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError, SelfCheckItem,
+    SelfCheckKind, SelfCheckReport, StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
 use time::macros::format_description;
 use time::{OffsetDateTime, PrimitiveDateTime};
+
+use crate::registry::{CapabilityStore, Vendor, builtin, conservative_default};
 
 const PROVIDER_ID: &str = "openai-compatible";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -233,7 +234,7 @@ impl OpenAiCompatibleProvider {
             base_url,
             api_key,
             timeout,
-            capabilities: CapabilityStore::default(),
+            capabilities: CapabilityStore::new(),
         })
     }
 
@@ -259,16 +260,14 @@ impl OpenAiCompatibleProvider {
     }
 
     /// A user override wins over self-check and built-in capabilities.
-    pub fn set_user_override(&self, model: impl Into<String>, mut capabilities: ModelCapabilities) {
-        capabilities.source = CapabilitySource::UserOverride;
-        match self.capabilities.overrides.write() {
-            Ok(mut overrides) => {
-                overrides.insert(model.into(), capabilities);
-            }
-            Err(poisoned) => {
-                poisoned.into_inner().insert(model.into(), capabilities);
-            }
-        }
+    pub fn set_user_override(&self, model: impl Into<String>, capabilities: ModelCapabilities) {
+        self.capabilities.set_override(&model.into(), capabilities);
+    }
+
+    /// Forget the user override of `model`, so that the self-check result or
+    /// the built-in entry answers for it again. Returns whether there was one.
+    pub fn clear_user_override(&self, model: impl Into<String>) -> bool {
+        self.capabilities.clear_override(&model.into())
     }
 
     async fn fetch_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
@@ -316,7 +315,7 @@ impl OpenAiCompatibleProvider {
         &self,
         request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
-        let capabilities = self.resolve_capabilities(&request.model);
+        let capabilities = self.capabilities.resolve(Vendor::OpenAi, &request.model);
         self.open_stream_with_mode(request, RequestMode::from_capabilities(&capabilities))
             .await
     }
@@ -694,7 +693,7 @@ impl OpenAiCompatibleProvider {
     }
 
     fn apply_self_check(&self, model: &str, items: &[SelfCheckItem]) {
-        let mut capabilities = self.self_check_base(model);
+        let mut capabilities = builtin(Vendor::OpenAi, model).unwrap_or_else(conservative_default);
         for item in items {
             match item.kind {
                 SelfCheckKind::Tools => capabilities.tools = item.passed,
@@ -708,39 +707,7 @@ impl OpenAiCompatibleProvider {
                 SelfCheckKind::PromptCache => capabilities.prompt_cache = item.passed,
             }
         }
-        capabilities.source = CapabilitySource::SelfCheck;
-        match self.capabilities.self_checked.write() {
-            Ok(mut checked) => {
-                checked.insert(model.to_owned(), capabilities);
-            }
-            Err(poisoned) => {
-                poisoned.into_inner().insert(model.to_owned(), capabilities);
-            }
-        }
-    }
-
-    fn self_check_base(&self, model: &str) -> ModelCapabilities {
-        builtin_capabilities(model).unwrap_or_else(conservative_default)
-    }
-
-    fn resolve_capabilities(&self, model: &str) -> ModelCapabilities {
-        if let Some(capabilities) = match self.capabilities.overrides.read() {
-            Ok(overrides) => overrides.get(model).cloned(),
-            Err(poisoned) => poisoned.into_inner().get(model).cloned(),
-        } {
-            return capabilities;
-        }
-        match self.capabilities.self_checked.read() {
-            Ok(checked) => checked
-                .get(model)
-                .cloned()
-                .unwrap_or_else(|| self.self_check_base(model)),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .get(model)
-                .cloned()
-                .unwrap_or_else(|| self.self_check_base(model)),
-        }
+        self.capabilities.record_self_check(model, capabilities);
     }
 }
 
@@ -921,7 +888,7 @@ impl Provider for OpenAiCompatibleProvider {
     }
 
     fn capabilities(&self, model: &str) -> ModelCapabilities {
-        self.resolve_capabilities(model)
+        self.capabilities.resolve(Vendor::OpenAi, model)
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
@@ -938,12 +905,6 @@ impl Provider for OpenAiCompatibleProvider {
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
         self.open_stream(request).await
     }
-}
-
-#[derive(Default)]
-struct CapabilityStore {
-    self_checked: RwLock<HashMap<String, ModelCapabilities>>,
-    overrides: RwLock<HashMap<String, ModelCapabilities>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1003,51 +964,6 @@ fn long_context_filler() -> String {
         filler.push_str(UNIT);
     }
     filler
-}
-
-fn builtin_capabilities(model: &str) -> Option<ModelCapabilities> {
-    let model = model.to_ascii_lowercase();
-    if model.starts_with("gpt-4o") {
-        return Some(ModelCapabilities {
-            context_window: 128_000,
-            max_output: 16_384,
-            tools: true,
-            streaming: true,
-            thinking: false,
-            image_input: true,
-            pdf_input: false,
-            prompt_cache: true,
-            source: CapabilitySource::Builtin,
-        });
-    }
-    if model.starts_with("gpt-4.1") {
-        return Some(ModelCapabilities {
-            context_window: 1_047_576,
-            max_output: 32_768,
-            tools: true,
-            streaming: true,
-            thinking: false,
-            image_input: true,
-            pdf_input: false,
-            prompt_cache: true,
-            source: CapabilitySource::Builtin,
-        });
-    }
-    None
-}
-
-fn conservative_default() -> ModelCapabilities {
-    ModelCapabilities {
-        context_window: 128_000,
-        max_output: 4_096,
-        tools: false,
-        streaming: true,
-        thinking: false,
-        image_input: false,
-        pdf_input: false,
-        prompt_cache: false,
-        source: CapabilitySource::Default,
-    }
 }
 
 fn parse_models(models: WireModels) -> Vec<ModelInfo> {

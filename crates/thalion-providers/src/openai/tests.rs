@@ -1194,6 +1194,94 @@ async fn error_details_redact_the_key() {
     );
 }
 
+fn override_entry(context_window: u32) -> ModelCapabilities {
+    ModelCapabilities {
+        context_window,
+        max_output: 1_234,
+        tools: false,
+        streaming: false,
+        thinking: false,
+        image_input: false,
+        pdf_input: false,
+        prompt_cache: false,
+        source: thalion_core::provider::CapabilitySource::Builtin,
+    }
+}
+
+#[test]
+fn the_provider_resolves_built_ins_through_the_shared_table() {
+    let server =
+        MockServer::start(|_request| Ok(ProviderResponse::mock_json(200, json!({"data": []}))));
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(1));
+
+    let shared = crate::registry::builtin(crate::registry::Vendor::OpenAi, "gpt-4o-mini")
+        .expect("gpt-4o-mini is in the built-in table");
+    assert_eq!(provider.capabilities("gpt-4o-mini"), shared);
+}
+
+#[test]
+fn clearing_a_user_override_falls_back_to_the_built_in_entry() {
+    let server =
+        MockServer::start(|_request| Ok(ProviderResponse::mock_json(200, json!({"data": []}))));
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(1));
+
+    provider.set_user_override("gpt-4o-mini", override_entry(9_999));
+    assert_eq!(provider.capabilities("gpt-4o-mini").context_window, 9_999);
+
+    assert!(provider.clear_user_override("gpt-4o-mini"));
+    let after_clearing = provider.capabilities("gpt-4o-mini");
+    assert_eq!(
+        after_clearing.source,
+        thalion_core::provider::CapabilitySource::Builtin
+    );
+    assert_ne!(after_clearing.context_window, 9_999);
+    assert!(!provider.clear_user_override("gpt-4o-mini"));
+}
+
+#[test]
+fn capability_state_is_not_shared_between_endpoints() {
+    let relay =
+        || MockServer::start(|_request| Ok(ProviderResponse::mock_json(200, json!({"data": []}))));
+    let first = provider(&relay(), TEST_KEY, Duration::from_secs(1));
+    let second = provider(&relay(), TEST_KEY, Duration::from_secs(1));
+
+    first.set_user_override("gpt-4o-mini", override_entry(9_999));
+    assert_eq!(first.capabilities("gpt-4o-mini").context_window, 9_999);
+    assert_eq!(
+        second.capabilities("gpt-4o-mini").source,
+        thalion_core::provider::CapabilitySource::Builtin
+    );
+
+    let failed = vec![
+        SelfCheckItem {
+            kind: SelfCheckKind::Tools,
+            passed: false,
+            detail_key: "tools.failed".to_owned(),
+        },
+        SelfCheckItem {
+            kind: SelfCheckKind::Streaming,
+            passed: false,
+            detail_key: "streaming.failed".to_owned(),
+        },
+        SelfCheckItem {
+            kind: SelfCheckKind::LongContext,
+            passed: false,
+            detail_key: "long_context.failed".to_owned(),
+        },
+        SelfCheckItem {
+            kind: SelfCheckKind::PromptCache,
+            passed: false,
+            detail_key: "prompt_cache.failed".to_owned(),
+        },
+    ];
+    first.apply_self_check("gpt-5", &failed);
+    assert!(!first.capabilities("gpt-5").tools);
+    assert!(second.capabilities("gpt-5").tools);
+    assert_eq!(
+        second.capabilities("gpt-5").source,
+        thalion_core::provider::CapabilitySource::Builtin
+    );
+}
 #[test]
 fn retry_after_parses_seconds_dates_and_oversized_valid_numbers() {
     use super::retry_after;
