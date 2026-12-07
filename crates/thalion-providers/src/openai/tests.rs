@@ -24,6 +24,27 @@ mod server;
 const TEST_KEY: &str = "sk-test-T03";
 const LONG_CONTEXT_MARKER: &str = "THALION-LONG-CONTEXT-MARKER-7F3A";
 
+#[test]
+fn outbound_credential_headers_are_sensitive_in_request_debug() {
+    let transport = super::ReqwestTransport::new(reqwest::Client::new());
+    let request = super::HttpRequest::post(
+        "http://127.0.0.1/v1/messages".parse().unwrap(),
+        vec![
+            ("X-Api-Key".into(), TEST_KEY.into()),
+            ("Authorization".into(), format!("Bearer {TEST_KEY}")),
+        ],
+        Vec::new(),
+    );
+    let built = transport.prepare(request).build().unwrap();
+    for name in ["authorization", "x-api-key"] {
+        assert!(
+            built.headers()[name].is_sensitive(),
+            "{name} must be redacted"
+        );
+    }
+    assert!(!format!("{built:?}").contains(TEST_KEY));
+}
+
 struct StaticKeySource {
     key: SecretKey,
     loads: AtomicUsize,

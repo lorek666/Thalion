@@ -100,19 +100,19 @@ impl From<CredentialError> for ProviderInitError {
 }
 
 #[derive(Clone)]
-struct SecretKey(String);
+pub(crate) struct SecretKey(String);
 
 impl SecretKey {
     #[cfg(any(target_os = "macos", test))]
-    fn new(value: impl Into<String>) -> Self {
+    pub(crate) fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
 
-    fn expose(&self) -> &str {
+    pub(crate) fn expose(&self) -> &str {
         &self.0
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.trim().is_empty()
     }
 }
@@ -123,11 +123,11 @@ impl fmt::Debug for SecretKey {
     }
 }
 
-trait KeySource {
+pub(crate) trait KeySource {
     fn load(&self, service: &str, account: &str) -> Result<SecretKey, CredentialError>;
 }
 
-struct KeyringSource;
+pub(crate) struct KeyringSource;
 
 impl KeySource for KeyringSource {
     fn load(&self, service: &str, account: &str) -> Result<SecretKey, CredentialError> {
@@ -498,16 +498,16 @@ impl OpenAiCompatibleProvider {
     }
 }
 
-struct HttpRequest {
-    method: Method,
-    url: Url,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-    timeout: Option<Duration>,
+pub(crate) struct HttpRequest {
+    pub(crate) method: Method,
+    pub(crate) url: Url,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+    pub(crate) timeout: Option<Duration>,
 }
 
 impl HttpRequest {
-    fn get(url: Url, authorization: String, timeout: Option<Duration>) -> Self {
+    pub(crate) fn get(url: Url, authorization: String, timeout: Option<Duration>) -> Self {
         Self {
             method: Method::GET,
             url,
@@ -517,7 +517,7 @@ impl HttpRequest {
         }
     }
 
-    fn post(url: Url, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
+    pub(crate) fn post(url: Url, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
         Self {
             method: Method::POST,
             url,
@@ -529,23 +529,27 @@ impl HttpRequest {
 }
 
 #[async_trait]
-trait HttpTransport: Send + Sync {
+pub(crate) trait HttpTransport: Send + Sync {
     async fn send(&self, request: HttpRequest) -> Result<ProviderResponse, ProviderError>;
 }
 
-struct ReqwestTransport {
+pub(crate) struct ReqwestTransport {
     client: Client,
 }
 
-#[async_trait]
-impl HttpTransport for ReqwestTransport {
-    async fn send(&self, request: HttpRequest) -> Result<ProviderResponse, ProviderError> {
+impl ReqwestTransport {
+    pub(crate) fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    fn prepare(&self, request: HttpRequest) -> reqwest::RequestBuilder {
         let mut builder = self.client.request(request.method, request.url);
         if let Some(timeout) = request.timeout {
             builder = builder.timeout(timeout);
         }
         for (name, value) in request.headers {
-            if name.eq_ignore_ascii_case("authorization")
+            if (name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("x-api-key"))
                 && let Ok(mut header) = value.parse::<reqwest::header::HeaderValue>()
             {
                 header.set_sensitive(true);
@@ -554,8 +558,15 @@ impl HttpTransport for ReqwestTransport {
             }
             builder = builder.header(name, value);
         }
-        let response = builder
-            .body(request.body)
+        builder.body(request.body)
+    }
+}
+
+#[async_trait]
+impl HttpTransport for ReqwestTransport {
+    async fn send(&self, request: HttpRequest) -> Result<ProviderResponse, ProviderError> {
+        let response = self
+            .prepare(request)
             .send()
             .await
             .map_err(classify_reqwest_error)?;
@@ -563,14 +574,14 @@ impl HttpTransport for ReqwestTransport {
     }
 }
 
-enum ProviderResponse {
+pub(crate) enum ProviderResponse {
     Http(reqwest::Response),
     #[cfg(test)]
     Mock(MockResponseData),
 }
 
 #[cfg(test)]
-struct MockResponseData {
+pub(crate) struct MockResponseData {
     status: u16,
     content_type: Option<String>,
     body: Vec<u8>,
@@ -578,7 +589,7 @@ struct MockResponseData {
 }
 
 impl ProviderResponse {
-    fn status(&self) -> u16 {
+    pub(crate) fn status(&self) -> u16 {
         match self {
             Self::Http(response) => response.status().as_u16(),
             #[cfg(test)]
@@ -586,11 +597,11 @@ impl ProviderResponse {
         }
     }
 
-    fn is_success(&self) -> bool {
+    pub(crate) fn is_success(&self) -> bool {
         (200..300).contains(&self.status())
     }
 
-    fn retry_after(&self) -> Option<&str> {
+    pub(crate) fn retry_after(&self) -> Option<&str> {
         match self {
             Self::Http(response) => response
                 .headers()
@@ -602,7 +613,7 @@ impl ProviderResponse {
         }
     }
 
-    fn content_type(&self) -> Option<&str> {
+    pub(crate) fn content_type(&self) -> Option<&str> {
         match self {
             Self::Http(response) => response
                 .headers()
@@ -613,7 +624,7 @@ impl ProviderResponse {
         }
     }
 
-    async fn text(self) -> Result<String, ProviderError> {
+    pub(crate) async fn text(self) -> Result<String, ProviderError> {
         let bytes = match self {
             Self::Http(response) => response
                 .bytes()
@@ -628,7 +639,7 @@ impl ProviderResponse {
         })
     }
 
-    fn byte_stream(self) -> BoxStream<'static, Result<Vec<u8>, ProviderError>> {
+    pub(crate) fn byte_stream(self) -> BoxStream<'static, Result<Vec<u8>, ProviderError>> {
         match self {
             Self::Http(response) => Box::pin(response.bytes_stream().map(|item| {
                 item.map(|bytes| bytes.to_vec())
@@ -648,7 +659,7 @@ impl ProviderResponse {
     }
 
     #[cfg(test)]
-    fn mock(status: u16, content_type: impl Into<String>, body: Vec<u8>) -> Self {
+    pub(crate) fn mock(status: u16, content_type: impl Into<String>, body: Vec<u8>) -> Self {
         Self::Mock(MockResponseData {
             status,
             content_type: Some(content_type.into()),
@@ -658,12 +669,12 @@ impl ProviderResponse {
     }
 
     #[cfg(test)]
-    fn mock_json(status: u16, body: Value) -> Self {
+    pub(crate) fn mock_json(status: u16, body: Value) -> Self {
         Self::mock(status, "application/json", body.to_string().into_bytes())
     }
 
     #[cfg(test)]
-    fn mock_sse(body: impl Into<String>) -> Self {
+    pub(crate) fn mock_sse(body: impl Into<String>) -> Self {
         Self::mock(200, "text/event-stream", body.into().into_bytes())
     }
 }
@@ -776,7 +787,7 @@ fn is_chat_model(id: &str) -> bool {
     !NON_CHAT_MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
-fn normalize_base_url(raw: &str) -> Option<Url> {
+pub(crate) fn normalize_base_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
@@ -791,7 +802,7 @@ fn normalize_base_url(raw: &str) -> Option<Url> {
     Some(url)
 }
 
-fn normalized_timeout(timeout: Duration) -> Duration {
+pub(crate) fn normalized_timeout(timeout: Duration) -> Duration {
     if timeout.is_zero() {
         DEFAULT_TIMEOUT
     } else {
@@ -799,7 +810,7 @@ fn normalized_timeout(timeout: Duration) -> Duration {
     }
 }
 
-fn endpoint_url(base: &Url, suffix: &str) -> Url {
+pub(crate) fn endpoint_url(base: &Url, suffix: &str) -> Url {
     let mut url = base.clone();
     let path = url.path().trim_end_matches('/');
     let path = if path.is_empty() {
@@ -813,7 +824,7 @@ fn endpoint_url(base: &Url, suffix: &str) -> Url {
     url
 }
 
-fn classify_reqwest_error(error: reqwest::Error) -> ProviderError {
+pub(crate) fn classify_reqwest_error(error: reqwest::Error) -> ProviderError {
     if error.is_timeout() && error.is_connect() {
         retryable(ProviderError::Timeout, None)
     } else if error.is_timeout() {
@@ -837,14 +848,14 @@ fn classify_sse_error(error: EventStreamError<ProviderError>) -> ProviderError {
     }
 }
 
-fn retryable(source: ProviderError, retry_after: Option<Duration>) -> ProviderError {
+pub(crate) fn retryable(source: ProviderError, retry_after: Option<Duration>) -> ProviderError {
     ProviderError::Retryable {
         source: Box::new(source),
         retry_after,
     }
 }
 
-fn retry_after(value: &str, received: OffsetDateTime) -> Option<Duration> {
+pub(crate) fn retry_after(value: &str, received: OffsetDateTime) -> Option<Duration> {
     let value = value.trim();
     if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
@@ -903,14 +914,14 @@ fn obsolete_http_date(value: &str, received: OffsetDateTime) -> Option<Primitive
     Some(date)
 }
 
-struct ErrorResponse {
-    detail: String,
-    classification: String,
-    truncated: bool,
+pub(crate) struct ErrorResponse {
+    pub(crate) detail: String,
+    pub(crate) classification: String,
+    pub(crate) truncated: bool,
 }
 
 impl ErrorResponse {
-    fn parse(bytes: &[u8], api_key: &str, truncated: bool) -> Self {
+    pub(crate) fn parse(bytes: &[u8], api_key: &str, truncated: bool) -> Self {
         let text = String::from_utf8_lossy(bytes);
         let value = serde_json::from_slice::<Value>(bytes).ok();
         let error = value.as_ref().and_then(|v| v.get("error"));
@@ -933,7 +944,7 @@ impl ErrorResponse {
     }
 }
 
-fn map_http_error(status: u16, body: &ErrorResponse) -> ProviderError {
+pub(crate) fn map_http_error(status: u16, body: &ErrorResponse) -> ProviderError {
     let lower = body.classification.to_ascii_lowercase();
     match status {
         401 | 403 => ProviderError::InvalidKey,
@@ -964,7 +975,7 @@ fn looks_invalid_key(text: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 
-fn looks_insufficient(text: &str) -> bool {
+pub(crate) fn looks_insufficient(text: &str) -> bool {
     [
         "quota",
         "insufficient",
