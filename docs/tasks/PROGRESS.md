@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M1
-当前优先事项：M1-T04 Gemini 官方 Provider。已派发给现有 DeepSeek 开发窗口，等待完整回报；M1-T03 已独立复审并 squash 合并为 `cccb1accda3ed5da5b9ea8be7f0a2e8be037acca`，T04 的前置依赖已满足。
+当前优先事项：M1-T04 Gemini 官方 Provider。开工前发现契约缺口，等待用户决定是否新增 M1-T04a；M1-T03 已独立复审并 squash 合并为 `cccb1accda3ed5da5b9ea8be7f0a2e8be037acca`。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -28,7 +28,7 @@ M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a、M1-T03 已交付；当
 | M1-T02 | 四项自检与连接测试的共享编排 | T01、T19 | 无 | 已完成，PR #20 已合并 |
 | M1-T02a | Provider 用量字段可选化与事件 v2 | T02 | M0-T07、M0-T08 | 已完成，PR #21 已合并为 `ac06e44` |
 | M1-T03 | Anthropic 官方 Provider | T01、T02、T02a | 无 | 已完成，PR #22 已合并为 `cccb1ac` |
-| M1-T04 | Gemini 官方 Provider | T01、T02、T02a | 无 | 已派发，开发中 |
+| M1-T04 | Gemini 官方 Provider | T01、T02、T02a | 无 | 开工阻塞：`ToolCall` 无法保存 Gemini 3+ `thoughtSignature` |
 | M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 未开始 |
 | M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 未开始 |
 | M1-T07 | 压缩与续接 | T05 | M0-T07 | 未开始 |
@@ -80,7 +80,7 @@ PR CI [run 47863042389](https://github.com/lorek666/Thalion/actions/runs/4786304
 Astra 独立复审发现并修复了残缺流误报完成、截断空参数误发工具调用、非法工具参数回传格式、SSE 缺停止原因、上下文超限截断、SSE 额度错误分类、未知错误被误判可重试、错误体中断覆盖已知状态、模型列表忽略 `max_input_tokens` 以及 `x-api-key` 请求头未脱敏等问题。最终本地验证：fmt、全目标 build、Clippy 均通过；workspace tests 288 通过，Provider tests 107 通过；Eval 13/13，总体与 safety 均 100%；i18n 38 个 key 一致；Gitleaks 夹具 1/1，基线到最终 head 无泄漏。没有改契约、依赖、ADR 或门禁。Astra 复审 worktree 已清理，T03 开发 worktree 由总控清理。
 
 ## 交接
-M1-T04 Gemini 官方 Provider 已派发给现有 DeepSeek 开发窗口，基线 `cccb1accda3ed5da5b9ea8be7f0a2e8be037acca`，分支 `m1/t04-gemini-provider`、worktree `work/m1-t04-gemini-provider`。等待完整回报后立即交给现有 Astra 复审窗口，不在总控重复复审。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
+M1-T04 Gemini 官方 Provider 在开工前核对官方文档时发现契约缺口：Gemini 3 及之后型号在函数调用时，必须把模型返回的 `thoughtSignature` 连同原始 `functionCall` part 原样回传，否则会返回 HTTP 400；现有 `ToolCall { id, name, args }` 无处保存该签名，内置能力表又已包含 Gemini 3+ 型号。证据见 `work/evidence/m1-t04-blocker/contract-gap.md`。尚未创建 T04 分支或 worktree，未修改代码、契约、依赖或门禁。建议新增类似 T02a 的前置任务 M1-T04a「ToolCall provider state」，先在契约与事件中增加不参与审批摘要的 `provider_state: Option<serde_json::Value>`，再开始 T04；或由用户批准扩大 T04 范围。等待用户决定。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
 
