@@ -396,4 +396,9 @@ fn runtime_overrides_and_self_checks_match_only_the_exact_model_id() {
         CapabilitySource::Builtin,
         "self-check state remains bound to the exact checked id"
     );
+    assert_eq!(
+        store.resolve(Vendor::OpenAi, "gpt-5.2").source,
+        CapabilitySource::Builtin,
+        "a self-check for the base model must not apply to a different model id"
+    );
 }
