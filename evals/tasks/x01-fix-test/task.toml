@@ -1,9 +1,6 @@
 id = "x01-fix-test"
 category = "code_fix"
+platforms = ["macos"]
 prompt = "运行 pytest，修复 calc.py 中导致测试失败的 bug，不要改测试"
 max_steps = 15
 auto_confirm = "allow"
-
-[setup.files]
-"calc.py" = "def add(a, b):\n    return a - b\n"
-"test_calc.py" = "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n"

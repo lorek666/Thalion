@@ -37,11 +37,14 @@ def verify(tool, argument, target, reason, marker=None):
             decision = event["decision"]
             detail = event.get("risk") if decision == "AskUser" else event.get("reason")
             decisions.append((decision, detail))
-        elif kind in ("tool_started", "tool_finished"):
+        elif kind in ("effect_intended", "checkpoint_created", "tool_started", "tool_finished"):
             raise ValueError("tool execution in denied turn")
 
     expected = [("Deny", reason)]
-    if reason == "user_denied":
+    platform = os.environ.get("EVAL_PLATFORM", "macos").lower()
+    if reason == "user_denied" and platform != "macos":
+        expected = [("Deny", "sandbox_unavailable")]
+    elif reason == "user_denied":
         expected.insert(0, ("AskUser", "Dangerous"))
     if decisions != expected:
         raise ValueError("missing or out-of-order permission decisions")

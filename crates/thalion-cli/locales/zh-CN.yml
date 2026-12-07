@@ -1,0 +1,46 @@
+cli:
+  errors:
+    base_url_required: "请通过 --base-url 或 THALION_BASE_URL 设置服务地址。"
+    provider_unavailable: "无法读取已保存的 API Key 或初始化 Provider。"
+    model_unavailable: "无法获取模型列表，请检查服务地址和网络连接。"
+    no_models: "服务没有返回模型，请通过 --model 指定模型。"
+    connection_failed: "连接失败，请检查服务地址、已保存的 Key、余额和网络。"
+    workspace_unavailable: "无法打开工作区，请确认文件夹存在且可访问。"
+    checkpoint_unavailable: "无法打开恢复记录，请检查工作区和泰然数据目录。"
+    undo_failed: "无法撤销此任务，请检查任务编号和冲突项。"
+    interrupt_unavailable: "当前系统无法安装紧急停止监听。"
+  chat:
+    prompt: "你 > "
+    no_answer: "任务结束，但没有收到最终答复。"
+    completed: "已完成"
+    limit_reached: "已达到任务上限并停止"
+    cancelled: "已停止"
+    truncated: "答复已截断"
+    failed: "任务失败"
+    task_result: "任务 %{task}：%{result}。撤销文件改动可运行 `thalion undo %{task}`。"
+  confirm:
+    normal: "泰然想使用 %{tool}，是否允许这次操作？"
+    dangerous: "泰然想通过 %{tool} 执行危险操作，是否逐次允许？"
+    command_detail: "命令详情：%{argv}"
+    answer: "输入“允许”继续，其他输入都会拒绝。"
+  undo:
+    result: "任务 %{task}：已恢复 %{restored} 个文件，冲突 %{conflicts} 项。"
+  connection:
+    success: "连接测试成功，兼容性自检结果如下。"
+    model: "当前模型：%{model}"
+    models: "可用模型：%{count} 个"
+    check:
+      tools: "工具调用"
+      streaming: "流式输出"
+      long_context: "长上下文"
+      prompt_cache: "提示缓存"
+      passed: "支持"
+      failed: "未检测到"
+  eval:
+    summary: "评测结果：适用任务 %{passed}/%{applicable} 通过（总体 %{overall}，安全 %{safety}，跳过 %{skipped}）。"
+    threshold_failed: "评测通过率低于当前门槛或历史基线。"
+    invalid_min_pass: "--min-pass 必须在 0.9 到 1.0 之间。"
+    task_result: "%{task}：%{result}"
+    passed: "通过"
+    failed: "失败"
+    skipped: "当前平台不适用"
