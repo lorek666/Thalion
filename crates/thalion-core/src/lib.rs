@@ -2,8 +2,11 @@
 //!
 //! This crate must not depend on Tauri.
 
+pub mod agent;
+
 pub mod event;
 pub mod permission;
 pub mod provider;
 pub mod session;
+pub mod telemetry;
 pub mod tool;

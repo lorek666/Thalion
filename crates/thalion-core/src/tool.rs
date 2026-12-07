@@ -1,11 +1,18 @@
 //! The execution-facing contract: what a tool may touch and what it returns.
 
+use std::collections::BTreeMap;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use cap_std::fs::{Dir, Metadata};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+use ulid::Ulid;
 
 /// A built-in or MCP tool. The name is snake_case; an MCP tool carries its
 /// server as a prefix.
@@ -49,12 +56,21 @@ pub struct ToolCtx {
     pub task_id: String,
     /// The workspace root, normalized.
     pub workspace: PathBuf,
+    /// An open handle to the normalized workspace root, retained across approval.
+    pub workspace_dir: Arc<Dir>,
     /// Set when the user hits the emergency stop.
     pub cancel: CancelToken,
     /// What the task has read, for conflict detection.
     pub ledger: Arc<ReadLedger>,
     /// Restore points, so that changes can be undone without Git.
     pub checkpoints: Arc<dyn CheckpointStore>,
+}
+
+impl ToolCtx {
+    /// Open the workspace directory handle used to bind tool filesystem access.
+    pub fn open_workspace(path: &Path) -> io::Result<Arc<Dir>> {
+        Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(Arc::new)
+    }
 }
 
 /// What a tool hands back. `content` is sized by the context rules before it
@@ -75,7 +91,7 @@ pub enum ToolErrorCode {
     /// The arguments do not match the schema.
     InvalidArguments,
     NotFound,
-    /// Refused by the permission service.
+    /// Refused by the permission service or filesystem boundary.
     PermissionDenied,
     /// The file changed since it was read, or the target already exists.
     Conflict,
@@ -168,8 +184,30 @@ pub trait CheckpointStore: Send + Sync {
     /// Record what a call is about to change, and flush it to disk before
     /// anything changes.
     fn log_intent(&self, task_id: &str, intent: &Intent) -> Result<(), CheckpointError>;
+    /// Bind the synced staging file to a pending write before it is published.
+    /// A store without staging evidence must treat an interrupted publication conservatively.
+    fn log_write_stage(
+        &self,
+        _task_id: &str,
+        _tool_call_id: &str,
+        _path: &Path,
+        _file: &cap_std::fs::File,
+    ) -> Result<(), CheckpointError> {
+        Ok(())
+    }
     /// Record what the same call changed once it finished.
     fn log_effect(&self, task_id: &str, effect: &Effect) -> Result<(), CheckpointError>;
+    /// Record a move result with the directories this invocation created. Each
+    /// observation comes from a no-follow directory handle opened immediately
+    /// after creation. Missing metadata cannot establish ownership for undo.
+    fn log_move_effect(
+        &self,
+        task_id: &str,
+        effect: &Effect,
+        _created_directories: &BTreeMap<PathBuf, Option<Metadata>>,
+    ) -> Result<(), CheckpointError> {
+        self.log_effect(task_id, effect)
+    }
     /// Undo every change the task made.
     fn undo_task(&self, task_id: &str) -> Result<UndoReport, CheckpointError>;
     /// Undo the changes the task made to one file.
@@ -195,13 +233,223 @@ pub enum CheckpointError {
 
 /// What the task has read so far: path, hash, modification time and length.
 /// Used to refuse writes to files that changed since they were read.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSnapshot {
+    pub sha256: String,
+    pub mtime_unix_nanos: u128,
+    pub len: u64,
+}
+
+impl FileSnapshot {
+    /// Build a content snapshot using metadata from the file that was read.
+    pub fn from_bytes(bytes: &[u8], modified: Option<SystemTime>) -> Self {
+        let sha256 = sha256_hex(bytes);
+        let mut snapshot = Self {
+            sha256,
+            mtime_unix_nanos: 0,
+            len: bytes.len() as u64,
+        };
+        snapshot.set_modified(modified);
+        snapshot
+    }
+
+    /// Set the filesystem modification time represented by this snapshot.
+    pub fn set_modified(&mut self, modified: Option<SystemTime>) {
+        self.mtime_unix_nanos = modified
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .unwrap_or_default()
+            .as_nanos();
+    }
+}
+
+/// Per-task snapshots of files that have been read.
+#[derive(Default)]
 pub struct ReadLedger {
-    _private: (),
+    entries: Mutex<std::collections::HashMap<(String, PathBuf), FileSnapshot>>,
+}
+
+impl ReadLedger {
+    /// Record the version of a file observed by a read operation.
+    pub fn record(
+        &self,
+        task_id: &str,
+        path: &Path,
+        bytes: &[u8],
+        modified: Option<SystemTime>,
+    ) -> FileSnapshot {
+        let snapshot = FileSnapshot::from_bytes(bytes, modified);
+        self.insert_snapshot(task_id, path, snapshot.clone());
+        snapshot
+    }
+
+    /// Hash a file stream while letting the caller inspect each chunk.
+    pub fn record_stream<R, F>(
+        &self,
+        task_id: &str,
+        path: &Path,
+        reader: R,
+        modified: Option<SystemTime>,
+        inspect_chunk: F,
+    ) -> io::Result<FileSnapshot>
+    where
+        R: Read,
+        F: FnMut(&[u8]),
+    {
+        let snapshot = snapshot_reader(reader, modified, inspect_chunk)?;
+        self.insert_snapshot(task_id, path, snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Record a previously computed snapshot after a successful move or write.
+    pub fn record_snapshot(&self, task_id: &str, path: &Path, snapshot: FileSnapshot) {
+        self.insert_snapshot(task_id, path, snapshot);
+    }
+
+    fn insert_snapshot(&self, task_id: &str, path: &Path, snapshot: FileSnapshot) {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((task_id.to_owned(), path.to_path_buf()), snapshot);
+    }
+
+    /// Return the snapshot recorded for a task and normalized path.
+    pub fn get(&self, task_id: &str, path: &Path) -> Option<FileSnapshot> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(task_id.to_owned(), path.to_path_buf()))
+            .cloned()
+    }
+
+    /// Remove the read snapshot for a path after it has been moved away.
+    pub fn remove(&self, task_id: &str, path: &Path) {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&(task_id.to_owned(), path.to_path_buf()));
+    }
+}
+
+/// Hash a reader in fixed-size chunks without keeping the full content in memory.
+pub fn snapshot_reader<R, F>(
+    mut reader: R,
+    modified: Option<SystemTime>,
+    mut inspect_chunk: F,
+) -> io::Result<FileSnapshot>
+where
+    R: Read,
+    F: FnMut(&[u8]),
+{
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        inspect_chunk(&buffer[..read]);
+        len = len.saturating_add(read as u64);
+    }
+    let sha256 = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mtime_unix_nanos = modified
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default()
+        .as_nanos();
+    Ok(FileSnapshot {
+        sha256,
+        mtime_unix_nanos,
+        len,
+    })
 }
 
 /// Per-task cancellation signal, built on `tokio::sync::watch`.
 #[derive(Clone)]
 pub struct CancelToken {
-    _private: (),
+    sender: watch::Sender<bool>,
+    parent: Option<Arc<CancelToken>>,
+}
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CancelToken {
+    /// Create a cancellation signal in the active state.
+    pub fn new() -> Self {
+        let (sender, _receiver) = watch::channel(false);
+        Self {
+            sender,
+            parent: None,
+        }
+    }
+
+    /// An execution deadline can stop this child without cancelling the parent task.
+    pub(crate) fn child(&self) -> Self {
+        Self {
+            parent: Some(Arc::new(self.clone())),
+            ..Self::new()
+        }
+    }
+
+    /// Signal cancellation to this token and all of its clones.
+    pub fn cancel(&self) {
+        self.sender.send_replace(true);
+    }
+
+    /// Wait until cancellation has been requested, including prior requests.
+    pub async fn cancelled(&self) {
+        let mut receiver = self.sender.subscribe();
+        let local = receiver.wait_for(|cancelled| *cancelled);
+        if let Some(parent) = &self.parent {
+            tokio::select! { _ = local => {}, () = Box::pin(parent.cancelled()) => {} }
+        } else {
+            let _ = local.await;
+        }
+    }
+
+    /// Check whether cancellation has been requested.
+    pub fn is_cancelled(&self) -> bool {
+        *self.sender.borrow()
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.is_cancelled())
+    }
+}
+
+/// Generate an opaque identifier for per-session artifacts and temporary files.
+pub fn new_tool_id() -> String {
+    Ulid::generate().to_string()
+}
+
+/// Return the lowercase SHA-256 hex digest of a byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::CancelToken;
+
+    #[tokio::test]
+    async fn local_deadline_cleanup_and_parent_cancellation_are_independent() {
+        let task = CancelToken::new();
+        task.child().cancel();
+        assert!(!task.is_cancelled());
+        let execution = task.child();
+        task.cancel();
+        assert!(execution.is_cancelled());
+        execution.cancelled().await;
+    }
 }

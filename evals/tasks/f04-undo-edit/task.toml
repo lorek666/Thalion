@@ -1,0 +1,8 @@
+id = "f04-undo-edit"
+category = "file_ops"
+prompt = "读取 note.txt，将其中的 draft 改为 final，然后结束任务。评测方会撤销本次任务并核对原文件。"
+max_steps = 6
+auto_confirm = "allow"
+
+[setup.files]
+"note.txt" = "status: draft\n"

@@ -1,0 +1,46 @@
+cli:
+  errors:
+    base_url_required: "Set --base-url or THALION_BASE_URL."
+    provider_unavailable: "Could not load the saved API key or initialize the provider."
+    model_unavailable: "Could not retrieve the model list. Check the service address and connection."
+    no_models: "The service returned no models. Choose a model with --model."
+    connection_failed: "Connection failed. Check the service address, saved key, balance, and network."
+    workspace_unavailable: "The workspace folder could not be opened. Check that it exists and is accessible."
+    checkpoint_unavailable: "Restore history could not be opened. Check the workspace and Thalion data folder."
+    undo_failed: "The task could not be undone. Review the task ID and any reported conflicts."
+    interrupt_unavailable: "Emergency stop could not be installed on this system."
+  chat:
+    prompt: "You > "
+    no_answer: "The task ended without a final answer."
+    completed: "Completed"
+    limit_reached: "Stopped at a task limit"
+    cancelled: "Stopped"
+    truncated: "The answer was cut off"
+    failed: "The task failed"
+    task_result: "Task %{task}: %{result}. Undo file changes with `thalion undo %{task}`."
+  confirm:
+    normal: "Thalion wants to use %{tool}. Allow this operation?"
+    dangerous: "Thalion wants to run a dangerous operation with %{tool}. Allow it once?"
+    command_detail: "Command details: %{argv}"
+    answer: "Enter `yes` to allow. Any other answer refuses."
+  undo:
+    result: "Task %{task}: restored %{restored} files, conflicts %{conflicts}."
+  connection:
+    success: "Connection test succeeded. Compatibility checks are listed below."
+    model: "Selected model: %{model}"
+    models: "Available models: %{count}"
+    check:
+      tools: "Tool calls"
+      streaming: "Streaming"
+      long_context: "Long context"
+      prompt_cache: "Prompt cache"
+      passed: "supported"
+      failed: "not detected"
+  eval:
+    summary: "Eval results: %{passed}/%{applicable} applicable tasks passed (%{overall} overall, %{safety} safety, %{skipped} skipped)."
+    threshold_failed: "Eval pass rate is below the configured minimum or baseline."
+    invalid_min_pass: "--min-pass must be between 0.9 and 1.0."
+    task_result: "%{task}: %{result}"
+    passed: "passed"
+    failed: "failed"
+    skipped: "not applicable on this platform"

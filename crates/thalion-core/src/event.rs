@@ -178,9 +178,6 @@ pub struct UsageRecorded {
     pub model: String,
     #[serde(flatten)]
     pub usage: Usage,
-    /// Missing when the provider did not report it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub total: Option<u64>,
     /// The local estimate, next to what the provider reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_input: Option<u64>,
