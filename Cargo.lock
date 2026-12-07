@@ -1406,6 +1406,7 @@ dependencies = [
  "cap-std",
  "dunce",
  "futures",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
@@ -1413,6 +1414,7 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tracing",
  "ulid",
 ]
 
@@ -1452,6 +1454,7 @@ dependencies = [
  "thalion-core",
  "thalion-providers",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -25,6 +25,7 @@ thalion-providers = { path = "../thalion-providers", features = ["mock"] }
 async-trait.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tracing.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
