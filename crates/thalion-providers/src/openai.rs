@@ -14,27 +14,27 @@ use eventsource_stream::{EventStreamError, Eventsource};
 use futures::stream::{self, BoxStream, StreamExt};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use thalion_core::provider::SelfCheckItem;
 use thalion_core::provider::{
-    ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError, SelfCheckItem,
-    SelfCheckKind, SelfCheckReport, StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
+    ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError, SelfCheckReport,
+    StopReason, StreamEvent, ToolCall, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
 use time::macros::format_description;
 use time::{OffsetDateTime, PrimitiveDateTime};
 
 use crate::registry::{CapabilityStore, builtin_compatible, conservative_default};
+use crate::selfcheck::{
+    CACHE_PROBE_KEY, LONG_CONTEXT_PROBE_SYSTEM, STREAMING_PROBE_SYSTEM, TOOLS_PROBE_SYSTEM_PREFIX,
+};
 
 const PROVIDER_ID: &str = "openai-compatible";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 const MAX_ERROR_DETAIL_CHARS: usize = 512;
-const LONG_CONTEXT_TARGET_TOKENS: u32 = 32_000;
-const LONG_CONTEXT_MARKER: &str = "THALION-LONG-CONTEXT-MARKER-7F3A";
-const TOOLS_MARKER: &str = "thalion-tools-ok";
-const CACHE_PREFIX_LINE_COUNT: usize = 96;
-const LONG_CONTEXT_REPEATS: usize = 1_600;
 
 static GENERATED_TOOL_CALL: AtomicU64 = AtomicU64::new(1);
 
@@ -243,20 +243,20 @@ impl OpenAiCompatibleProvider {
         self.fetch_models().await
     }
 
-    /// Run the four compatibility checks in a fixed order.
+    /// Run the shared four compatibility checks in a fixed order.
     pub async fn run_self_check(&self, model: &str) -> SelfCheckReport {
-        let tools = self.check_tools(model).await;
-        let streaming = self.check_streaming(model).await;
-        let long_context = self.check_long_context(model).await;
-        let prompt_cache = self.check_prompt_cache(model).await;
-        let items = vec![
-            self_check_item(SelfCheckKind::Tools, tools),
-            self_check_item(SelfCheckKind::Streaming, streaming),
-            self_check_item(SelfCheckKind::LongContext, long_context),
-            self_check_item(SelfCheckKind::PromptCache, prompt_cache),
-        ];
-        self.apply_self_check(model, &items);
-        SelfCheckReport { items }
+        let baseline = builtin_compatible(model).unwrap_or_else(conservative_default);
+        crate::selfcheck::run(self, model, baseline, |model, capabilities| {
+            self.capabilities.record_self_check(model, capabilities);
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    fn apply_self_check(&self, model: &str, items: &[SelfCheckItem]) {
+        let baseline = builtin_compatible(model).unwrap_or_else(conservative_default);
+        let capabilities = crate::selfcheck::apply_results(baseline, items);
+        self.capabilities.record_self_check(model, capabilities);
     }
 
     /// A user override wins over self-check and built-in capabilities.
@@ -316,8 +316,8 @@ impl OpenAiCompatibleProvider {
         request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
         let capabilities = self.capabilities.resolve_compatible(&request.model);
-        self.open_stream_with_mode(request, RequestMode::from_capabilities(&capabilities))
-            .await
+        let mode = RequestMode::for_request(&request, &capabilities);
+        self.open_stream_with_mode(request, mode).await
     }
 
     async fn open_stream_with_mode(
@@ -495,219 +495,6 @@ impl OpenAiCompatibleProvider {
                 }
             }
         }))
-    }
-
-    async fn check_tools(&self, model: &str) -> bool {
-        let request = ChatRequest {
-            model: model.to_owned(),
-            system: format!(
-                "You are a tool-call compatibility probe. Call the echo tool with text exactly `{TOOLS_MARKER}`."
-            ),
-            messages: vec![user_message(format!(
-                "Call echo with text exactly `{TOOLS_MARKER}`."
-            ))],
-            tools: vec![ToolSpec {
-                name: "echo".to_owned(),
-                description: "Return the supplied text unchanged.".to_owned(),
-                schema: json!({
-                    "type": "object",
-                    "properties": {"text": {"type": "string"}},
-                    "required": ["text"],
-                    "additionalProperties": false
-                }),
-            }],
-            max_output: 128,
-            cache_key: None,
-        };
-        let mut events = match self
-            .open_stream_with_mode(
-                request,
-                RequestMode {
-                    streaming: false,
-                    tools: true,
-                    prompt_cache: false,
-                },
-            )
-            .await
-        {
-            Ok(events) => events,
-            Err(_) => return false,
-        };
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(StreamEvent::ToolCall(call))
-                    if call.name == "echo"
-                        && call.args.get("text").and_then(Value::as_str) == Some(TOOLS_MARKER) =>
-                {
-                    return true;
-                }
-                Err(_) => return false,
-                _ => {}
-            }
-        }
-        false
-    }
-
-    async fn check_streaming(&self, model: &str) -> bool {
-        let request = ChatRequest {
-            model: model.to_owned(),
-            system: "Reply with two short lines.".to_owned(),
-            messages: vec![user_message("Count from one to five.".to_owned())],
-            tools: Vec::new(),
-            max_output: 32,
-            cache_key: None,
-        };
-        let mut events = match self
-            .open_stream_with_mode(
-                request,
-                RequestMode {
-                    streaming: true,
-                    tools: false,
-                    prompt_cache: false,
-                },
-            )
-            .await
-        {
-            Ok(events) => events,
-            Err(_) => return false,
-        };
-        let mut deltas = 0;
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(StreamEvent::TextDelta(_)) => {
-                    deltas += 1;
-                    if deltas >= 2 {
-                        return true;
-                    }
-                }
-                Err(_) => return false,
-                _ => {}
-            }
-        }
-        false
-    }
-
-    async fn check_long_context(&self, model: &str) -> bool {
-        let request = ChatRequest {
-            model: model.to_owned(),
-            system: "Follow the user's final instruction exactly.".to_owned(),
-            messages: vec![user_message(format!(
-                "{}\n\nThe verification marker is {LONG_CONTEXT_MARKER}. Reply with exactly that marker and nothing else.",
-                long_context_filler()
-            ))],
-            tools: Vec::new(),
-            max_output: 32,
-            cache_key: None,
-        };
-        let mut events = match self
-            .open_stream_with_mode(
-                request,
-                RequestMode {
-                    streaming: false,
-                    tools: false,
-                    prompt_cache: false,
-                },
-            )
-            .await
-        {
-            Ok(events) => events,
-            Err(_) => return false,
-        };
-        let mut text = String::new();
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
-                Ok(StreamEvent::Done(_)) => break,
-                Err(_) => return false,
-                _ => {}
-            }
-        }
-        text.trim() == LONG_CONTEXT_MARKER
-    }
-
-    async fn check_prompt_cache(&self, model: &str) -> bool {
-        let prefix = cache_prefix();
-        if self
-            .sample_usage(
-                model,
-                &prefix,
-                "Reply with OK.",
-                RequestMode {
-                    streaming: false,
-                    tools: false,
-                    prompt_cache: true,
-                },
-            )
-            .await
-            .is_err()
-        {
-            return false;
-        }
-        match self
-            .sample_usage(
-                model,
-                &prefix,
-                "Reply with OK.",
-                RequestMode {
-                    streaming: false,
-                    tools: false,
-                    prompt_cache: true,
-                },
-            )
-            .await
-        {
-            Ok(usage) => usage.cached_input > 0,
-            Err(_) => false,
-        }
-    }
-
-    async fn sample_usage(
-        &self,
-        model: &str,
-        system: &str,
-        user: &str,
-        mode: RequestMode,
-    ) -> Result<Usage, ProviderError> {
-        let request = ChatRequest {
-            model: model.to_owned(),
-            system: system.to_owned(),
-            messages: vec![user_message(user.to_owned())],
-            tools: Vec::new(),
-            max_output: 8,
-            cache_key: mode
-                .prompt_cache
-                .then(|| "thalion-self-check-cache".to_owned()),
-        };
-        let mut events = self.open_stream_with_mode(request, mode).await?;
-        let mut usage = None;
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(StreamEvent::Usage(reported)) => usage = Some(reported),
-                Err(error) => return Err(error),
-                _ => {}
-            }
-        }
-        usage.ok_or_else(|| {
-            ProviderError::Unsupported("the provider did not report token usage".to_owned())
-        })
-    }
-
-    fn apply_self_check(&self, model: &str, items: &[SelfCheckItem]) {
-        let mut capabilities = builtin_compatible(model).unwrap_or_else(conservative_default);
-        for item in items {
-            match item.kind {
-                SelfCheckKind::Tools => capabilities.tools = item.passed,
-                SelfCheckKind::Streaming => capabilities.streaming = item.passed,
-                SelfCheckKind::LongContext => {
-                    if !item.passed {
-                        capabilities.context_window =
-                            capabilities.context_window.min(LONG_CONTEXT_TARGET_TOKENS);
-                    }
-                }
-                SelfCheckKind::PromptCache => capabilities.prompt_cache = item.passed,
-            }
-        }
-        self.capabilities.record_self_check(model, capabilities);
     }
 }
 
@@ -922,48 +709,36 @@ impl RequestMode {
             prompt_cache: capabilities.prompt_cache,
         }
     }
-}
 
-fn user_message(text: String) -> Message {
-    Message {
-        role: Role::User,
-        parts: vec![Part::Text(text)],
-        interrupted: false,
+    fn for_request(request: &ChatRequest, capabilities: &ModelCapabilities) -> Self {
+        if request.system.starts_with(TOOLS_PROBE_SYSTEM_PREFIX) {
+            Self {
+                streaming: false,
+                tools: true,
+                prompt_cache: false,
+            }
+        } else if request.system == STREAMING_PROBE_SYSTEM {
+            Self {
+                streaming: true,
+                tools: false,
+                prompt_cache: false,
+            }
+        } else if request.system == LONG_CONTEXT_PROBE_SYSTEM {
+            Self {
+                streaming: false,
+                tools: false,
+                prompt_cache: false,
+            }
+        } else if request.cache_key.as_deref() == Some(CACHE_PROBE_KEY) {
+            Self {
+                streaming: false,
+                tools: false,
+                prompt_cache: true,
+            }
+        } else {
+            Self::from_capabilities(capabilities)
+        }
     }
-}
-
-fn self_check_item(kind: SelfCheckKind, passed: bool) -> SelfCheckItem {
-    let name = match kind {
-        SelfCheckKind::Tools => "tools",
-        SelfCheckKind::Streaming => "streaming",
-        SelfCheckKind::LongContext => "long_context",
-        SelfCheckKind::PromptCache => "prompt_cache",
-    };
-    let outcome = if passed { "passed" } else { "failed" };
-    SelfCheckItem {
-        kind,
-        passed,
-        detail_key: format!("providers.self_check.{name}.{outcome}"),
-    }
-}
-
-fn cache_prefix() -> String {
-    let mut prefix = String::new();
-    for index in 0..CACHE_PREFIX_LINE_COUNT {
-        prefix.push_str(&format!(
-            "Thalion prompt cache prefix block {index}: stable content for cache detection.\n"
-        ));
-    }
-    prefix
-}
-
-fn long_context_filler() -> String {
-    const UNIT: &str = "The quick brown fox jumps over the lazy dog while the calm river flows past the old stone bridge. ";
-    let mut filler = String::with_capacity(UNIT.len() * LONG_CONTEXT_REPEATS);
-    for _ in 0..LONG_CONTEXT_REPEATS {
-        filler.push_str(UNIT);
-    }
-    filler
 }
 
 fn parse_models(models: WireModels) -> Vec<ModelInfo> {
@@ -976,38 +751,10 @@ fn parse_models(models: WireModels) -> Vec<ModelInfo> {
             context_window: model.context_window,
         })
         .collect();
-    parsed.sort_by(|left, right| {
-        model_rank(&left.id)
-            .cmp(&model_rank(&right.id))
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    crate::selfcheck::sort_models_by_mainstream_priority(&mut parsed);
     parsed.dedup_by(|left, right| left.id == right.id);
     parsed.truncate(8);
     parsed
-}
-
-fn model_rank(id: &str) -> (u8, String) {
-    let lower = id.to_ascii_lowercase();
-    let rank = if lower.starts_with("gpt-")
-        || lower.starts_with("o1")
-        || lower.starts_with("o3")
-        || lower.starts_with("o4")
-        || lower.starts_with("chatgpt")
-    {
-        0
-    } else if lower.starts_with("claude-")
-        || lower.starts_with("gemini-")
-        || lower.starts_with("deepseek-")
-        || lower.starts_with("qwen")
-        || lower.starts_with("llama")
-        || lower.starts_with("mistral")
-        || lower.starts_with("command")
-    {
-        1
-    } else {
-        2
-    };
-    (rank, lower)
 }
 
 fn is_chat_model(id: &str) -> bool {
