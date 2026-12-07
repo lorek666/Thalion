@@ -29,6 +29,19 @@ fn eval_run_help_exposes_the_task_directory_argument() -> Result<(), Box<dyn Err
 }
 
 #[test]
+fn test_connection_reports_missing_service_url_in_the_selected_locale() -> Result<(), Box<dyn Error>>
+{
+    let output = run_cli(&["test-connection", "--locale", "zh-CN"])?;
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(
+        error.contains("请通过 --base-url"),
+        "unexpected error {error}"
+    );
+    Ok(())
+}
+
+#[test]
 fn chat_refusal_approval_and_cli_undo_preserve_the_f01_files() -> Result<(), Box<dyn Error>> {
     let temp = tempfile::tempdir()?;
     let workspace = temp.path().join("workspace");
