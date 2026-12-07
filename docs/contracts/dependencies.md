@@ -27,7 +27,7 @@
 | keyring | 凭据 | core、providers | M0 |
 | rust-i18n | Rust 侧文案 | 全部 | M0 |
 | sha2 | 备份哈希 | core | M0 |
-| dunce | Windows 路径规范化 | core、tools | M0 |
+| dunce | Windows 路径规范化 | core、tools、cli | M0 |
 | cap-fs-ext | cap-std 的 no-follow 目录与文件操作扩展 | tools | M0 |
 | cap-std | 以目录句柄为边界的安全文件系统访问 | core、tools | M0 |
 | globset | 敏感文件匹配 | core | M0 |
