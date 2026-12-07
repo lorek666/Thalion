@@ -48,27 +48,40 @@ jobs:
       - name: Verify fixture secret scanning with synthetic values
         run: python3 evals/test_secret_scan.py
 
-  # Runs once apps/desktop exists (M2). hashFiles is only allowed in step-level `if`.
+  # Check the CLI's Rust localization files. Frontend localization joins in M2.
   i18n:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - if: hashFiles('apps/desktop/package.json') != ''
-        uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
-      - if: hashFiles('apps/desktop/package.json') != ''
-        uses: pnpm/action-setup@v6
-      - if: hashFiles('apps/desktop/package.json') != ''
-        run: pnpm install --frozen-lockfile
-      - if: hashFiles('apps/desktop/package.json') != ''
-        run: pnpm i18n:check
+      - uses: pnpm/action-setup@v6
+      - run: pnpm i18n:check
 
-  # Self-tests of the eval check scripts. The full eval run
-  # (`cargo run -p thalion-cli -- eval run evals/tasks --mock-provider --min-pass 0.9`)
-  # is added back in M0-T09, when the CLI has the `eval` subcommand.
   eval-checks:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      - run: python3 evals/test_checks.py
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - run: cargo build -p thalion-cli --bins --locked
+      - if: runner.os == 'Windows'
+        run: python evals/test_checks.py
+        env:
+          EVAL_PYTHON: python
+      - if: runner.os != 'Windows'
+        run: python3 evals/test_checks.py
+        env:
+          EVAL_PYTHON: python3
+      - run: cargo run -p thalion-cli --locked -- eval run evals/tasks --min-pass 0.9
+        env:
+          EVAL_PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}

@@ -8,6 +8,22 @@ license.workspace = true
 publish.workspace = true
 default-run = "thalion"
 
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+dunce.workspace = true
+rust-i18n.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thalion-core = { path = "../thalion-core" }
+thalion-providers = { path = "../thalion-providers", features = ["mock"] }
+thalion-tools = { path = "../thalion-tools" }
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "io-std", "signal", "time"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
 [[bin]]
 name = "thalion"
 path = "src/main.rs"
