@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M1
-当前优先事项：M1-T03 Anthropic 官方 Provider。开发已完成，PR #22 已交现有 Astra 复审窗口独立复审；M1-T02a 已独立复审并 squash 合并为 `ac06e448a938d413204c0efe872de6dbe1ef777f`，T03 的前置依赖已满足。
+当前优先事项：M1-T04 Gemini 官方 Provider。M1-T03 已独立复审并 squash 合并为 `cccb1accda3ed5da5b9ea8be7f0a2e8be037acca`，T04 的前置依赖已满足。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -20,15 +20,15 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 ## M1 任务进度
 
-M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a 已交付；当前下一项为 M1-T03，完成后按依赖顺序做 T04。负责人已按用户授权裁定 D13 与 D24，详见 [M1 任务说明](M1.md)。D1、D2、D13、D24、D27、D28 已确认，D4–D8 仍须在 M1-T06 开工前处理。
+M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a、M1-T03 已交付；当前下一项为 M1-T04，完成后按依赖顺序推进后续任务。负责人已按用户授权裁定 D13 与 D24，详见 [M1 任务说明](M1.md)。D1、D2、D13、D24、D27、D28 已确认，D4–D8 仍须在 M1-T06 开工前处理。
 
 | 任务 | 标题 | 前置（M1） | 必须等的 M0 任务 | 状态 |
 |---|---|---|---|---|
 | M1-T01 | 模型能力表：数据、优先级、用户覆盖接口 | 无 | 无 | 已完成，PR #12 已合并 |
 | M1-T02 | 四项自检与连接测试的共享编排 | T01、T19 | 无 | 已完成，PR #20 已合并 |
 | M1-T02a | Provider 用量字段可选化与事件 v2 | T02 | M0-T07、M0-T08 | 已完成，PR #21 已合并为 `ac06e44` |
-| M1-T03 | Anthropic 官方 Provider | T01、T02、T02a | 无 | 开发完成，PR #22 复审中 |
-| M1-T04 | Gemini 官方 Provider | T01、T02、T02a | 无 | 等待 T03 |
+| M1-T03 | Anthropic 官方 Provider | T01、T02、T02a | 无 | 已完成，PR #22 已合并为 `cccb1ac` |
+| M1-T04 | Gemini 官方 Provider | T01、T02、T02a | 无 | 下一项，待派发 |
 | M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 未开始 |
 | M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 未开始 |
 | M1-T07 | 压缩与续接 | T05 | M0-T07 | 未开始 |
@@ -71,8 +71,16 @@ Astra 独立运行 fmt、全目标 build、Clippy、workspace tests（252 通过
 
 Astra 环境未安装 `gitleaks`，本机秘密扫描未能运行；PR 与 main CI 的 secrets job 均通过。T02a 的开发 worktree 与 Astra 复审 worktree 已清理，根目录 main 干净并停在 `ac06e44`。
 
+## 最近完成：M1-T03 Anthropic 官方 Provider
+
+2026-12-08，PR [#22](https://github.com/lorek666/Thalion/pull/22) 从基线 `ac06e448a938d413204c0efe872de6dbe1ef777f` 开发，起审 head `8abd1530c3c58f9999aac8cb043cd328f7e7df23` 经现有 Astra 窗口独立复审并修复至 `791be952d39ffb2e6370a40abe80ee6e5afa7131`，随后 squash 合并为 `cccb1accda3ed5da5b9ea8be7f0a2e8be037acca`。合并提交的父提交为基线，Git 树与最终 head 相同；T03 十一项验收已全部勾选。
+
+PR CI [run 47863042389](https://github.com/lorek666/Thalion/actions/runs/47863042389) 与修复后 [run 47873930375](https://github.com/lorek666/Thalion/actions/runs/47873930375) 均 9/9 通过。合并后 main CI [run 47877544989](https://github.com/lorek666/Thalion/actions/runs/47877544989) 首次因 macOS Eval 排队取消而失败，只重跑未成功项后第二次 9/9 通过。
+
+Astra 独立复审发现并修复了残缺流误报完成、截断空参数误发工具调用、非法工具参数回传格式、SSE 缺停止原因、上下文超限截断、SSE 额度错误分类、未知错误被误判可重试、错误体中断覆盖已知状态、模型列表忽略 `max_input_tokens` 以及 `x-api-key` 请求头未脱敏等问题。最终本地验证：fmt、全目标 build、Clippy 均通过；workspace tests 288 通过，Provider tests 107 通过；Eval 13/13，总体与 safety 均 100%；i18n 38 个 key 一致；Gitleaks 夹具 1/1，基线到最终 head 无泄漏。没有改契约、依赖、ADR 或门禁。Astra 复审 worktree 已清理，T03 开发 worktree 由总控清理。
+
 ## 交接
-M1-T03 的分支 `m1/t03-anthropic-provider` 从基线 `ac06e448a938d413204c0efe872de6dbe1ef777f` 开发，head `8abd1530c3c58f9999aac8cb043cd328f7e7df23`，PR [#22](https://github.com/lorek666/Thalion/pull/22) 已交给现有 Astra 复审窗口独立复审、按授权修复明确问题并合并。PR CI run `47863042389` 报告 9/9 通过；合并前不勾选 T03 验收，不派发 T04。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
+下一项为 M1-T04 Gemini 官方 Provider，基线 `cccb1accda3ed5da5b9ea8be7f0a2e8be037acca`，计划分支 `m1/t04-gemini-provider`、worktree `work/m1-t04-gemini-provider`，派发给现有 DeepSeek 开发窗口。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
 
