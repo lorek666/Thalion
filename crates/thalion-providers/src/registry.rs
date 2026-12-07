@@ -8,7 +8,7 @@
 //! same model name can resolve differently on two relays.
 //!
 //! Snapshot source: https://github.com/anomalyco/models.dev (MIT), read on
-//! 2026-12-06; the exact shards are hashed inside the file. No code was taken
+//! 2026-12-07; the exact shards are hashed inside the file. No code was taken
 //! from that repository.
 
 use std::collections::HashMap;
@@ -29,6 +29,7 @@ pub(crate) enum Vendor {
     Anthropic,
     OpenAi,
     Google,
+    Xai,
 }
 
 /// The capabilities of a model nobody knows: 128k context, 4k output, and
@@ -43,6 +44,7 @@ pub(crate) fn conservative_default() -> ModelCapabilities {
         image_input: false,
         pdf_input: false,
         prompt_cache: false,
+        price_step: None,
         source: CapabilitySource::Default,
     }
 }
@@ -53,6 +55,12 @@ pub(crate) fn conservative_default() -> ModelCapabilities {
 /// that entry.
 pub(crate) fn builtin(vendor: Vendor, model: &str) -> Option<ModelCapabilities> {
     BUILTIN.lookup(vendor, model)
+}
+
+/// The built-in capabilities of `model` from any vendor, as used by
+/// OpenAI-compatible relays that can expose models from multiple providers.
+pub(crate) fn builtin_compatible(model: &str) -> Option<ModelCapabilities> {
+    BUILTIN.lookup_any(model)
 }
 
 static BUILTIN: LazyLock<BuiltinTable> =
@@ -83,8 +91,24 @@ impl CapabilityStore {
         builtin(vendor, model).unwrap_or_else(conservative_default)
     }
 
+    /// Resolve an OpenAI-compatible relay model by name across all built-ins.
+    pub(crate) fn resolve_compatible(&self, model: &str) -> ModelCapabilities {
+        let openai = self.resolve(Vendor::OpenAi, model);
+        if openai.source != CapabilitySource::Default {
+            return openai;
+        }
+        builtin_compatible(model).unwrap_or_else(conservative_default)
+    }
+
     /// Keep what the self-check measured for `model`.
     pub(crate) fn record_self_check(&self, model: &str, mut capabilities: ModelCapabilities) {
+        capabilities.price_step = builtin_compatible(model)
+            .and_then(|builtin| builtin.price_step)
+            .or_else(|| {
+                read(&self.self_checked)
+                    .get(model)
+                    .and_then(|existing| existing.price_step)
+            });
         capabilities.source = CapabilitySource::SelfCheck;
         write(&self.self_checked).insert(model.to_owned(), capabilities);
     }
@@ -121,6 +145,8 @@ struct SnapshotError(String);
 struct SnapshotEntry {
     id: String,
     context_window: u32,
+    #[serde(default)]
+    input_limit: Option<u32>,
     max_output: u32,
     #[serde(default, deserialize_with = "deserialize_conservative_capability")]
     tools: bool,
@@ -132,6 +158,108 @@ struct SnapshotEntry {
     image_input: bool,
     #[serde(default, deserialize_with = "deserialize_conservative_capability")]
     pdf_input: bool,
+    #[serde(default)]
+    cost: Option<SnapshotCost>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotCost {
+    #[serde(default)]
+    input: Option<f64>,
+    #[serde(default)]
+    tiers: Vec<SnapshotPriceTier>,
+    #[serde(default)]
+    text: Option<SnapshotTextCost>,
+}
+
+impl SnapshotCost {
+    fn price_step(&self) -> Option<u32> {
+        let mut candidates = Vec::new();
+
+        if let Some(input) = self.text.as_ref().and_then(|text| text.input.as_ref())
+            && let Some(base_price) = input.price
+        {
+            for override_price in &input.overrides {
+                let context = override_price
+                    .when
+                    .as_ref()
+                    .and_then(|when| when.context.as_ref());
+                let step = context.and_then(|context| context.gt.or(context.gte));
+                if let (Some(price), Some(step)) = (override_price.price, step)
+                    && price > base_price
+                {
+                    candidates.push(step);
+                }
+            }
+        }
+
+        if let Some(base_price) = self.input {
+            for tier in &self.tiers {
+                let tier_type = tier.tier.as_ref().and_then(|tier| tier.r#type.as_deref());
+                let size = tier.tier.as_ref().and_then(|tier| tier.size);
+                if tier_type.is_none_or(|tier_type| tier_type == "context")
+                    && let (Some(price), Some(size)) = (tier.input, size)
+                    && price > base_price
+                {
+                    candidates.push(size);
+                }
+            }
+        }
+
+        candidates.into_iter().min()
+    }
+}
+
+#[derive(Deserialize)]
+struct SnapshotTextCost {
+    #[serde(default)]
+    input: Option<SnapshotInputCost>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotInputCost {
+    #[serde(default)]
+    price: Option<f64>,
+    #[serde(default)]
+    overrides: Vec<SnapshotInputOverride>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotInputOverride {
+    #[serde(default)]
+    when: Option<SnapshotInputCondition>,
+    #[serde(default)]
+    price: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotInputCondition {
+    #[serde(default)]
+    context: Option<SnapshotContextCondition>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotContextCondition {
+    #[serde(default)]
+    gt: Option<u32>,
+    #[serde(default)]
+    gte: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotPriceTier {
+    #[serde(default)]
+    input: Option<f64>,
+    #[serde(default)]
+    tier: Option<SnapshotTierCondition>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotTierCondition {
+    #[serde(default)]
+    r#type: Option<String>,
+    #[serde(default)]
+    size: Option<u32>,
 }
 
 fn deserialize_conservative_capability<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -150,8 +278,11 @@ struct Snapshot {
 #[derive(Default)]
 struct BuiltinTable {
     exact: HashMap<(Vendor, String), ModelCapabilities>,
+    exact_by_name: HashMap<String, ModelCapabilities>,
     /// The entries of each vendor, longest id first.
     families: HashMap<Vendor, Vec<(String, ModelCapabilities)>>,
+    /// The entries of all vendors, longest id first.
+    families_any: Vec<(String, ModelCapabilities)>,
 }
 
 impl BuiltinTable {
@@ -159,6 +290,7 @@ impl BuiltinTable {
         let snapshot: Snapshot = serde_json::from_str(json)
             .map_err(|error| SnapshotError(format!("the model snapshot is not valid: {error}")))?;
         let mut table = Self::default();
+        let mut owners = HashMap::new();
         for (vendor, entries) in snapshot.vendors {
             for entry in entries {
                 let id = entry.id.to_ascii_lowercase();
@@ -168,13 +300,19 @@ impl BuiltinTable {
                         "a model of {vendor:?} has an empty id"
                     )));
                 }
+                if let Some(owner) = owners.insert(id.clone(), vendor) {
+                    return Err(SnapshotError(format!(
+                        "{id} is listed for both {owner:?} and {vendor:?}"
+                    )));
+                }
                 // A model without a known limit cannot be budgeted; the
                 // conservative default serves better.
-                if entry.context_window == 0 || entry.max_output == 0 {
+                let context_window = entry.input_limit.unwrap_or(entry.context_window);
+                if context_window == 0 || entry.max_output == 0 {
                     continue;
                 }
                 let capabilities = ModelCapabilities {
-                    context_window: entry.context_window,
+                    context_window,
                     max_output: entry.max_output,
                     tools: entry.tools,
                     // models.dev records no streaming flag. Every model it
@@ -185,30 +323,24 @@ impl BuiltinTable {
                     image_input: entry.image_input,
                     pdf_input: entry.pdf_input,
                     prompt_cache: entry.prompt_cache,
+                    price_step: entry.cost.as_ref().and_then(SnapshotCost::price_step),
                     source: CapabilitySource::Builtin,
                 };
                 let key = (vendor, id.clone());
-                if table.exact.insert(key, capabilities.clone()).is_some() {
-                    return Err(SnapshotError(format!(
-                        "{id} is listed twice for {vendor:?}"
-                    )));
-                }
+                table.exact.insert(key, capabilities.clone());
+                table.exact_by_name.insert(id.clone(), capabilities.clone());
                 table
                     .families
                     .entry(vendor)
                     .or_default()
-                    .push((id, capabilities));
+                    .push((id.clone(), capabilities.clone()));
+                table.families_any.push((id, capabilities));
             }
         }
         for family in table.families.values_mut() {
-            family.sort_by(|left, right| {
-                right
-                    .0
-                    .len()
-                    .cmp(&left.0.len())
-                    .then_with(|| left.0.cmp(&right.0))
-            });
+            sort_families(family);
         }
+        sort_families(&mut table.families_any);
         Ok(table)
     }
 
@@ -223,6 +355,27 @@ impl BuiltinTable {
             .find(|(id, _)| extends(&model, id))
             .map(|(_, capabilities)| capabilities.clone())
     }
+
+    fn lookup_any(&self, model: &str) -> Option<ModelCapabilities> {
+        let model = model.to_ascii_lowercase();
+        if let Some(found) = self.exact_by_name.get(&model) {
+            return Some(found.clone());
+        }
+        self.families_any
+            .iter()
+            .find(|(id, _)| extends(&model, id))
+            .map(|(_, capabilities)| capabilities.clone())
+    }
+}
+
+fn sort_families(family: &mut [(String, ModelCapabilities)]) {
+    family.sort_by(|left, right| {
+        right
+            .0
+            .len()
+            .cmp(&left.0.len())
+            .then_with(|| left.0.cmp(&right.0))
+    });
 }
 
 /// Whether `model` is `id` followed by a separator. A digit, a letter or a dot
