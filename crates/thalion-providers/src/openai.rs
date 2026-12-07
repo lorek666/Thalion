@@ -541,17 +541,15 @@ impl ReqwestTransport {
     pub(crate) fn new(client: Client) -> Self {
         Self { client }
     }
-}
 
-#[async_trait]
-impl HttpTransport for ReqwestTransport {
-    async fn send(&self, request: HttpRequest) -> Result<ProviderResponse, ProviderError> {
+    fn prepare(&self, request: HttpRequest) -> reqwest::RequestBuilder {
         let mut builder = self.client.request(request.method, request.url);
         if let Some(timeout) = request.timeout {
             builder = builder.timeout(timeout);
         }
         for (name, value) in request.headers {
-            if name.eq_ignore_ascii_case("authorization")
+            if (name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("x-api-key"))
                 && let Ok(mut header) = value.parse::<reqwest::header::HeaderValue>()
             {
                 header.set_sensitive(true);
@@ -560,8 +558,15 @@ impl HttpTransport for ReqwestTransport {
             }
             builder = builder.header(name, value);
         }
-        let response = builder
-            .body(request.body)
+        builder.body(request.body)
+    }
+}
+
+#[async_trait]
+impl HttpTransport for ReqwestTransport {
+    async fn send(&self, request: HttpRequest) -> Result<ProviderResponse, ProviderError> {
+        let response = self
+            .prepare(request)
             .send()
             .await
             .map_err(classify_reqwest_error)?;

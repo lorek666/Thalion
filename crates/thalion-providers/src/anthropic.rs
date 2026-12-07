@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,6 +20,7 @@ use thalion_core::provider::{
     StopReason, StreamEvent, ToolCall, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
+use thalion_core::tool::new_tool_id;
 use time::OffsetDateTime;
 
 use crate::openai::{
@@ -44,13 +44,11 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 
-static GENERATED_TOOL_CALL: AtomicU64 = AtomicU64::new(1);
-
 /// How to reach the official Anthropic API.
 ///
 /// The API key is deliberately absent: it is read from the OS keyring when the
 /// provider is created and never stored in configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnthropicConfig {
     /// The API root. [`OFFICIAL_BASE_URL`] is the preset.
     pub base_url: String,
@@ -60,6 +58,15 @@ pub struct AnthropicConfig {
     pub keyring_account: String,
     /// Idle timeout for HTTP reads. The default is two minutes.
     pub timeout: Duration,
+}
+
+impl fmt::Debug for AnthropicConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AnthropicConfig")
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AnthropicConfig {
@@ -104,7 +111,6 @@ impl fmt::Debug for AnthropicProvider {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("AnthropicProvider")
-            .field("base_url", &self.base_url.as_str())
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -230,7 +236,7 @@ impl AnthropicProvider {
         let response = self.transport.send(request).await?;
         if !response.is_success() {
             let status = response.status();
-            let body = self.read_error_body(response).await?;
+            let body = self.read_error_body(response).await;
             return Err(map_http_error(status, &body));
         }
         let body = response.text().await?;
@@ -240,8 +246,10 @@ impl AnthropicProvider {
             .data
             .into_iter()
             .map(|model| ModelInfo {
-                context_window: builtin(Vendor::Anthropic, &model.id)
-                    .map(|capabilities| capabilities.context_window),
+                context_window: model.max_input_tokens.or_else(|| {
+                    builtin(Vendor::Anthropic, &model.id)
+                        .map(|capabilities| capabilities.context_window)
+                }),
                 id: model.id,
             })
             .collect();
@@ -251,22 +259,21 @@ impl AnthropicProvider {
         Ok(parsed)
     }
 
-    async fn read_error_body(
-        &self,
-        response: ProviderResponse,
-    ) -> Result<ErrorResponse, ProviderError> {
+    async fn read_error_body(&self, response: ProviderResponse) -> ErrorResponse {
         let mut body = Vec::new();
         let mut chunks = response.byte_stream();
         while let Some(chunk) = chunks.next().await {
-            let chunk = chunk?;
+            let Ok(chunk) = chunk else {
+                return ErrorResponse::parse(&body, self.api_key.expose(), true);
+            };
             let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(body.len());
             if chunk.len() > remaining {
                 body.extend_from_slice(&chunk[..remaining]);
-                return Ok(ErrorResponse::parse(&body, self.api_key.expose(), true));
+                return ErrorResponse::parse(&body, self.api_key.expose(), true);
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(ErrorResponse::parse(&body, self.api_key.expose(), false))
+        ErrorResponse::parse(&body, self.api_key.expose(), false)
     }
 
     async fn open_stream(
@@ -304,7 +311,7 @@ impl AnthropicProvider {
             let delay = response
                 .retry_after()
                 .and_then(|value| retry_after(value, received));
-            let body = self.read_error_body(response).await?;
+            let body = self.read_error_body(response).await;
             let error = map_http_error(status, &body);
             return Err(match &error {
                 ProviderError::Timeout if status == 408 => retryable(error, delay),
@@ -350,7 +357,7 @@ impl AnthropicProvider {
             ProviderError::Network("the completion response had no stop reason".to_owned())
         })?;
         let stop = map_stop_reason(&stop_reason);
-        let truncated = matches!(stop, StopReason::MaxTokens);
+        let truncated = is_truncated(&stop);
         let mut events = VecDeque::new();
         for block in message.content {
             match block.kind.as_str() {
@@ -371,13 +378,21 @@ impl AnthropicProvider {
                             ));
                         }
                     };
-                    let args = match block.input {
-                        Some(input) if !input.is_null() => input,
+                    let args = match block.input.and_then(|value| match value {
+                        Value::Object(fields) if !truncated || !fields.is_empty() => {
+                            Some(Value::Object(fields))
+                        }
+                        _ => None,
+                    }) {
+                        Some(input) => input,
                         _ if truncated => continue,
                         _ => Value::Null,
                     };
                     events.push_back(Ok(StreamEvent::ToolCall(ToolCall {
-                        id: block.id.unwrap_or_else(generated_tool_call_id),
+                        id: block
+                            .id
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_else(new_tool_id),
                         name,
                         args,
                     })));
@@ -406,6 +421,7 @@ impl AnthropicProvider {
             usage: None,
             stop: None,
             blocks: BTreeMap::new(),
+            started: false,
             tool_calls: Vec::new(),
             ended: false,
             queue: VecDeque::new(),
@@ -420,20 +436,15 @@ impl AnthropicProvider {
                 }
                 match state.sse.next().await {
                     Some(Ok(event)) => {
-                        if event.data.trim() == "[DONE]" {
-                            if let Err(error) = state.finish() {
-                                state.queue.push_back(Err(error));
-                                state.ended = true;
-                            }
-                            continue;
-                        }
                         if let Err(error) = state.handle_event(&event.data) {
                             state.queue.push_back(Err(error));
                             state.ended = true;
                         }
                     }
                     Some(Err(error)) => {
-                        state.queue.push_back(Err(classify_stream_error(error)));
+                        state
+                            .queue
+                            .push_back(Err(classify_stream_error(error, state.started)));
                         state.ended = true;
                     }
                     None => {
@@ -579,7 +590,9 @@ fn wire_messages(messages: &[Message]) -> Vec<WireMessage> {
                         Part::ToolCall(call) => Some(WireContent::ToolUse {
                             id: call.id.clone(),
                             name: call.name.clone(),
-                            input: call.args.clone(),
+                            // Locally invalid arguments remain Null. The API requires
+                            // an object when replaying the call alongside its error result.
+                            input: call.args.as_object().cloned().unwrap_or_default(),
                         }),
                         _ => None,
                     })
@@ -649,7 +662,7 @@ enum WireContent {
     ToolUse {
         id: String,
         name: String,
-        input: Value,
+        input: serde_json::Map<String, Value>,
     },
     ToolResult {
         tool_use_id: String,
@@ -675,6 +688,7 @@ struct WireModels {
 #[derive(Deserialize)]
 struct WireModel {
     id: String,
+    max_input_tokens: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -782,7 +796,7 @@ impl WireUsage {
 
 struct PendingToolCall {
     id: String,
-    name: String,
+    name: Option<String>,
     args: Option<Value>,
     empty_arguments: bool,
 }
@@ -794,7 +808,6 @@ enum Block {
         name: Option<String>,
         initial_input: Option<Value>,
         json: String,
-        finalized: bool,
     },
     Other,
 }
@@ -805,6 +818,7 @@ struct StreamState {
     usage: Option<Usage>,
     stop: Option<StopReason>,
     blocks: BTreeMap<u32, Block>,
+    started: bool,
     tool_calls: Vec<PendingToolCall>,
     ended: bool,
     queue: VecDeque<Result<StreamEvent, ProviderError>>,
@@ -817,26 +831,36 @@ impl StreamState {
         })?;
         match event.kind.as_str() {
             "message_start" => {
-                if let Some(usage) = event.message.and_then(|message| message.usage) {
+                if self.started {
+                    return Err(incomplete_stream());
+                }
+                let message = event.message.ok_or_else(incomplete_stream)?;
+                self.started = true;
+                if let Some(usage) = message.usage {
                     self.merge_usage(usage);
                 }
             }
             "content_block_start" => {
-                if let (Some(index), Some(block)) = (event.index, event.content_block) {
-                    self.start_block(index, block);
+                let index = event.index.ok_or_else(incomplete_stream)?;
+                if !self.started || self.blocks.contains_key(&index) {
+                    return Err(incomplete_stream());
                 }
+                self.start_block(index, event.content_block.ok_or_else(incomplete_stream)?);
             }
             "content_block_delta" => {
-                if let (Some(index), Some(delta)) = (event.index, event.delta) {
-                    self.block_delta(index, delta);
+                let index = event.index.ok_or_else(incomplete_stream)?;
+                if !self.blocks.contains_key(&index) {
+                    return Err(incomplete_stream());
                 }
+                self.block_delta(index, event.delta.ok_or_else(incomplete_stream)?)?;
             }
             "content_block_stop" => {
-                if let Some(index) = event.index {
-                    self.stop_block(index)?;
-                }
+                self.stop_block(event.index.ok_or_else(incomplete_stream)?)?;
             }
             "message_delta" => {
+                if !self.started {
+                    return Err(incomplete_stream());
+                }
                 if let Some(delta) = event.delta
                     && let Some(reason) = delta.stop_reason
                 {
@@ -849,7 +873,20 @@ impl StreamState {
             "message_stop" => self.finish()?,
             "error" => {
                 let body = ErrorResponse::parse(data.as_bytes(), &self.api_key, false);
-                return Err(map_stream_error(event.error.as_ref(), body));
+                let error = map_stream_error(event.error.as_ref(), body);
+                // A message can start without producing a public Usage or TextDelta.
+                // The Agent must not replay a request already being processed.
+                if self.started
+                    && matches!(
+                        error,
+                        ProviderError::RateLimited | ProviderError::Http(500..=599, _)
+                    )
+                {
+                    return Err(ProviderError::Network(
+                        "the provider interrupted the message".into(),
+                    ));
+                }
+                return Err(error);
             }
             _ => {}
         }
@@ -880,7 +917,6 @@ impl StreamState {
                         name: block.name,
                         initial_input: block.input,
                         json: String::new(),
-                        finalized: false,
                     },
                 );
             }
@@ -890,54 +926,41 @@ impl StreamState {
         }
     }
 
-    fn block_delta(&mut self, index: u32, delta: WireDelta) {
+    fn block_delta(&mut self, index: u32, delta: WireDelta) -> Result<(), ProviderError> {
+        if matches!(self.blocks.get(&index), Some(Block::Other)) {
+            return Ok(());
+        }
         match delta.kind.as_deref() {
             Some("text_delta") => {
-                if let Some(text) = delta.text
-                    && !text.is_empty()
-                {
+                if !matches!(self.blocks.get(&index), Some(Block::Text)) {
+                    return Err(incomplete_stream());
+                }
+                let text = delta.text.ok_or_else(incomplete_stream)?;
+                if !text.is_empty() {
                     self.queue.push_back(Ok(StreamEvent::TextDelta(text)));
                 }
             }
             Some("input_json_delta") => {
-                if let Some(partial) = delta.partial_json
-                    && let Some(Block::ToolUse { json, .. }) = self.blocks.get_mut(&index)
-                {
-                    json.push_str(&partial);
-                }
+                let Some(Block::ToolUse { json, .. }) = self.blocks.get_mut(&index) else {
+                    return Err(incomplete_stream());
+                };
+                json.push_str(&delta.partial_json.ok_or_else(incomplete_stream)?);
             }
             _ => {}
-        }
-    }
-
-    fn stop_block(&mut self, index: u32) -> Result<(), ProviderError> {
-        if matches!(self.blocks.get(&index), Some(Block::ToolUse { .. })) {
-            self.finalize_block(index)?;
         }
         Ok(())
     }
 
-    fn finalize_block(&mut self, index: u32) -> Result<(), ProviderError> {
-        let pending = {
-            let Some(Block::ToolUse {
-                id,
-                name,
-                initial_input,
-                json,
-                finalized,
-            }) = self.blocks.get_mut(&index)
-            else {
-                return Ok(());
-            };
-            if *finalized {
-                return Ok(());
-            }
-            *finalized = true;
-            let name = name
-                .clone()
-                .ok_or_else(|| ProviderError::Unsupported("a tool call had no name".to_owned()))?;
+    fn stop_block(&mut self, index: u32) -> Result<(), ProviderError> {
+        if let Block::ToolUse {
+            id,
+            name,
+            initial_input,
+            json,
+        } = self.blocks.remove(&index).ok_or_else(incomplete_stream)?
+        {
             let empty_json = json.trim().is_empty();
-            let initial_input = initial_input.clone().filter(|value| !value.is_null());
+            let initial_input = initial_input.filter(Value::is_object);
             let empty_arguments = empty_json
                 && initial_input
                     .as_ref()
@@ -945,47 +968,33 @@ impl StreamState {
             let args = if empty_json {
                 initial_input
             } else {
-                serde_json::from_str::<Value>(json)
+                serde_json::from_str::<Value>(&json)
                     .ok()
-                    .filter(|value| !value.is_null())
+                    .filter(Value::is_object)
             };
-            PendingToolCall {
-                id: id.clone().unwrap_or_else(generated_tool_call_id),
-                name,
+            self.tool_calls.push(PendingToolCall {
+                id: id.filter(|id| !id.is_empty()).unwrap_or_else(new_tool_id),
+                name: name.filter(|name| !name.is_empty()),
                 args,
                 empty_arguments,
-            }
-        };
-        self.tool_calls.push(pending);
+            });
+        }
         Ok(())
     }
 
     fn finish(&mut self) -> Result<(), ProviderError> {
-        if self.ended {
-            return Ok(());
+        if !self.started || !self.blocks.is_empty() {
+            return Err(incomplete_stream());
         }
-        let unfinished: Vec<u32> = self
-            .blocks
-            .iter()
-            .filter_map(|(index, block)| match block {
-                Block::ToolUse {
-                    finalized: false, ..
-                } => Some(*index),
-                _ => None,
-            })
-            .collect();
-        for index in unfinished {
-            self.finalize_block(index)?;
+        let stop = self.stop.take().ok_or_else(incomplete_stream)?;
+        let truncated = is_truncated(&stop);
+        if !truncated && self.tool_calls.iter().any(|call| call.name.is_none()) {
+            return Err(ProviderError::Unsupported("a tool call had no name".into()));
         }
-        let stop = self.stop.clone().unwrap_or({
-            if self.tool_calls.is_empty() {
-                StopReason::EndTurn
-            } else {
-                StopReason::ToolUse
-            }
-        });
-        let truncated = matches!(stop, StopReason::MaxTokens);
         for call in std::mem::take(&mut self.tool_calls) {
+            let Some(name) = call.name else {
+                continue;
+            };
             if truncated && call.empty_arguments {
                 continue;
             }
@@ -996,7 +1005,7 @@ impl StreamState {
             };
             self.queue.push_back(Ok(StreamEvent::ToolCall(ToolCall {
                 id: call.id,
-                name: call.name,
+                name,
                 args,
             })));
         }
@@ -1006,8 +1015,18 @@ impl StreamState {
     }
 }
 
-fn classify_stream_error(error: EventStreamError<ProviderError>) -> ProviderError {
+fn incomplete_stream() -> ProviderError {
+    ProviderError::Network("the provider sent an incomplete message".into())
+}
+
+fn is_truncated(stop: &StopReason) -> bool {
+    matches!(stop, StopReason::MaxTokens)
+        || matches!(stop, StopReason::Other(reason) if reason == "model_context_window_exceeded")
+}
+
+fn classify_stream_error(error: EventStreamError<ProviderError>, started: bool) -> ProviderError {
     match error {
+        EventStreamError::Transport(ProviderError::Timeout) if !started => ProviderError::Timeout,
         EventStreamError::Transport(_) => {
             ProviderError::Network("the response stream ended unexpectedly".to_owned())
         }
@@ -1025,14 +1044,14 @@ fn map_stream_error(error: Option<&WireError>, body: ErrorResponse) -> ProviderE
     match kind {
         "authentication_error" | "permission_error" => ProviderError::InvalidKey,
         "billing_error" => ProviderError::InsufficientBalance,
+        _ if looks_insufficient(&body.classification) => ProviderError::InsufficientBalance,
         "rate_limit_error" => ProviderError::RateLimited,
         "request_timeout_error" => ProviderError::Timeout,
         "overloaded_error" => ProviderError::Http(529, body.detail),
         "api_error" => ProviderError::Http(500, body.detail),
         "invalid_request_error" => ProviderError::Http(400, body.detail),
-        "not_found_error" => ProviderError::Http(404, body.detail),
-        _ if looks_insufficient(&body.classification) => ProviderError::InsufficientBalance,
-        _ => ProviderError::Http(500, body.detail),
+        "not_found_error" => ProviderError::BadUrl,
+        _ => ProviderError::Network("the provider returned an unknown error".into()),
     }
 }
 
@@ -1044,13 +1063,6 @@ pub(crate) fn map_stop_reason(reason: &str) -> StopReason {
         "refusal" => StopReason::ContentFilter,
         other => StopReason::Other(other.to_owned()),
     }
-}
-
-fn generated_tool_call_id() -> String {
-    format!(
-        "toolu_{}",
-        GENERATED_TOOL_CALL.fetch_add(1, Ordering::Relaxed)
-    )
 }
 
 #[cfg(test)]

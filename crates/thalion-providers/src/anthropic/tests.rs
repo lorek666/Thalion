@@ -1320,3 +1320,243 @@ async fn retry_after_header_wraps_a_retryable_rate_limit() {
             && delay == Duration::from_secs(2)
     ));
 }
+
+async fn response_events(response: ProviderResponse) -> Vec<Result<StreamEvent, ProviderError>> {
+    let provider = provider_with(
+        Arc::new(RecordingTransport::new(vec![Ok(response)])),
+        TEST_KEY,
+        Duration::from_secs(5),
+    );
+    match provider
+        .stream(chat_request_with_echo("claude-sonnet-4-6"))
+        .await
+    {
+        Ok(stream) => collect(stream).await,
+        Err(error) => vec![Err(error)],
+    }
+}
+
+#[tokio::test]
+async fn context_window_truncation_drops_unfinished_tools_in_both_formats() {
+    let reason = "model_context_window_exceeded";
+    let sse = message_start(Value::Null)
+        + &tool_start(0, "partial", "echo")
+        + &input_json_delta(0, "{ ")
+        + &block_stop(0)
+        + &message_delta(reason, Value::Null)
+        + &message_stop();
+    let json = json!({"content": [{"type":"tool_use", "id":"partial", "name":"echo", "input":{}}], "stop_reason":reason});
+    for response in [
+        ProviderResponse::mock_sse(sse),
+        ProviderResponse::mock_json(200, json),
+    ] {
+        assert_eq!(
+            response_events(response).await,
+            [Ok(StreamEvent::Done(StopReason::Other(reason.into())))]
+        );
+    }
+}
+
+#[tokio::test]
+async fn unhandled_block_with_input_deltas_does_not_interrupt_later_text() {
+    let body = message_start(Value::Null)
+        + &sse_event(
+            "content_block_start",
+            json!({"type":"content_block_start", "index":0, "content_block":{"type":"server_tool_use"}}),
+        )
+        + &input_json_delta(0, "{}")
+        + &block_stop(0)
+        + &text_start(1)
+        + &text_delta(1, "ok")
+        + &block_stop(1)
+        + &message_delta("end_turn", Value::Null)
+        + &message_stop();
+    assert_eq!(
+        response_events(ProviderResponse::mock_sse(body)).await,
+        [
+            Ok(StreamEvent::TextDelta("ok".into())),
+            Ok(StreamEvent::Done(StopReason::EndTurn))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn incomplete_message_never_publishes_tools_or_done() {
+    let pending = message_start(Value::Null)
+        + &tool_start(0, "call", "echo")
+        + &input_json_delta(0, r#"{"text":"ok"}"#);
+    for body in [
+        pending.clone() + &block_stop(0) + &message_stop(),
+        pending.clone() + &message_delta("tool_use", Value::Null) + &message_stop(),
+        pending + &block_stop(0) + &message_delta("tool_use", Value::Null) + "data: [DONE]\n\n",
+        message_delta("end_turn", Value::Null) + &message_stop(),
+    ] {
+        let events = response_events(ProviderResponse::mock_sse(body)).await;
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Err(ProviderError::Network(_))));
+    }
+}
+
+#[tokio::test]
+async fn truncated_json_keeps_only_complete_tool_inputs() {
+    let events = response_events(ProviderResponse::mock_json(
+        200,
+        json!({
+            "content":[
+                {"type":"tool_use","id":"complete","name":"echo","input":{"text":"ok"}},
+                {"type":"tool_use","id":"empty","name":"echo","input":{}}
+            ], "stop_reason":"max_tokens"
+        }),
+    ))
+    .await;
+    assert_eq!(
+        events,
+        [
+            Ok(StreamEvent::ToolCall(ToolCall {
+                id: "complete".into(),
+                name: "echo".into(),
+                args: json!({"text":"ok"})
+            })),
+            Ok(StreamEvent::Done(StopReason::MaxTokens))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn models_prefer_reported_input_window_and_limit_the_first_page() {
+    let mut models: Vec<_> = (0..10)
+        .map(|i| json!({"id":format!("other-{i}")}))
+        .collect();
+    models.push(json!({"id":"claude-sonnet-4-6","max_input_tokens":54321}));
+    let transport = Arc::new(RecordingTransport::new(vec![Ok(
+        ProviderResponse::mock_json(
+            200,
+            json!({"data":models,"has_more":true,"last_id":"other-9"}),
+        ),
+    )]));
+    let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(30));
+    let list = provider.list_models().await.unwrap();
+    assert_eq!(list.len(), 8);
+    assert_eq!(list[0].id, "claude-sonnet-4-6");
+    assert_eq!(list[0].context_window, Some(54321));
+    assert_eq!(transport.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn quota_and_unknown_stream_errors_do_not_request_retries() {
+    for kind in ["invalid_request_error", "rate_limit_error", "unknown_error"] {
+        let quota = kind != "unknown_error";
+        let message = if quota {
+            "insufficient quota"
+        } else {
+            "unknown failure"
+        };
+        let body = sse_event(
+            "error",
+            json!({"type":"error","error":{"type":kind,"message":message}}),
+        );
+        let events = response_events(ProviderResponse::mock_sse(body)).await;
+        if quota {
+            assert!(matches!(
+                events.as_slice(),
+                [Err(ProviderError::InsufficientBalance)]
+            ));
+        } else {
+            assert!(matches!(
+                events.as_slice(),
+                [Err(ProviderError::Network(_))]
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_started_message_without_usage_cannot_be_retried() {
+    let body = message_start(Value::Null)
+        + &sse_event(
+            "error",
+            json!({
+                "type":"error", "error":{"type":"overloaded_error","message":"busy"}
+            }),
+        );
+    let events = response_events(ProviderResponse::mock_sse(body)).await;
+    assert!(matches!(
+        events.as_slice(),
+        [Err(ProviderError::Network(_))]
+    ));
+}
+
+#[tokio::test]
+async fn model_list_keeps_auth_status_when_the_error_body_breaks() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        for line in BufReader::new(&socket).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort").unwrap();
+    });
+    let provider = AnthropicProvider::connect_with_source(
+        config(url, Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let result = provider.list_models().await;
+    server.join().unwrap();
+    assert!(matches!(result, Err(ProviderError::InvalidKey)));
+}
+
+#[tokio::test]
+async fn malformed_tool_input_stays_invalid_locally_and_can_be_sent_back_with_the_error() {
+    let body = message_start(Value::Null)
+        + &tool_start(0, "bad", "echo")
+        + &input_json_delta(0, "{")
+        + &block_stop(0)
+        + &message_delta("tool_use", Value::Null)
+        + &message_stop();
+    let events = response_events(ProviderResponse::mock_sse(body)).await;
+    let call = ToolCall {
+        id: "bad".into(),
+        name: "echo".into(),
+        args: Value::Null,
+    };
+    assert_eq!(
+        events,
+        [
+            Ok(StreamEvent::ToolCall(call.clone())),
+            Ok(StreamEvent::Done(StopReason::ToolUse)),
+        ]
+    );
+    let transport = Arc::new(RecordingTransport::new(vec![Ok(
+        ProviderResponse::mock_json(
+            200,
+            json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}),
+        ),
+    )]));
+    let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(5));
+    let mut request = chat_request_with_echo("claude-sonnet-4-6");
+    request.messages.push(Message {
+        role: Role::Assistant,
+        parts: vec![Part::ToolCall(call.clone())],
+        interrupted: false,
+    });
+    request.messages.push(Message {
+        role: Role::Tool,
+        parts: vec![Part::ToolResult {
+            tool_call_id: call.id.clone(),
+            content: "invalid_arguments".into(),
+            is_error: true,
+        }],
+        interrupted: false,
+    });
+    let _events = collect(provider.stream(request).await.unwrap()).await;
+    let sent = transport.requests()[0].body_json();
+    assert!(sent["messages"][1]["content"][0]["input"].is_object());
+    assert_eq!(sent["messages"][2]["content"][0]["tool_use_id"], "bad");
+    assert_eq!(sent["messages"][2]["content"][0]["is_error"], true);
+}
