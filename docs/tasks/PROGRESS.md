@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M1
-当前优先事项：用户已授权总控按最佳方案自行裁定（2026-12-08）。D9–D12、D14–D18、D20 已按建议定稿并写入契约/规格。M1-T07 压缩与续接派发中，基线 `bd7e1e27b6b718b422aef5f292c4eefdce32ba8e`；其后按依赖连续派发 T10/T11/T13 → T12/T15 → T16 → T14 → T17 → T18。
+当前优先事项：M1-T10 会话恢复派发中，基线 `4b73181040080a3a14211be650fc1a9bd37d6d04`。M1-T07 已合并为 `4b73181`（main CI 48086683646 attempt 2 9/9）。全部 D 决策已定；后续 T11/T13 → T12/T15 → T16 → T14 → T17 → T18。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -20,7 +20,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 ## M1 任务进度
 
-M1 已开始实施。M1-T01、T19、T02、T02a、T03、T04a、T04、T05、T06、T08、T09 已交付。全部 D 决策已定（D9–D12、D14–D18、D20 于 2026-12-08 经用户授权由总控按最佳方案裁定）。
+M1 已开始实施，已合并 12/20（T01、T19、T02、T02a、T03、T04a、T04、T05、T06、T07、T08、T09）。全部 D 决策已定（D9–D12、D14–D18、D20 于 2026-12-08 经用户授权由总控按最佳方案裁定）。
 
 | 任务 | 标题 | 前置（M1） | 必须等的 M0 任务 | 状态 |
 |---|---|---|---|---|
@@ -32,10 +32,10 @@ M1 已开始实施。M1-T01、T19、T02、T02a、T03、T04a、T04、T05、T06、
 | M1-T04 | Gemini 官方 Provider | T01、T02、T02a、T04a | 无 | 已完成，PR #24 已合并为 `02ff95a` |
 | M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 已完成，PR #25 已合并为 `a6c70bd` |
 | M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 已完成，PR #26 已合并为 `6c84215` |
-| M1-T07 | 压缩与续接 | T05 | M0-T07 | 派发中，基线 `bd7e1e2` |
+| M1-T07 | 压缩与续接 | T05 | M0-T07 | 已完成，PR #29 已合并为 `4b73181` |
 | M1-T08 | 缓存策略与前缀布局 | T03 | M0-T07 | 已完成，PR #27 已合并为 `50c4dd1` |
 | M1-T09 | 工具结果治理与 M0-T05a 衔接 | T05 | M0-T05a、T05b | 已完成，PR #28 已合并为 `bd7e1e2` |
-| M1-T10 | 会话恢复：messages、tool_calls 落库 | T06、T09 | M0-T07 | 待派发（D12 已定） |
+| M1-T10 | 会话恢复：messages、tool_calls 落库 | T06、T09 | M0-T07 | 派发中，基线 `4b73181` |
 | M1-T11 | 恢复点登记入库 | T06 | M0-T06 | 待派发（D14 已定） |
 | M1-T12 | usage、trace 与缓存命中持久化 | T06、T10 | M0-T07、T08 | 等 T10（D15–D17 已定） |
 | M1-T13 | 能力表与自检结果持久化 | T01、T06 | M0-T09 | 待派发（D18 已定） |
@@ -71,6 +71,10 @@ Astra 独立运行 fmt、全目标 build、Clippy、workspace tests（252 通过
 2026-12-07，PR [#21](https://github.com/lorek666/Thalion/pull/21) 从基线 `c1897b9ad49884bcad8620be6ae5a7a80d98c3f9` 开发，head `5f1b6c97bc443fb0abf62980749defb2addd1e0f` 经现有 Astra 窗口独立复审后 squash 合并为 `ac06e448a938d413204c0efe872de6dbe1ef777f`。T02a 五项验收已全部勾选。PR CI [run 47830660010](https://github.com/lorek666/Thalion/actions/runs/47830660010) 9/9 通过，合并后 main CI [run 47835265538](https://github.com/lorek666/Thalion/actions/runs/47835265538) 9/9 通过。
 
 Astra 环境未安装 `gitleaks`，本机秘密扫描未能运行；PR 与 main CI 的 secrets job 均通过。T02a 的开发 worktree 与 Astra 复审 worktree 已清理，根目录 main 干净并停在 `ac06e44`。
+
+## 最近完成：M1-T07 压缩与续接
+
+2026-12-08，PR [#29](https://github.com/lorek666/Thalion/pull/29) 从基线 `bd7e1e27b6b718b422aef5f292c4eefdce32ba8e` 开发，起审 head `54018fb`，Astra 复审发现摘要收缩会截断调用方后台任务清单（120 条只剩 58 条），修复为只收缩其他段、清单超 2k 明确失败保历史（`2238405bb7157c1aebf1e9661e1debf828f0a367`），squash 合并为 `4b73181040080a3a14211be650fc1a9bd37d6d04`。合并父节点为基线，树一致；T07 十项验收全部勾选。起审 CI 48078061820、修复 CI 48083863080 均 9/9；main CI 48086683646 首次 macOS Rust 排队取消，只重跑失败项后 attempt 2 9/9。workspace tests 434、core 137；Eval 13/13 双 100%；Gitleaks 0 泄漏。futures dev-dependency 经总控裁定合规（白名单内、workspace 已有、仅测试用）。ContextOverflow/CompactionExhausted/ContextWindowId 按 D9/D11 落地。开发与复审 worktree 已清理，证据在 `work/evidence/m1-t07/`。
 
 ## 最近完成：M1-T09 工具结果治理
 
