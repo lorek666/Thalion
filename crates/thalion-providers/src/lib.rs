@@ -1,8 +1,10 @@
 //! Model providers (Anthropic, OpenAI-compatible, Gemini), capability table and self-check.
 //!
-//! M0 implements the OpenAI-compatible provider; M1 adds the Anthropic Messages API.
+//! M0 implements the OpenAI-compatible provider; M1 adds the Anthropic and
+//! Gemini official providers.
 
 pub mod anthropic;
+pub mod gemini;
 pub mod openai;
 pub(crate) mod registry;
 pub(crate) mod selfcheck;
