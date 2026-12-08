@@ -12,7 +12,8 @@ CREATE TABLE events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT
   seq INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, ts TEXT NOT NULL);
 
 CREATE TABLE tool_calls (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT NOT NULL,
-  tool TEXT NOT NULL, args_json TEXT NOT NULL, decision TEXT NOT NULL, status TEXT NOT NULL,
+  tool TEXT NOT NULL, args_json TEXT NOT NULL, provider_state_json TEXT,
+  decision TEXT NOT NULL, status TEXT NOT NULL,
   result_kind TEXT, artifact_path TEXT, started_at TEXT, finished_at TEXT, error TEXT);
 
 CREATE TABLE checkpoints (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, path TEXT NOT NULL,

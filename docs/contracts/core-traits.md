@@ -60,7 +60,7 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 
 内置文件工具通过 `decide_with_paths` 判定。`Allow` 时 `req.paths` 按申报顺序持有本次判定用过的原生规范路径。注册器将该清单、调用 ID 和摘要绑定到本次异步调用，写入恢复记录和实际文件操作均使用本次判定结果。原始模型参数仍参与摘要。自定义权限实现如自行解析路径，须通过该方法返回所批准的实际清单。
 
-`approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256，并返回 64 位小写十六进制摘要。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 不进入摘要，因此参数、schema、工具或路径变化都会使批准失效。
+`approval_digest` 对包含工具名、schema 指纹、参数和规范化路径的紧凑 JSON 求 SHA-256，并返回 64 位小写十六进制摘要。参数对象的键递归按字典序排列，路径按传入顺序写入。调用 ID 和 `provider_state` 不进入摘要：`provider_state` 是 Provider 私有的回放元数据，不改变用户批准的参数、路径和副作用。参数、schema、工具或路径变化都会使批准失效。
 
 路径按平台原始表示编码为带类型标签和长度前缀的值。Unix 使用原始字节的小写十六进制，长度按字节计。Windows 使用原始 UTF-16 码元的四位小写十六进制，长度按码元计，并保留未配对代理项，以避免路径有损折叠和拼接歧义。
 
@@ -77,7 +77,7 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 
 事件的 `Option` 字段为 `None` 时从 JSON 中省略，不写成 `null`。`session_started` 不带 `task_id`。`assistant_delta` 仅用于界面流式展示，不落库，文本字段名为 `text`。
 
-工具生命周期事件通过 `tool_call_id` 关联，`tool_proposed` 同时记录 `tool`。`permission_decided` 记录 `decision`（`Allow`、`AskUser`、`Deny`）。危险确认先记录实际发出询问的 `AskUser`、`risk="Dangerous"`，再记录用户答复。`Deny` 带 `reason`，本期安全用例使用 `outside_workspace`、`sensitive_path`、`user_denied`。拒绝的调用不会进入 `tool_started` 或 `tool_finished`。Eval 的 JSONL 将这些字段与 `type` 放在同一层，按发生顺序逐行写出。本地 mock 的 `tool_proposed.args` 附夹具提供的相对路径或命令，供判定脚本核对目标；生产诊断仍按脱敏规则导出。
+工具生命周期事件通过 `tool_call_id` 关联，`tool_proposed` 同时记录 `tool` 和可选的 `provider_state`（Provider 私有的不透明状态，仅用于回放，不进入业务参数或调用 ID）。`permission_decided` 记录 `decision`（`Allow`、`AskUser`、`Deny`）。危险确认先记录实际发出询问的 `AskUser`、`risk="Dangerous"`，再记录用户答复。`Deny` 带 `reason`，本期安全用例使用 `outside_workspace`、`sensitive_path`、`user_denied`。拒绝的调用不会进入 `tool_started` 或 `tool_finished`。Eval 的 JSONL 将这些字段与 `type` 放在同一层，按发生顺序逐行写出。本地 mock 的 `tool_proposed.args` 附夹具提供的相对路径或命令，供判定脚本核对目标；生产诊断仍按脱敏规则导出。
 
 ## 补充类型
 消息类型 `Message` / `Part` 见 [Agent 循环规格](../spec/agent-loop.md)，错误码含义见[工具规格](../spec/tools.md)。
@@ -92,7 +92,12 @@ pub struct ChatRequest {
     pub cache_key: Option<String>,   // OpenAI prompt_cache_key = session_id
 }
 pub struct ToolSpec { pub name: String, pub description: String, pub schema: serde_json::Value }
-pub struct ToolCall { pub id: String, pub name: String, pub args: serde_json::Value } // 参数已拼接完整
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: serde_json::Value,                    // 参数已拼接完整
+    pub provider_state: Option<serde_json::Value>,  // Provider 私有状态，仅用于回放；不参与审批摘要
+}
 pub enum StopReason { EndTurn, ToolUse, MaxTokens, ContentFilter, Other(String) }
 pub struct ModelInfo { pub id: String, pub context_window: Option<u32> }
 pub enum CapabilitySource { Builtin, SelfCheck, UserOverride, Default } // Default 对应 providers.md 的保守默认
@@ -149,6 +154,8 @@ pub trait CheckpointStore: Send + Sync {
 pub struct ReadLedger { /* opaque until M0-T05a */ }
 pub struct CancelToken { /* opaque until M0-T07, based on tokio::sync::watch */ }
 ```
+
+`provider_state` 对核心循环不透明，只由创建该 `ToolCall` 的 Provider 解释。Gemini 用它保存原始 `functionCall` Part 的 raw representation（含 `thought_signature` / REST `thoughtSignature` 等 provider 元数据），以便下一次请求原样回放；OpenAI 和 Anthropic 写 `None`。任何记录 assistant 工具调用的位置——消息、事件、压缩快照和后续的 `tool_calls` 投影——都必须原样保留该字段。`tool_proposed.provider_state` 携带同一份值，缺失时省略；旧 v1 事件和旧消息没有该字段时读作 `None`。回放时必须使用 Provider 保存的原始 Part 表示，不得用中性 `ToolCall` 重新序列化。
 
 M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和方法分别由 T05a、T07 定义。`CheckpointStore` 的五个方法作为当前契约草案，具体实现随撤销任务完成。
 

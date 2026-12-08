@@ -24,6 +24,7 @@ pub enum Part {
 ```
 - 只追加（ADR 0005）。被取消的半截回答也保存，`interrupted = true`。
 - 每个 `ToolCall` 都必须有对应的 `ToolResult`，被拒绝、取消、出错也一样；否则下一次请求会被 provider 拒绝。
+- 工具调用回放时，Provider 必须沿用该调用保存的 `provider_state` 与原始 Part 表示，不得用 `ToolCall` 的 id/name/args 重新序列化后发送；核心循环不解释 `provider_state` 的内容。
 
 ## 状态机
 ```
@@ -73,7 +74,7 @@ Start → Requesting → Streaming ─┬→ 没有工具调用 → Finished(com
 | `user_message` | `message_id`、`chars` |
 | `assistant_delta` | 只推给界面做流式显示，不落库 |
 | `assistant_message` | `message_id`、`step`、`chars`、`has_tool_calls`、`interrupted` |
-| `tool_proposed` | `tool_call_id`、`tool`、`step`、`args`（落库按脱敏规则；Eval mock 见核心契约） |
+| `tool_proposed` | `tool_call_id`、`tool`、`step`、`args`（落库按脱敏规则；Eval mock 见核心契约）、`provider_state`?（Provider 私有状态，仅用于回放；缺失省略） |
 | `permission_decided` | `tool_call_id`、`decision`、`risk`?、`reason`?、`approval_digest`? |
 | `effect_intended` | `tool_call_id`、`approval_digest`、`targets`（路径与改动前哈希）；同时写入 checkpoints 的 journal 并 fsync |
 | `tool_started` | `tool_call_id` |
