@@ -1909,6 +1909,7 @@ dependencies = [
  "async-trait",
  "cap-fs-ext",
  "cap-std",
+ "futures",
  "nix",
  "serde",
  "serde_json",

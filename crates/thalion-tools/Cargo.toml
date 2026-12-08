@@ -21,6 +21,7 @@ nix = { workspace = true, features = ["process", "signal"] }
 tokio = { workspace = true, features = ["io-util", "process", "time"] }
 
 [dev-dependencies]
+futures.workspace = true
 thalion-providers = { path = "../thalion-providers", features = ["mock"] }
 async-trait.workspace = true
 serde_json.workspace = true

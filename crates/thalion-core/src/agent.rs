@@ -347,6 +347,7 @@ fn provider_error_kind_name(kind: ProviderErrorKind) -> &'static str {
         ProviderErrorKind::InsufficientBalance => "insufficient_balance",
         ProviderErrorKind::RateLimited => "rate_limited",
         ProviderErrorKind::Timeout => "timeout",
+        ProviderErrorKind::ContextOverflow => "context_overflow",
         ProviderErrorKind::Unsupported => "unsupported",
         ProviderErrorKind::Http => "http",
         ProviderErrorKind::Network => "network",

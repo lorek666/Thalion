@@ -12,7 +12,7 @@ use ulid::Ulid;
 
 use crate::permission::{DecisionKind, DenyReason, Risk};
 use crate::provider::{ProviderErrorKind, Usage};
-use crate::session::{LimitKind, TaskEndKind, TaskOutcome};
+use crate::session::{ContextWindowId, LimitKind, TaskEndKind, TaskOutcome};
 use crate::tool::{CheckpointOp, EffectState, EffectTarget, ResultKind, ToolErrorCode};
 
 /// Version of event payloads that have not changed.
@@ -350,7 +350,7 @@ pub struct UsageRecorded {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compacted {
-    pub context_window_id: String,
+    pub context_window_id: ContextWindowId,
     pub before_tokens: u64,
     pub after_tokens: u64,
     #[serde(flatten)]

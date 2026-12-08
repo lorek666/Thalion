@@ -16,8 +16,8 @@ use wiremock::{Mock, MockServer as WiremockMockServer, ResponseTemplate};
 
 use self::server::{MockServer, RecordedRequest};
 use super::{
-    CredentialError, KeySource, OpenAiCompatibleConfig, OpenAiCompatibleProvider,
-    ProviderInitError, ProviderResponse, SecretKey,
+    CredentialError, ErrorResponse, KeySource, OpenAiCompatibleConfig, OpenAiCompatibleProvider,
+    ProviderInitError, ProviderResponse, SecretKey, map_http_error,
 };
 
 mod server;
@@ -319,6 +319,13 @@ async fn rate_limit_maps_to_rate_limited() {
         provider.test_connection().await.expect_err("must fail"),
         ProviderError::RateLimited
     );
+}
+
+#[test]
+fn context_length_errors_map_to_context_overflow() {
+    let body = br#"{"error":{"code":"context_length_exceeded","type":"invalid_request_error","message":"This model's maximum context length is 128000 tokens"}}"#;
+    let parsed = ErrorResponse::parse(body, "", false);
+    assert_eq!(map_http_error(400, &parsed), ProviderError::ContextOverflow);
 }
 
 #[tokio::test]

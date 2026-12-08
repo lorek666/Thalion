@@ -907,6 +907,7 @@ enum ExpectedError {
     InsufficientBalance,
     RateLimited,
     Timeout,
+    ContextOverflow,
     RetryableTimeout,
     BadUrl,
     Http(u16),
@@ -920,6 +921,9 @@ fn assert_error(error: &ProviderError, expected: ExpectedError) {
         }
         ExpectedError::RateLimited => assert!(matches!(error, ProviderError::RateLimited)),
         ExpectedError::Timeout => assert!(matches!(error, ProviderError::Timeout)),
+        ExpectedError::ContextOverflow => {
+            assert!(matches!(error, ProviderError::ContextOverflow))
+        }
         ExpectedError::RetryableTimeout => assert!(matches!(
             error,
             ProviderError::Retryable { source, .. }
@@ -955,6 +959,11 @@ async fn http_errors_map_to_provider_categories_and_redact_the_key() {
             400,
             json!({"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low"}}),
             ExpectedError::InsufficientBalance,
+        ),
+        (
+            400,
+            json!({"type": "error", "error": {"type": "invalid_request_error", "message": "prompt is too long: 200000 tokens > 128000 maximum"}}),
+            ExpectedError::ContextOverflow,
         ),
         (
             429,
@@ -1028,16 +1037,25 @@ async fn http_errors_map_to_provider_categories_and_redact_the_key() {
 #[tokio::test]
 async fn sse_error_events_map_to_provider_errors() {
     let cases = [
-        ("overloaded_error", ExpectedError::Http(529)),
-        ("rate_limit_error", ExpectedError::RateLimited),
-        ("authentication_error", ExpectedError::InvalidKey),
+        ("overloaded_error", "synthetic", ExpectedError::Http(529)),
+        ("rate_limit_error", "synthetic", ExpectedError::RateLimited),
+        (
+            "authentication_error",
+            "synthetic",
+            ExpectedError::InvalidKey,
+        ),
+        (
+            "invalid_request_error",
+            "prompt is too long: 200000 tokens > 128000 maximum",
+            ExpectedError::ContextOverflow,
+        ),
     ];
-    for (kind, expected) in cases {
+    for (kind, message, expected) in cases {
         let body = sse_event(
             "error",
             json!({
                 "type": "error",
-                "error": {"type": kind, "message": "synthetic"}
+                "error": {"type": kind, "message": message}
             }),
         );
         let transport = Arc::new(RecordingTransport::new(vec![Ok(

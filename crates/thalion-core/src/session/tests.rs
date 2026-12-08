@@ -102,3 +102,60 @@ fn old_messages_without_provider_state_read_as_none() {
         "None must be omitted: {text}"
     );
 }
+
+#[test]
+fn context_window_ids_are_stable_ulid_strings() {
+    let first = ContextWindowId::new();
+    let second = ContextWindowId::new();
+    assert_ne!(first, second);
+    assert_eq!(first.as_str().len(), 26);
+    assert!(
+        first
+            .as_str()
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+    );
+
+    let encoded = serde_json::to_string(&first).expect("a window id serializes");
+    assert_eq!(encoded, format!("\"{}\"", first.as_str()));
+    let decoded: ContextWindowId =
+        serde_json::from_str(&encoded).expect("a window id deserializes");
+    assert_eq!(decoded, first);
+
+    let legacy = ContextWindowId::from("cw-2");
+    assert_eq!(legacy.as_str(), "cw-2");
+    assert_eq!(legacy.to_string(), "cw-2");
+}
+
+#[test]
+fn new_and_unknown_limit_kinds_remain_readable() {
+    let exhausted: LimitKind =
+        serde_json::from_value(json!("compaction_exhausted")).expect("a known limit deserializes");
+    assert_eq!(exhausted, LimitKind::CompactionExhausted);
+    assert_eq!(
+        serde_json::to_value(exhausted).expect("a known limit serializes"),
+        json!("compaction_exhausted")
+    );
+
+    let future: LimitKind =
+        serde_json::from_value(json!("future_limit")).expect("an unknown limit stays readable");
+    assert_eq!(future, LimitKind::Unknown);
+
+    let end: TaskEndKind = serde_json::from_value(json!("compaction_exhausted"))
+        .expect("the task end kind uses the same limit value");
+    assert_eq!(end, TaskEndKind::Limit(LimitKind::CompactionExhausted));
+    assert_eq!(
+        serde_json::from_value::<TaskEndKind>(json!("network"))
+            .expect("known provider errors stay errors"),
+        TaskEndKind::Error(ProviderErrorKind::Network)
+    );
+    assert_eq!(
+        serde_json::from_value::<TaskEndKind>(json!("steps")).expect("limits stay limits"),
+        TaskEndKind::Limit(LimitKind::Steps)
+    );
+    assert_eq!(
+        serde_json::from_value::<TaskEndKind>(json!("future_limit"))
+            .expect("unknown limits stay readable"),
+        TaskEndKind::Limit(LimitKind::Unknown)
+    );
+}

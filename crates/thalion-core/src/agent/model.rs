@@ -171,6 +171,7 @@ fn error_kind(error: &ProviderError) -> ProviderErrorKind {
         ProviderError::InsufficientBalance => ProviderErrorKind::InsufficientBalance,
         ProviderError::RateLimited => ProviderErrorKind::RateLimited,
         ProviderError::Timeout => ProviderErrorKind::Timeout,
+        ProviderError::ContextOverflow => ProviderErrorKind::ContextOverflow,
         ProviderError::Unsupported(_) => ProviderErrorKind::Unsupported,
         ProviderError::Http(..) => ProviderErrorKind::Http,
         ProviderError::Network(_) => ProviderErrorKind::Network,

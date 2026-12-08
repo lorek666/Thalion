@@ -1156,6 +1156,11 @@ async fn http_errors_map_to_categories_and_redact_the_key() {
             "invalid_key",
         ),
         (
+            400,
+            json!({"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "The input token count exceeds the maximum number of tokens allowed: 200000"}}),
+            "context_overflow",
+        ),
+        (
             401,
             json!({"error": {"code": 401, "status": "UNAUTHENTICATED", "message": "no key"}}),
             "invalid_key",
@@ -1215,6 +1220,9 @@ async fn http_errors_map_to_categories_and_redact_the_key() {
                     if matches!(source.as_ref(), ProviderError::Timeout)
             )),
             "rate_limited" => assert!(matches!(error, ProviderError::RateLimited)),
+            "context_overflow" => {
+                assert!(matches!(error, ProviderError::ContextOverflow))
+            }
             "insufficient_balance" => {
                 assert!(matches!(error, ProviderError::InsufficientBalance))
             }
@@ -1251,6 +1259,12 @@ async fn sse_error_events_map_to_provider_errors() {
     for (code, status, message, expected) in [
         (429, "RESOURCE_EXHAUSTED", "slow down", "rate_limited"),
         (400, "INVALID_ARGUMENT", "API key not valid", "invalid_key"),
+        (
+            400,
+            "INVALID_ARGUMENT",
+            "The input token count exceeds the maximum number of tokens allowed",
+            "context_overflow",
+        ),
         (503, "UNAVAILABLE", "overloaded", "http"),
     ] {
         let body = sse(json!({
@@ -1274,6 +1288,7 @@ async fn sse_error_events_map_to_provider_errors() {
         match expected {
             "rate_limited" => assert!(matches!(error, ProviderError::RateLimited)),
             "invalid_key" => assert!(matches!(error, ProviderError::InvalidKey)),
+            "context_overflow" => assert!(matches!(error, ProviderError::ContextOverflow)),
             "http" => assert!(matches!(error, ProviderError::Http(503, _))),
             _ => unreachable!("known expectation"),
         }
