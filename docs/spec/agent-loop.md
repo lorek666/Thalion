@@ -74,7 +74,7 @@ Start → Requesting → Streaming ─┬→ 没有工具调用 → Finished(com
 | `user_message` | `message_id`、`chars` |
 | `assistant_delta` | 只推给界面做流式显示，不落库 |
 | `assistant_message` | `message_id`、`step`、`chars`、`has_tool_calls`、`interrupted` |
-| `tool_proposed` | `tool_call_id`、`tool`、`step`、`args`（落库按脱敏规则；Eval mock 见核心契约）、`provider_state`?（Provider 私有状态，仅用于回放；缺失省略） |
+| `tool_proposed` | `tool_call_id`、`tool`、`step`、`args`（落库按脱敏规则；Eval mock 见核心契约）、`provider_state`?（落库/导出剥离正文、只留签名等小元数据，D4/D29 修订；完整 raw Part 以消息为准；缺失省略） |
 | `permission_decided` | `tool_call_id`、`decision`、`risk`?、`reason`?、`approval_digest`? |
 | `effect_intended` | `tool_call_id`、`approval_digest`、`targets`（路径与改动前哈希）；同时写入 checkpoints 的 journal 并 fsync |
 | `tool_started` | `tool_call_id` |

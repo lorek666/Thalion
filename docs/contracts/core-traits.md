@@ -155,7 +155,7 @@ pub struct ReadLedger { /* opaque until M0-T05a */ }
 pub struct CancelToken { /* opaque until M0-T07, based on tokio::sync::watch */ }
 ```
 
-`provider_state` 对核心循环不透明，只由创建该 `ToolCall` 的 Provider 解释。Gemini 用它保存原始 `functionCall` Part 的 raw representation（含 `thought_signature` / REST `thoughtSignature` 等 provider 元数据），以便下一次请求原样回放；OpenAI 和 Anthropic 写 `None`。任何记录 assistant 工具调用的位置——消息、事件、压缩快照和后续的 `tool_calls` 投影——都必须原样保留该字段。`tool_proposed.provider_state` 携带同一份值，缺失时省略；旧 v1 事件和旧消息没有该字段时读作 `None`。回放时必须使用 Provider 保存的原始 Part 表示，不得用中性 `ToolCall` 重新序列化。
+`provider_state` 对核心循环不透明，只由创建该 `ToolCall` 的 Provider 解释。Gemini 用它保存原始 `functionCall` Part 的 raw representation（含 `thought_signature` / REST `thoughtSignature` 等 provider 元数据），以便下一次请求原样回放；OpenAI 和 Anthropic 写 `None`。消息、压缩快照和后续的 `tool_calls` 投影必须原样保留完整字段；回放时使用 Provider 保存的原始 Part 表示，不得用中性 `ToolCall` 重新序列化。事件层按 D4 不记正文（2026-12-08 用户裁定，D29 修订）：`tool_proposed.provider_state` 落库与导出时剥离文件正文等大块内容，只保留签名等回放所需的小元数据（剥离经与 args 同层的可注入脱敏接口，core 不硬编码厂商字段）；完整 raw Part 以消息为准，签名在消息丢失（压缩、旧历史）时仍可从事件取得。缺失时省略；旧 v1 事件和旧消息没有该字段时读作 `None`。
 
 M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和方法分别由 T05a、T07 定义。`CheckpointStore` 的五个方法作为当前契约草案，具体实现随撤销任务完成。
 
