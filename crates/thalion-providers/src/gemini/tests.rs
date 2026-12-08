@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
+use thalion_core::prompt::layout::assert_cache_prefix_stable;
 use thalion_core::provider::{
     CapabilitySource, ChatRequest, Provider, ProviderError, SelfCheckKind, StopReason, StreamEvent,
     ToolCall, ToolSpec, Usage,
@@ -341,6 +342,78 @@ async fn key_is_loaded_once_and_only_sent_in_the_header() {
             .contains("key=")
     );
     assert!(!format!("{provider:?}").contains(TEST_KEY));
+}
+
+#[tokio::test]
+async fn cache_prefix_is_stable_and_no_explicit_cache_marker_is_sent() {
+    let body = chunk(json!([{ "text": "ok" }]), Some("STOP"), None);
+    let transport = Arc::new(RecordingTransport::new(vec![
+        Ok(ProviderResponse::mock_sse(body.clone())),
+        Ok(ProviderResponse::mock_sse(body)),
+    ]));
+    let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(5));
+    let mut first = chat_request_with_echo(MODEL);
+    first.tools = vec![
+        ToolSpec {
+            name: "z_tool".to_owned(),
+            description: "last".to_owned(),
+            schema: json!({"type": "object"}),
+        },
+        ToolSpec {
+            name: "a_tool".to_owned(),
+            description: "first".to_owned(),
+            schema: json!({"type": "object"}),
+        },
+    ];
+    let mut second = first.clone();
+    second.messages.push(Message {
+        role: Role::Assistant,
+        parts: vec![Part::Text("ok".to_owned())],
+        interrupted: false,
+    });
+    second.messages.push(Message {
+        role: Role::User,
+        parts: vec![Part::Text("next".to_owned())],
+        interrupted: false,
+    });
+
+    collect(
+        provider
+            .stream(first.clone())
+            .await
+            .expect("first stream starts"),
+    )
+    .await;
+    collect(
+        provider
+            .stream(second.clone())
+            .await
+            .expect("second stream starts"),
+    )
+    .await;
+    assert_cache_prefix_stable(&first, &second);
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    let first_body = requests[0].body_json();
+    let second_body = requests[1].body_json();
+    let serialized = first_body.to_string();
+    assert!(!serialized.contains("cache_control"));
+    assert!(!serialized.contains("cachedContent"));
+    assert!(!serialized.contains("prompt_cache_key"));
+    assert!(!second_body.to_string().contains("cache_control"));
+    assert_eq!(
+        first_body["systemInstruction"]["parts"][0]["text"],
+        "You are a test assistant."
+    );
+    assert_eq!(
+        first_body["tools"][0]["functionDeclarations"][0]["name"],
+        "a_tool"
+    );
+    assert_eq!(
+        first_body["tools"][0]["functionDeclarations"][1]["name"],
+        "z_tool"
+    );
 }
 
 #[tokio::test]

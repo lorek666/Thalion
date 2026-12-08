@@ -5,6 +5,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
+use thalion_core::prompt::layout::assert_cache_prefix_stable;
 use thalion_core::provider::{
     ChatRequest, ModelCapabilities, Provider, ProviderError, SelfCheckItem, SelfCheckKind,
     StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
@@ -506,6 +507,69 @@ async fn stream_parses_text_usage_and_request_shape() {
     assert_eq!(request["tools"][0]["function"]["name"], "a_tool");
     assert_eq!(request["tools"][1]["function"]["name"], "z_tool");
     assert_eq!(request["tool_choice"], "auto");
+}
+
+#[tokio::test]
+async fn cache_prefix_is_stable_and_prompt_cache_key_is_the_session() {
+    let server = MockServer::start(|_request| {
+        let mut body = String::new();
+        body.push_str(&data(json!({"choices": [{"delta": {"content": "ok"}}]})));
+        body.push_str(&data(
+            json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+        ));
+        body.push_str(done());
+        Ok(sse(body))
+    });
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let mut first = chat_request("gpt-4o-mini");
+    first.tools = vec![
+        ToolSpec {
+            name: "z_tool".to_owned(),
+            description: "last".to_owned(),
+            schema: json!({"type": "object"}),
+        },
+        ToolSpec {
+            name: "a_tool".to_owned(),
+            description: "first".to_owned(),
+            schema: json!({"type": "object"}),
+        },
+    ];
+    let mut second = first.clone();
+    second.messages.push(Message {
+        role: Role::Assistant,
+        parts: vec![Part::Text("ok".to_owned())],
+        interrupted: false,
+    });
+    second.messages.push(Message {
+        role: Role::User,
+        parts: vec![Part::Text("next".to_owned())],
+        interrupted: false,
+    });
+
+    collect(
+        provider
+            .stream(first.clone())
+            .await
+            .expect("first stream starts"),
+    )
+    .await;
+    collect(
+        provider
+            .stream(second.clone())
+            .await
+            .expect("second stream starts"),
+    )
+    .await;
+    assert_cache_prefix_stable(&first, &second);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let first_body: Value = serde_json::from_slice(&requests[0].body).expect("first body");
+    let second_body: Value = serde_json::from_slice(&requests[1].body).expect("second body");
+    assert_eq!(first_body["prompt_cache_key"], "session-1");
+    assert_eq!(second_body["prompt_cache_key"], "session-1");
+    assert_eq!(first_body["tools"][0]["function"]["name"], "a_tool");
+    assert_eq!(first_body["tools"][1]["function"]["name"], "z_tool");
 }
 
 #[tokio::test]

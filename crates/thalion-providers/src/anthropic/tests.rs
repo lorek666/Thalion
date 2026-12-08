@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
+use thalion_core::prompt::layout::{MAX_CACHE_BREAKPOINTS, assert_cache_prefix_stable};
 use thalion_core::provider::{
     CapabilitySource, ChatRequest, Provider, ProviderError, SelfCheckKind, StopReason, StreamEvent,
     ToolCall, ToolSpec, Usage,
@@ -302,6 +303,24 @@ async fn collect(
     stream.collect().await
 }
 
+fn system_text(body: &Value) -> &str {
+    body["system"]
+        .as_str()
+        .or_else(|| body["system"][0]["text"].as_str())
+        .unwrap_or_default()
+}
+
+fn count_cache_control(value: &Value) -> usize {
+    match value {
+        Value::Object(object) => {
+            usize::from(object.contains_key("cache_control"))
+                + object.values().map(count_cache_control).sum::<usize>()
+        }
+        Value::Array(items) => items.iter().map(count_cache_control).sum(),
+        _ => 0,
+    }
+}
+
 #[tokio::test]
 async fn provider_id_and_official_base_url_are_stable() {
     let provider = provider_with(
@@ -440,7 +459,7 @@ async fn request_body_has_top_level_system_and_paired_tool_results() {
 
     let request = transport.requests().remove(0);
     let body = request.body_json();
-    assert_eq!(body["system"], "You are a test assistant.");
+    assert_eq!(system_text(&body), "You are a test assistant.");
     assert_eq!(body["max_tokens"], 256);
     assert_eq!(body["stream"], true);
     assert!(body.get("prompt_cache_key").is_none());
@@ -464,6 +483,128 @@ async fn request_body_has_top_level_system_and_paired_tool_results() {
     assert_eq!(request.header("x-api-key"), Some(TEST_KEY));
     assert_eq!(request.header("anthropic-version"), Some(ANTHROPIC_VERSION));
     assert_eq!(request.header("content-type"), Some("application/json"));
+}
+
+#[tokio::test]
+async fn wiremock_places_cache_breakpoints_and_keeps_the_prefix_stable() {
+    let body = message_start(json!({"input_tokens": 1, "output_tokens": 1}))
+        + &text_start(0)
+        + &text_delta(0, "ok")
+        + &block_stop(0)
+        + &message_delta("end_turn", json!({"output_tokens": 1}))
+        + &message_stop();
+    let server = WiremockMockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+
+    let source = StaticKeySource::new(TEST_KEY);
+    let provider = AnthropicProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &source,
+    )
+    .expect("provider should connect to the mock server");
+
+    let mut first = chat_request("claude-sonnet-4-6");
+    first.tools = vec![
+        ToolSpec {
+            name: "echo".to_owned(),
+            description: "Echo the supplied text.".to_owned(),
+            schema: json!({"type": "object"}),
+        },
+        ToolSpec {
+            name: "alpha".to_owned(),
+            description: "First tool.".to_owned(),
+            schema: json!({"type": "object"}),
+        },
+    ];
+    first.messages = vec![
+        Message {
+            role: Role::User,
+            parts: vec![Part::Text("first".to_owned())],
+            interrupted: false,
+        },
+        Message {
+            role: Role::Assistant,
+            parts: vec![Part::Text("first answer".to_owned())],
+            interrupted: false,
+        },
+        Message {
+            role: Role::User,
+            parts: vec![Part::Text("second".to_owned())],
+            interrupted: false,
+        },
+    ];
+    let mut second = first.clone();
+    second.messages.push(Message {
+        role: Role::Assistant,
+        parts: vec![Part::Text("second answer".to_owned())],
+        interrupted: false,
+    });
+    second.messages.push(Message {
+        role: Role::User,
+        parts: vec![Part::Text("third".to_owned())],
+        interrupted: false,
+    });
+
+    collect(
+        provider
+            .stream(first.clone())
+            .await
+            .expect("first stream starts"),
+    )
+    .await;
+    collect(
+        provider
+            .stream(second.clone())
+            .await
+            .expect("second stream starts"),
+    )
+    .await;
+
+    let requests = server
+        .received_requests()
+        .await
+        .expect("wiremock should record requests");
+    assert_eq!(requests.len(), 2);
+    let first_body: Value = serde_json::from_slice(&requests[0].body).expect("first body is JSON");
+    let second_body: Value =
+        serde_json::from_slice(&requests[1].body).expect("second body is JSON");
+
+    assert_eq!(first_body["system"][0]["type"], "text");
+    assert_eq!(
+        first_body["system"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert_eq!(first_body["tools"][0]["name"], "alpha");
+    assert_eq!(first_body["tools"][1]["name"], "echo");
+    assert!(first_body["tools"][0].get("cache_control").is_none());
+    assert_eq!(first_body["tools"][1]["cache_control"]["type"], "ephemeral");
+    assert_eq!(
+        first_body["messages"][1]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert!(
+        first_body["messages"][2]["content"][0]
+            .get("cache_control")
+            .is_none()
+    );
+    assert_eq!(count_cache_control(&first_body), 3);
+    assert!(count_cache_control(&first_body) <= MAX_CACHE_BREAKPOINTS);
+    assert!(first_body.get("prompt_cache_key").is_none());
+    assert_eq!(count_cache_control(&second_body), 3);
+    assert_eq!(
+        second_body["messages"][3]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert_cache_prefix_stable(&first, &second);
+    assert_eq!(system_text(&second_body), "You are a test assistant.");
 }
 
 #[tokio::test]
@@ -1042,7 +1183,7 @@ async fn non_streaming_fallback_parses_text_tool_use_and_usage() {
 async fn self_check_uses_shared_orchestration_and_forces_probes() {
     let transport = Arc::new(ScriptedTransport::new(|request| {
         let body = request.body_json();
-        let system = body["system"].as_str().unwrap_or_default();
+        let system = system_text(&body);
         let response = if system.starts_with(crate::selfcheck::TOOLS_PROBE_SYSTEM_PREFIX) {
             message_start(json!({"input_tokens": 1, "output_tokens": 1}))
                 + &tool_start(0, "toolu_self", "echo")
@@ -1114,12 +1255,12 @@ async fn self_check_uses_shared_orchestration_and_forces_probes() {
     assert!(requests[0].body_json()["tools"].is_array());
     assert_eq!(requests[1].body_json()["stream"], true);
     assert_eq!(
-        requests[2].body_json()["system"],
+        system_text(&requests[2].body_json()),
         crate::selfcheck::LONG_CONTEXT_PROBE_SYSTEM
     );
     assert_eq!(
-        requests[3].body_json()["system"],
-        requests[4].body_json()["system"]
+        system_text(&requests[3].body_json()),
+        system_text(&requests[4].body_json())
     );
 }
 
@@ -1272,7 +1413,7 @@ async fn wiremock_round_trip_covers_model_tool_result_model() {
     }
     let first_body: Value =
         serde_json::from_slice(&requests[0].body).expect("first request body is JSON");
-    assert_eq!(first_body["system"], "You are a test assistant.");
+    assert_eq!(system_text(&first_body), "You are a test assistant.");
     assert_eq!(first_body["tools"][0]["name"], "echo");
     let second_body: Value =
         serde_json::from_slice(&requests[1].body).expect("second request body is JSON");
