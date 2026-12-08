@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M1
-当前优先事项：M1-T09 工具结果治理（依赖均已合并），已派发 DeepSeek，基线 `50c4dd1e53c7a837f225c3315a7051074372df29`，分支 `m1/t09-tool-result-governance`。M1-T07 等用户裁定 D9–D11 后派发。M1-T08 已合并为 `50c4dd1`，main CI 48054730187 9/9。
+当前优先事项：等用户批量裁定剩余决策后继续派发。M1-T09 已合并为 `bd7e1e27b6b718b422aef5f292c4eefdce32ba8e`（main CI 48063130783 9/9）。待裁定：D9–D11（T07）、D14（T11）、D15–D17（T12）、D20 HTTP 工具规格+防护清单（T15）。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -20,7 +20,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 ## M1 任务进度
 
-M1 已开始实施。M1-T01、T19、T02、T02a、T03、T04a、T04、T05、T06、T08 已交付；当前下一项为 M1-T07（等 D9–D11 裁定）。D1、D2、D4–D8、D13、D24、D27、D28、D29 已确认，D9–D11 待用户裁定。
+M1 已开始实施。M1-T01、T19、T02、T02a、T03、T04a、T04、T05、T06、T08、T09 已交付。D1、D2、D4–D8、D13、D24、D27、D28、D29 已确认；D9–D11、D14–D17、D20 规格待用户裁定。
 
 | 任务 | 标题 | 前置（M1） | 必须等的 M0 任务 | 状态 |
 |---|---|---|---|---|
@@ -34,9 +34,9 @@ M1 已开始实施。M1-T01、T19、T02、T02a、T03、T04a、T04、T05、T06、
 | M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 已完成，PR #26 已合并为 `6c84215` |
 | M1-T07 | 压缩与续接 | T05 | M0-T07 | 等 D9–D11 裁定后派发 |
 | M1-T08 | 缓存策略与前缀布局 | T03 | M0-T07 | 已完成，PR #27 已合并为 `50c4dd1` |
-| M1-T09 | 工具结果治理与 M0-T05a 衔接 | T05 | M0-T05a、T05b | 已派发，基线 `50c4dd1`，等待回报 |
-| M1-T10 | 会话恢复：messages、tool_calls 落库 | T06、T09 | M0-T07 | 未开始 |
-| M1-T11 | 恢复点登记入库 | T06 | M0-T06 | 未开始 |
+| M1-T09 | 工具结果治理与 M0-T05a 衔接 | T05 | M0-T05a、T05b | 已完成，PR #28 已合并为 `bd7e1e2` |
+| M1-T10 | 会话恢复：messages、tool_calls 落库 | T06、T09 | M0-T07 | 依赖已齐，待派发（D12 已有建议） |
+| M1-T11 | 恢复点登记入库 | T06 | M0-T06 | 等 D14 裁定 |
 | M1-T12 | usage、trace 与缓存命中持久化 | T06、T10 | M0-T07、T08 | 未开始 |
 | M1-T13 | 能力表与自检结果持久化 | T01、T06 | M0-T09 | 未开始 |
 | M1-T14 | 上下文接入循环与压缩回归 | T07、T08、T09、T10 | M0-T07、T09 | 未开始 |
@@ -71,6 +71,10 @@ Astra 独立运行 fmt、全目标 build、Clippy、workspace tests（252 通过
 2026-12-07，PR [#21](https://github.com/lorek666/Thalion/pull/21) 从基线 `c1897b9ad49884bcad8620be6ae5a7a80d98c3f9` 开发，head `5f1b6c97bc443fb0abf62980749defb2addd1e0f` 经现有 Astra 窗口独立复审后 squash 合并为 `ac06e448a938d413204c0efe872de6dbe1ef777f`。T02a 五项验收已全部勾选。PR CI [run 47830660010](https://github.com/lorek666/Thalion/actions/runs/47830660010) 9/9 通过，合并后 main CI [run 47835265538](https://github.com/lorek666/Thalion/actions/runs/47835265538) 9/9 通过。
 
 Astra 环境未安装 `gitleaks`，本机秘密扫描未能运行；PR 与 main CI 的 secrets job 均通过。T02a 的开发 worktree 与 Astra 复审 worktree 已清理，根目录 main 干净并停在 `ac06e44`。
+
+## 最近完成：M1-T09 工具结果治理
+
+2026-12-08，PR [#28](https://github.com/lorek666/Thalion/pull/28) 从基线 `50c4dd1e53c7a837f225c3315a7051074372df29` 开发，起审 head `3b253fdb81695c53d3932536c00344112f75ae66`，Astra 复审发现并修复 artifact 同 ID 冲突正文误报成功（`7f5f1509a2f129f51ec89e6e5dc762c41b792690` 原子不覆盖发布、同正文幂等、冲突报错），squash 合并为 `bd7e1e27b6b718b422aef5f292c4eefdce32ba8e`。合并父节点为基线，树一致；T09 十项验收全部勾选。起审与修复后 PR CI、main CI [48063130783](https://github.com/lorek666/Thalion/actions/runs/48063130783) 均 9/9。workspace tests 413、core 126、tools 113；Eval 13/13 双 100%；Gitleaks 0 泄漏。六组变异判别通过。无依赖/契约/门禁/ADR 改动。开发与复审 worktree 已清理，证据在 `work/evidence/m1-t09/`。
 
 ## 最近完成：M1-T08 缓存策略与前缀布局
 
@@ -109,7 +113,7 @@ PR CI [run 47863042389](https://github.com/lorek666/Thalion/actions/runs/4786304
 Astra 独立复审发现并修复了残缺流误报完成、截断空参数误发工具调用、非法工具参数回传格式、SSE 缺停止原因、上下文超限截断、SSE 额度错误分类、未知错误被误判可重试、错误体中断覆盖已知状态、模型列表忽略 `max_input_tokens` 以及 `x-api-key` 请求头未脱敏等问题。最终本地验证：fmt、全目标 build、Clippy 均通过；workspace tests 288 通过，Provider tests 107 通过；Eval 13/13，总体与 safety 均 100%；i18n 38 个 key 一致；Gitleaks 夹具 1/1，基线到最终 head 无泄漏。没有改契约、依赖、ADR 或门禁。Astra 复审 worktree 已清理，T03 开发 worktree 由总控清理。
 
 ## 交接
-M1-T08 已完成并合并为 `50c4dd1e53c7a837f225c3315a7051074372df29`。M1-T09 工具结果治理已从该基线派发 DeepSeek（依赖 T05/M0-T05a/T05b 均已合并，不依赖 T07），分支 `m1/t09-tool-result-governance`，worktree `work/m1-t09-tool-result-governance`，等待完整回报后交 Astra。M1-T07 压缩与续接需用户裁定 D9–D11（三处契约变更）：D9 连续压缩 3 次仍超限的 LimitKind 新值（建议 `CompactionExhausted`，读事件兼容不认识的值）；D10 "最近 3 轮"按用户消息算（最近 3 条 user 消息之后全部保留，任务单已建议）；D11 新增 `ProviderError::ContextOverflow`（及 Kind），超限后是否自动缩小再试另行决定（规格没写，M1 不做）。裁定后写入契约并派发 T07。完成后交现有 Astra 窗口独立复审、修复并合并，总控核实合并 SHA、CI、worktree 清理并更新 docs。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
+M1-T09 已完成并合并为 `bd7e1e27b6b718b422aef5f292c4eefdce32ba8e`。剩余 M1 任务的依赖均已就绪，但开工前决策待用户批量裁定（建议已随消息提交）：D9–D11（T07：LimitKind::CompactionExhausted、最近 3 轮按用户消息、ContextOverflow 新类别且 M1 不自动缩小重试）；D12（T10：message id 由存储层生成写进事件，不改 Message）；D14（T11：checkpoints 表为索引、M0-T06 文件日志为准，不一致报错不猜）；D15–D17（T12：usage_records 加 turn 列同 step 语义、新增 spans 表按 telemetry.md 不引 OpenTelemetry、缓存命中率=缓存读÷(缓存读+缓存写+未命中输入)）；D20（T15：GET-only http_request 规格补进 tools.md + SSRF 防护清单）。裁定后按依赖派发：T07/T10/T11 可先行（互不冲突文件），T12 等 T10，T15 等规格确认，T16 等 T15，T13 等 T06（已齐）可并行，T14 等 T07/T08/T09/T10，T17 等 T14/T15/T16，T18 可选。每任务完成后交现有 Astra 窗口独立复审、修复并合并，总控核实合并 SHA、CI、worktree 清理并更新 docs。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
 
