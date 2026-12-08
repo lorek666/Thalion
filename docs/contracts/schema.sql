@@ -1,4 +1,7 @@
--- SQLite 表结构草案（WAL 模式），M1 起建库。M0 恢复点使用按任务存放的文件备份及 journal.jsonl。
+-- SQLite 表结构（WAL 模式），M1 起建库。M0 恢复点使用按任务存放的文件备份及 journal.jsonl。
+-- 2026-12-08 用户确认 D4–D8：events.payload_json 存整条事件（与评测 events.jsonl 同一行格式）；
+-- tasks 表按 agent-loop.md 加入；memories_fts 用 trigram 分词；jobs.status 加 CHECK（同 jobs.md）。
+-- M1 不做自动清理（D5）；恢复点仍按 30 天 / 1GB（ADR 0007）。迁移带版本号、只前进（D6）。
 PRAGMA journal_mode = WAL;
 
 CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, workspace TEXT NOT NULL,
@@ -10,6 +13,13 @@ CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES 
 
 CREATE TABLE events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT,
   seq INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, ts TEXT NOT NULL);
+
+CREATE TABLE tasks (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+  user_message_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('running','completed','limit_reached','cancelled','truncated','error')),
+  outcome_detail TEXT, steps INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL, finished_at TEXT);
 
 CREATE TABLE tool_calls (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT NOT NULL,
   tool TEXT NOT NULL, args_json TEXT NOT NULL, provider_state_json TEXT,
@@ -25,10 +35,12 @@ CREATE TABLE usage_records (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_
   cache_write_input INTEGER, output INTEGER, reasoning_output INTEGER, total INTEGER,
   estimated_input INTEGER, created_at TEXT NOT NULL);
 
-CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,
+CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('queued','running','paused','succeeded','failed','cancelled')),
   progress REAL, payload_json TEXT, result_json TEXT, error TEXT, created_at TEXT NOT NULL);
 
 CREATE TABLE memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, content TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('inbox','active','archived')),
   source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid');
+CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='trigram');
