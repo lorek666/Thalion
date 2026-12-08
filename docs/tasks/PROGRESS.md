@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M1
-当前优先事项：用户已裁定 D4/D29 事件边界按选项 1（事件剥离正文、只留签名；完整 Part 随消息）。契约已修订写入 docs；Astra 正按裁定收尾 T06 并合并 PR #26。M1-T05 已合并为 `a6c70bd`。
+当前优先事项：M1-T08 缓存策略与前缀布局，基线 `6c84215abb686d11de65967e412ef4076e110c39`。M1-T06 已按用户裁定（选项 1）收尾并 squash 合并为 `6c84215abb686d11de65967e412ef4076e110c39`；T07 需先裁 D9–D11。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -20,7 +20,7 @@ PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期�
 
 ## M1 任务进度
 
-M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a、M1-T03、M1-T04a、M1-T04、M1-T05 已交付；当前下一项为 M1-T06。D1、D2、D4–D8、D13、D24、D27、D28、D29 已确认（D4–D8 于 2026-12-08 用户确认），D9–D11 仍须在 M1-T07 开工前处理。
+M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a、M1-T03、M1-T04a、M1-T04、M1-T05、M1-T06 已交付；当前下一项为 M1-T08。D1、D2、D4–D8、D13、D24、D27、D28、D29 已确认（D29 事件边界于 2026-12-08 修订），D9–D11 仍须在 M1-T07 开工前处理。
 
 | 任务 | 标题 | 前置（M1） | 必须等的 M0 任务 | 状态 |
 |---|---|---|---|---|
@@ -31,9 +31,9 @@ M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a、M1-T03、M1-T04a、M1-
 | M1-T04a | ToolCall provider state 与事件回放 | T03 | 无 | 已完成，PR #23 已合并为 `c6748ca` |
 | M1-T04 | Gemini 官方 Provider | T01、T02、T02a、T04a | 无 | 已完成，PR #24 已合并为 `02ff95a` |
 | M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 已完成，PR #25 已合并为 `a6c70bd` |
-| M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 裁定已下达，Astra 按选项 1 收尾合并中。证据在 `work/evidence/m1-t06/` |
+| M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 已完成，PR #26 已合并为 `6c84215` |
 | M1-T07 | 压缩与续接 | T05 | M0-T07 | 未开始 |
-| M1-T08 | 缓存策略与前缀布局 | T03 | M0-T07 | 未开始 |
+| M1-T08 | 缓存策略与前缀布局 | T03 | M0-T07 | 下一项，基线 `6c84215` |
 | M1-T09 | 工具结果治理与 M0-T05a 衔接 | T05 | M0-T05a、T05b | 未开始 |
 | M1-T10 | 会话恢复：messages、tool_calls 落库 | T06、T09 | M0-T07 | 未开始 |
 | M1-T11 | 恢复点登记入库 | T06 | M0-T06 | 未开始 |
@@ -72,6 +72,12 @@ Astra 独立运行 fmt、全目标 build、Clippy、workspace tests（252 通过
 
 Astra 环境未安装 `gitleaks`，本机秘密扫描未能运行；PR 与 main CI 的 secrets job 均通过。T02a 的开发 worktree 与 Astra 复审 worktree 已清理，根目录 main 干净并停在 `ac06e44`。
 
+## 最近完成：M1-T06 SQLite 全表、迁移与事件日志
+
+2026-12-08，PR [#26](https://github.com/lorek666/Thalion/pull/26) 从基线 `a6c70bd7666517308c4396914d5d61e0105efe75` 开发，起审 head `f501dfc`，经 Astra 多轮修复（`9c3e9ff` 事件版本/批量事务/拒绝降级；`2374f6c` 多连接崩溃恢复文件锁；`ee6422697e49a8d6d07e049d8ada95912d9d302a` 按用户裁定实现事件层 provider-neutral 投影：剥离正文、保留签名，读取/导出同投影、历史行不回写）后 squash 合并为 `6c84215abb686d11de65967e412ef4076e110c39`。合并父节点为基线，树与最终 head 一致；T06 十三项验收已全部勾选。
+
+四次 PR CI（47998330342 / 48002117434 / 48006881920 / 48044067295）与合并后 main CI [48044514509](https://github.com/lorek666/Thalion/actions/runs/48044514509) 均 9/9。最终 workspace tests 389、core 109；Eval 13/13 双 100%；i18n 38 key；Gitleaks 0 泄漏。独立实测：FTS5（SQLite 3.54.1，trigram 中文查询）、三时点 SIGKILL 故障注入、8 线程 2048 事件并发 seq 无重号、AsyncStore 不堵执行器、七组变异判别。新增依赖 rusqlite 0.43（bundled，白名单内）。因裁定调整三处既有事件断言（改为"签名保留+正文剥离"），已在 PR 注明。开发与复审 worktree 均已清理，证据在 `work/evidence/m1-t06/`。
+
 ## 最近完成：M1-T05 上下文预算与阈值
 
 2026-12-08，PR [#25](https://github.com/lorek666/Thalion/pull/25) 从基线 `02ff95aebe3102a7bf0b437ca4da189030901488` 开发，起审 head `b112ebe`，经 Astra 两轮修复（`87d6ef1` 修 difference() 大数差值；`d17741cb884dafa858be0dfd683aa04644c56707` 按用户裁定把软阈值改为严格大于）后 squash 合并为 `a6c70bd7666517308c4396914d5d61e0105efe75`。合并提交父节点为基线，合并树与最终 head 一致；T05 十项验收已全部勾选。
@@ -99,7 +105,7 @@ PR CI [run 47863042389](https://github.com/lorek666/Thalion/actions/runs/4786304
 Astra 独立复审发现并修复了残缺流误报完成、截断空参数误发工具调用、非法工具参数回传格式、SSE 缺停止原因、上下文超限截断、SSE 额度错误分类、未知错误被误判可重试、错误体中断覆盖已知状态、模型列表忽略 `max_input_tokens` 以及 `x-api-key` 请求头未脱敏等问题。最终本地验证：fmt、全目标 build、Clippy 均通过；workspace tests 288 通过，Provider tests 107 通过；Eval 13/13，总体与 safety 均 100%；i18n 38 个 key 一致；Gitleaks 夹具 1/1，基线到最终 head 无泄漏。没有改契约、依赖、ADR 或门禁。Astra 复审 worktree 已清理，T03 开发 worktree 由总控清理。
 
 ## 交接
-M1-T05 已完成并合并为 `a6c70bd7666517308c4396914d5d61e0105efe75`（软阈值按用户裁定用严格大于；D4–D8 同日定稿写入 schema.sql：tasks 表、jobs.status CHECK 六值、memories_fts trigram、payload_json 存整条事件、M1 不自动清理、崩溃不续跑、迁移只前进）。下一项是 M1-T06 SQLite 全表、迁移与事件日志，基线 `a6c70bd7666517308c4396914d5d61e0105efe75`，分支 `m1/t06-store-events`，worktree `work/m1/t06-store-events`。依赖新增白名单内 rusqlite（bundled）；schema.sql 契约定稿为准，偏离先停下报告；规模可能超 400 行，拆任务号需先问用户。完成后交现有 Astra 窗口独立复审、修复并合并，总控核实合并 SHA、CI、worktree 清理并更新 docs。T07 开工前仍需裁定 D9–D11（涉及契约，须用户确认）。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
+M1-T06 已完成并合并为 `6c84215abb686d11de65967e412ef4076e110c39`。下一项是 M1-T08 缓存策略与前缀布局，基线 `6c84215abb686d11de65967e412ef4076e110c39`，分支 `m1/t08-cache-layout`，worktree `work/m1-t08-cache-layout`。范围：固定前缀顺序（system→tools 稳定排序→项目记忆→历史→本轮→动态环境）、Anthropic 断点（system 末/tools 末/历史倒数第二，最多 4）、OpenAI prompt_cache_key 断言、Gemini 不打标、压缩失效一次属预期；不接循环（T14）、不做项目记忆文件（M3）。若需给 ChatRequest 加标记字段属契约变更，先停下报告。完成后交现有 Astra 窗口独立复审、修复并合并，总控核实合并 SHA、CI、worktree 清理并更新 docs。T07 开工前仍需裁定 D9–D11（ContextWindowId 新类型、ProviderError::ContextOverflow、LimitKind 新值，涉及契约须用户确认）。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
 
