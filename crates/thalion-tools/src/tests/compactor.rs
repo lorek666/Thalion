@@ -240,6 +240,36 @@ async fn running_background_tasks_are_kept_even_if_the_model_omits_them() {
 }
 
 #[tokio::test]
+async fn an_unfittable_background_task_manifest_is_not_silently_truncated() {
+    let request = chat(turns(4));
+    let tasks = (0..500)
+        .map(|index| {
+            BackgroundTask::new(
+                format!("job-{index:04}"),
+                "index",
+                format!("completed {index} of 1000 files"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let manifest = tasks
+        .iter()
+        .map(|task| format!("{} {} {}", task.id, task.kind, task.progress))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(TokenEstimator::new().count_text(&manifest) > 2_000);
+
+    let provider = MockProvider::new([summary_reply(FIXED_SUMMARY)]);
+    let compactor = Compactor::new(&provider);
+    let error = compactor
+        .compact(CompactionRequest::new(&request, &tasks))
+        .await
+        .expect_err("an oversized mandatory task manifest must fail safely");
+
+    assert!(matches!(error, CompactionError::InvalidSummary(_)));
+    assert_eq!(request.messages, turns(4));
+}
+
+#[tokio::test]
 async fn a_summary_failure_keeps_the_original_history_untouched() {
     let request = chat(turns(4));
     let original = request.messages.clone();

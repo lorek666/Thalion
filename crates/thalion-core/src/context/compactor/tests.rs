@@ -120,7 +120,7 @@ fn oversized_summaries_are_bounded_without_losing_sections() {
         "y".repeat(20_000)
     ))
     .expect("a long fixed summary parses");
-    let bounded = bound_summary(huge, &TokenEstimator::new());
+    let bounded = bound_summary(huge, &TokenEstimator::new()).expect("the summary can shrink");
     let rendered = bounded.render();
     assert!(TokenEstimator::new().count_text(&rendered) <= SUMMARY_MAX_TOKENS);
     assert!(bounded.objective.starts_with('x'));
@@ -129,6 +129,36 @@ fn oversized_summaries_are_bounded_without_losing_sections() {
         CompactionSummary::parse(&rendered).expect("all headings survive"),
         bounded
     );
+}
+
+#[test]
+fn summary_bounding_preserves_the_caller_provided_background_tasks() {
+    let background_tasks = (0..120)
+        .map(|index| format!("job-{index:03}: indexing, completed {index} files"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let minimum = CompactionSummary {
+        objective: String::new(),
+        completed: String::new(),
+        changed_files: String::new(),
+        remaining_work: String::new(),
+        key_decisions: String::new(),
+        background_tasks: background_tasks.clone(),
+    };
+    assert!(TokenEstimator::new().count_text(&minimum.render()) <= SUMMARY_MAX_TOKENS);
+    let mut summary = CompactionSummary {
+        objective: "objective details ".repeat(2_000),
+        completed: "completed details ".repeat(2_000),
+        changed_files: "changed files ".repeat(2_000),
+        remaining_work: "remaining details ".repeat(2_000),
+        key_decisions: "decisions ".repeat(2_000),
+        background_tasks: background_tasks.clone(),
+    };
+
+    summary = bound_summary(summary, &TokenEstimator::new()).expect("the task list fits");
+
+    assert_eq!(summary.background_tasks, background_tasks);
+    assert!(TokenEstimator::new().count_text(&summary.render()) <= SUMMARY_MAX_TOKENS);
 }
 
 #[test]

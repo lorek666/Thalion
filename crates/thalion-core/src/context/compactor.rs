@@ -274,7 +274,7 @@ impl<'a> Compactor<'a> {
         if !request.background_tasks.is_empty() {
             summary.background_tasks = format_background_tasks(request.background_tasks);
         }
-        let summary = bound_summary(summary, &estimator);
+        let summary = bound_summary(summary, &estimator)?;
         let summary_tokens = estimator.count_text(&summary.render());
         let summary_message = Message {
             role: Role::User,
@@ -425,7 +425,10 @@ fn format_background_tasks(background_tasks: &[BackgroundTask]) -> String {
         .join("\n")
 }
 
-fn bound_summary(mut summary: CompactionSummary, estimator: &TokenEstimator) -> CompactionSummary {
+fn bound_summary(
+    mut summary: CompactionSummary,
+    estimator: &TokenEstimator,
+) -> Result<CompactionSummary, CompactionError> {
     let mut tokens = estimator.count_text(&summary.render());
     while tokens > SUMMARY_MAX_TOKENS {
         let lengths = [
@@ -434,21 +437,23 @@ fn bound_summary(mut summary: CompactionSummary, estimator: &TokenEstimator) -> 
             summary.changed_files.chars().count(),
             summary.remaining_work.chars().count(),
             summary.key_decisions.chars().count(),
-            summary.background_tasks.chars().count(),
         ];
         let Some((index, length)) = lengths
             .into_iter()
             .enumerate()
-            .filter(|(_, length)| *length > 1)
+            .filter(|(_, length)| *length > 0)
             .max_by_key(|(_, length)| *length)
         else {
-            break;
+            return Err(CompactionError::InvalidSummary(
+                "the caller-provided background task list exceeds the summary token limit"
+                    .to_owned(),
+            ));
         };
-        let keep = length.saturating_sub((length / 10).max(1)).max(1);
+        let keep = length.saturating_sub((length / 10).max(1));
         truncate_chars(section_mut(&mut summary, index), keep);
         tokens = estimator.count_text(&summary.render());
     }
-    summary
+    Ok(summary)
 }
 
 fn section_mut(summary: &mut CompactionSummary, index: usize) -> &mut String {
