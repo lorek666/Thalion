@@ -1,7 +1,7 @@
 # 进度
 
 当前里程碑：M1
-当前优先事项：M1-T05 PR #25 复审中，当前 head `87d6ef1`（差值缺陷已修复，修复后 CI 47984651764 9/9；起审 CI 47983072434 9/9）。仅剩软阈值等号口径待用户裁定（PRD"超软阈值" `>` vs T05"到了" `>=`，建议 `>`），裁定前不合并。M1-T04 已合并为 `02ff95aebe3102a7bf0b437ca4da189030901488`；T06 开工前仍需裁定 D4–D8。
+当前优先事项：M1-T05 PR #25（head `87d6ef1`）独立复审已全部完成、无遗留代码缺陷，仅等用户裁定软阈值等号口径（PRD"超软阈值" `>` vs T05"到了" `>=`，建议 `>`），裁定后统一语义即可合并。T06 开工前的 D4–D8 建议已提交用户，等确认。M1-T04 已合并为 `02ff95aebe3102a7bf0b437ca4da189030901488`。
 
 PRD v1.3 已明确桌面首个整理任务、三分钟计时口径与 P0 分期。T02 对照权限行为表确认契约，T05a/T06 验收可撤销的移动，T09 用同一组文件验证 CLI；桌面实测安排在 M2。
 
@@ -30,7 +30,7 @@ M1 已开始实施。M1-T01、M1-T19、M1-T02、M1-T02a、M1-T03、M1-T04a、M1-
 | M1-T03 | Anthropic 官方 Provider | T01、T02、T02a | 无 | 已完成，PR #22 已合并为 `cccb1ac` |
 | M1-T04a | ToolCall provider state 与事件回放 | T03 | 无 | 已完成，PR #23 已合并为 `c6748ca` |
 | M1-T04 | Gemini 官方 Provider | T01、T02、T02a、T04a | 无 | 已完成，PR #24 已合并为 `02ff95a` |
-| M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 复审中，PR #25 head `87d6ef1`；等软阈值口径裁定 |
+| M1-T05 | 上下文预算与阈值 | T19 | 无（循环接入在 T14） | 复审完成，PR #25 head `87d6ef1`；仅等软阈值口径裁定后合并 |
 | M1-T06 | SQLite 全表、迁移与事件日志 | 无 | 无（事件接入等 M0-T07、T09） | 未开始 |
 | M1-T07 | 压缩与续接 | T05 | M0-T07 | 未开始 |
 | M1-T08 | 缓存策略与前缀布局 | T03 | M0-T07 | 未开始 |
@@ -93,6 +93,8 @@ PR CI [run 47863042389](https://github.com/lorek666/Thalion/actions/runs/4786304
 Astra 独立复审发现并修复了残缺流误报完成、截断空参数误发工具调用、非法工具参数回传格式、SSE 缺停止原因、上下文超限截断、SSE 额度错误分类、未知错误被误判可重试、错误体中断覆盖已知状态、模型列表忽略 `max_input_tokens` 以及 `x-api-key` 请求头未脱敏等问题。最终本地验证：fmt、全目标 build、Clippy 均通过；workspace tests 288 通过，Provider tests 107 通过；Eval 13/13，总体与 safety 均 100%；i18n 38 个 key 一致；Gitleaks 夹具 1/1，基线到最终 head 无泄漏。没有改契约、依赖、ADR 或门禁。Astra 复审 worktree 已清理，T03 开发 worktree 由总控清理。
 
 ## 交接
+M1-T05 独立复审补充结论（2026-12-08，Astra，head `87d6ef1`）：与软阈值口径无关的项目全部核验完毕，无新代码缺陷。七组变异（硬上限 90%、忽略 price_step、预留不封顶、缺失 usage 当 0、本轮切分置 0、回答预算不取 min、预压缩距离 50k）均触发对应断言退出 101，恢复后预算测试 25/25；五项附加探针通过。词表实测：随包资产 8,666,438 字节、cl100k 1,681,126 字节、include_str! 引用四个 .tiktoken 共 6,966,788 字节，默认特性为空。release 体积同机实测：基线 CLI 10,070,640 → 当前 head 10,072,784（+2,144，估算器未被链接）；显式调用估算器后 12,276,144（+2,203,360，仅 cl100k 进入产物）。PR 正文已更正"二进制增加 8.26 MiB"的错误表述；30MB 目标待桌面打包后实测。复审证据在 `work/review/m1-t05-astra/work/evidence/`（含 audit-t05/），复审 worktree 保留在最终 head 供裁定后合并使用。
+
 M1-T05 已交付 PR #25（分支 `m1/t05-context-budget`，worktree `work/m1-t05-context-budget`，起审 head `b112ebe41027a6ffb9759efcf437fb9dba17d6cc`，PR CI 47983072434 9/9）。Astra 首轮只读复审发现两点：① 软阈值等号口径冲突——PRD §5.1 与 T14 写"超软阈值自动压缩"（`>`），T05 任务与当前实现/测试用"到了"（`>=`），恰好等于软阈值（如 1M 窗口的 800,000）时行为不同；已请用户裁定，建议 `>`，未获回复前不改语义、不合并。② `UsageComparison` 的 `difference()` 先各自钳到 i64::MAX 再相减，大数差值错误（u64::MAX 与 u64::MAX−1 应差 1 却得 0）；与裁定无关，已派 Astra 在 `work/review/m1-t05-astra` 补红测后改为 i128 求差再钳制，普通推送修复并保持 PR 开放。裁定到达后：按结论统一 `state_at`/`compact_due` 与边界断言（若选 `>` 需同步 T05 任务文字），Astra 复跑门禁、核实 CI 后 squash 合并；总控再核实合并 SHA、main CI、清理开发 worktree（证据先复制到 `work/evidence/m1-t05/`）并更新 docs。其后按依赖派发 T08（T03 已合并）或 T06（先裁 D4–D8）。已有 `work/m1-t01-capability-table` 含未跟踪的 `crates/thalion-providers/src/registry/.mimosa/`，`work/docs-m1-task-plan` 含未跟踪的 `docs/tasks/.mimosa/`，均须保留，不强制清理。
 
 ## 最近完成：M0-T09 CLI 与首批 Eval
