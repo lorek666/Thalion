@@ -217,7 +217,8 @@ fn thresholds_for_a_32k_window_are_ordered_and_bounded() {
 
     assert_eq!(thresholds.state_at(0), BudgetState::PreCompact);
     assert_eq!(thresholds.state_at(25_599), BudgetState::PreCompact);
-    assert_eq!(thresholds.state_at(25_600), BudgetState::Compact);
+    assert_eq!(thresholds.state_at(25_600), BudgetState::PreCompact);
+    assert_eq!(thresholds.state_at(25_601), BudgetState::Compact);
     assert_eq!(thresholds.state_at(30_400), BudgetState::Compact);
     assert_eq!(thresholds.state_at(30_401), BudgetState::Blocked);
 }
@@ -232,7 +233,8 @@ fn thresholds_for_a_1m_window_are_ordered_and_bounded() {
     assert!(thresholds.pre_compact_at < thresholds.hard_limit);
 
     assert_eq!(thresholds.state_at(799_999), BudgetState::Normal);
-    assert_eq!(thresholds.state_at(800_000), BudgetState::Compact);
+    assert_eq!(thresholds.state_at(800_000), BudgetState::Normal);
+    assert_eq!(thresholds.state_at(800_001), BudgetState::Compact);
     assert_eq!(thresholds.state_at(890_000), BudgetState::Compact);
     assert_eq!(thresholds.state_at(950_000), BudgetState::Compact);
     assert_eq!(thresholds.state_at(950_001), BudgetState::Blocked);
@@ -301,10 +303,16 @@ fn budget_helpers_report_each_line_independently() {
     assert_eq!(below.state, BudgetState::Normal);
 
     let soft = ContextBudget::new(estimate_for(800_000), &capabilities);
-    assert!(soft.compact_due());
+    assert!(!soft.compact_due());
     assert!(!soft.pre_compact_due());
     assert!(!soft.blocked());
-    assert_eq!(soft.state, BudgetState::Compact);
+    assert_eq!(soft.state, BudgetState::Normal);
+
+    let above_soft = ContextBudget::new(estimate_for(800_001), &capabilities);
+    assert!(above_soft.compact_due());
+    assert!(!above_soft.pre_compact_due());
+    assert!(!above_soft.blocked());
+    assert_eq!(above_soft.state, BudgetState::Compact);
 
     let pre = ContextBudget::new(estimate_for(890_000), &capabilities);
     assert!(pre.pre_compact_due());

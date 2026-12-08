@@ -46,7 +46,7 @@ impl TokenEstimate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextThresholds {
     pub context_window: u32,
-    /// Soft threshold: automatic compression starts at or above this count.
+    /// Soft threshold: automatic compression starts above this count.
     pub compact_at: u64,
     /// Background pre-compaction starts at or above this count.
     pub pre_compact_at: u64,
@@ -79,7 +79,7 @@ impl ContextThresholds {
     pub fn state_at(&self, total: u64) -> BudgetState {
         if total > self.hard_limit {
             BudgetState::Blocked
-        } else if total >= self.compact_at {
+        } else if total > self.compact_at {
             BudgetState::Compact
         } else if total >= self.pre_compact_at {
             BudgetState::PreCompact
@@ -96,7 +96,7 @@ pub enum BudgetState {
     Normal,
     /// Within [`PRE_COMPACT_DISTANCE`] of the hard limit.
     PreCompact,
-    /// At or above the soft threshold.
+    /// Above the soft threshold.
     Compact,
     /// Above the hard limit.
     Blocked,
@@ -135,7 +135,7 @@ impl ContextBudget {
 
     /// Whether automatic compression is due.
     pub fn compact_due(&self) -> bool {
-        self.estimate.total >= self.thresholds.compact_at
+        self.estimate.total > self.thresholds.compact_at
     }
 
     /// Whether background pre-compaction is due.
