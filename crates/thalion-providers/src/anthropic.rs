@@ -395,6 +395,7 @@ impl AnthropicProvider {
                             .unwrap_or_else(new_tool_id),
                         name,
                         args,
+                        provider_state: None,
                     })));
                 }
                 _ => {}
@@ -1007,6 +1008,7 @@ impl StreamState {
                 id: call.id,
                 name,
                 args,
+                provider_state: None,
             })));
         }
         self.queue.push_back(Ok(StreamEvent::Done(stop)));

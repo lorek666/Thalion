@@ -138,6 +138,9 @@ pub struct ToolProposed {
     pub tool: String,
     pub step: u32,
     pub args: Value,
+    /// Provider-private replay metadata; missing in old events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_state: Option<Value>,
     #[serde(flatten)]
     pub meta: EventMeta,
 }

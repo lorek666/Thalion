@@ -153,6 +153,12 @@ pub struct ToolCall {
     pub name: String,
     /// Complete arguments.
     pub args: serde_json::Value,
+    /// Provider-private replay metadata, opaque to the core loop. Gemini uses
+    /// it for the raw `functionCall` part, including `thoughtSignature`.
+    /// Providers must replay the original part instead of rebuilding it from
+    /// `id`, `name` and `args`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_state: Option<serde_json::Value>,
 }
 
 /// Why the model stopped answering.
@@ -198,3 +204,6 @@ pub enum SelfCheckKind {
     LongContext,
     PromptCache,
 }
+
+#[cfg(test)]
+mod tests;

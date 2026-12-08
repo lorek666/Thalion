@@ -3,10 +3,14 @@
 //! is linked end to end by `tool_call_id`.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
+use async_trait::async_trait;
+use futures::stream::BoxStream;
 use serde_json::json;
 
 use super::*;
+use crate::provider::Provider as _;
 use crate::tool::ToolErrorCode;
 
 const CALL: &str = "call-1";
@@ -97,9 +101,10 @@ fn one_of_each_event() -> Vec<Sample> {
                 tool: "write_file".to_owned(),
                 step: 1,
                 args: json!({ "path": "notes/plan.md", "content": "x" }),
+                provider_state: Some(json!({ "thoughtSignature": "sig-abc" })),
                 meta: meta(5),
             }),
-            &["tool_call_id", "tool", "step", "args"],
+            &["tool_call_id", "tool", "step", "args", "provider_state"],
         ),
         (
             "permission_decided",
@@ -288,6 +293,7 @@ fn proposed(call_id: &str, tool: &str, args: Value) -> Event {
         tool: tool.to_owned(),
         step: 1,
         args,
+        provider_state: None,
         meta: meta(1),
     })
 }
@@ -813,4 +819,138 @@ fn v1_usage_total_is_optional_and_round_trips_once() {
         );
         assert_eq!(serde_json::from_str::<Event>(&output).unwrap(), event);
     }
+}
+
+#[test]
+fn tool_proposed_provider_state_round_trips_on_v1() {
+    let raw = r#"{"type":"tool_proposed","tool_call_id":"call-1","tool":"echo","step":1,"args":{"text":"hi"},"provider_state":{"functionCall":{"name":"echo","args":{"text":"hi"}},"thoughtSignature":"sig-abc"},"v":1,"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","session_id":"s","task_id":"t","ts":"2026-12-08T00:00:00Z","seq":1}"#;
+    let event: Event =
+        serde_json::from_str(raw).expect("a tool_proposed event with state deserializes");
+    let stored = serde_json::to_value(&event).expect("the event serializes");
+    assert_eq!(stored["v"], 1);
+    assert_eq!(
+        stored["provider_state"],
+        json!({
+            "functionCall": { "name": "echo", "args": { "text": "hi" } },
+            "thoughtSignature": "sig-abc"
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
+        event
+    );
+}
+
+#[test]
+fn old_tool_proposed_without_provider_state_reads_as_none_on_v1() {
+    let raw = r#"{"type":"tool_proposed","tool_call_id":"call-1","tool":"echo","step":1,"args":{"text":"hi"},"v":1,"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","session_id":"s","task_id":"t","ts":"2026-12-08T00:00:00Z","seq":1}"#;
+    let event: Event = serde_json::from_str(raw).expect("an old tool_proposed event deserializes");
+    let stored = serde_json::to_value(&event).expect("the event serializes");
+    assert_eq!(stored["v"], 1);
+    assert!(stored.get("provider_state").is_none(), "{stored}");
+}
+
+#[derive(Default)]
+struct CapturingProvider {
+    requests: Mutex<Vec<crate::provider::ChatRequest>>,
+}
+
+#[async_trait]
+impl crate::provider::Provider for CapturingProvider {
+    fn id(&self) -> &str {
+        "capture"
+    }
+
+    fn capabilities(&self, _model: &str) -> crate::provider::ModelCapabilities {
+        crate::provider::ModelCapabilities {
+            context_window: 128_000,
+            max_output: 4_096,
+            tools: true,
+            streaming: true,
+            thinking: false,
+            image_input: false,
+            pdf_input: false,
+            prompt_cache: false,
+            price_step: None,
+            source: crate::provider::CapabilitySource::Default,
+        }
+    }
+
+    async fn list_models(
+        &self,
+    ) -> Result<Vec<crate::provider::ModelInfo>, crate::provider::ProviderError> {
+        Ok(Vec::new())
+    }
+
+    async fn self_check(&self, _model: &str) -> crate::provider::SelfCheckReport {
+        crate::provider::SelfCheckReport { items: Vec::new() }
+    }
+
+    async fn stream(
+        &self,
+        request: crate::provider::ChatRequest,
+    ) -> Result<
+        BoxStream<'static, Result<crate::provider::StreamEvent, crate::provider::ProviderError>>,
+        crate::provider::ProviderError,
+    > {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(request);
+        Ok(Box::pin(futures::stream::empty()))
+    }
+}
+
+#[tokio::test]
+async fn tool_proposed_provider_state_survives_event_history_into_a_provider_request() {
+    let raw = r#"{"type":"tool_proposed","tool_call_id":"call-1","tool":"echo","step":1,"args":{"text":"hi"},"provider_state":{"functionCall":{"name":"echo","args":{"text":"hi"}},"thoughtSignature":"sig-abc"},"v":1,"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","session_id":"s","task_id":"t","ts":"2026-12-08T00:00:00Z","seq":1}"#;
+    let event: Event = serde_json::from_str(raw).expect("the recorded event deserializes");
+    let stored = serde_json::to_value(&event).expect("the event serializes");
+    let state = stored
+        .get("provider_state")
+        .cloned()
+        .expect("the event must keep provider_state");
+    let Event::ToolProposed(proposed) = event else {
+        unreachable!("expected a tool_proposed event")
+    };
+    let call: crate::provider::ToolCall = serde_json::from_value(json!({
+        "id": proposed.tool_call_id,
+        "name": proposed.tool,
+        "args": proposed.args,
+        "provider_state": state,
+    }))
+    .expect("the rebuilt tool call deserializes");
+    let message = crate::session::Message {
+        role: crate::session::Role::Assistant,
+        parts: vec![crate::session::Part::ToolCall(call)],
+        interrupted: false,
+    };
+    let request = crate::provider::ChatRequest {
+        model: "gemini-3.1-pro-preview".to_owned(),
+        system: "system".to_owned(),
+        messages: vec![message],
+        tools: Vec::new(),
+        max_output: 1_024,
+        cache_key: None,
+    };
+    let provider = CapturingProvider::default();
+    let _stream = provider
+        .stream(request)
+        .await
+        .expect("the capture stream starts");
+    let requests = provider
+        .requests
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let crate::session::Part::ToolCall(call) = &requests[0].messages[0].parts[0] else {
+        unreachable!("expected a tool call in the captured request")
+    };
+    let stored_call = serde_json::to_value(call).expect("the captured call serializes");
+    assert_eq!(
+        stored_call["provider_state"],
+        json!({
+            "functionCall": { "name": "echo", "args": { "text": "hi" } },
+            "thoughtSignature": "sig-abc"
+        })
+    );
 }

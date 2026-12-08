@@ -57,6 +57,7 @@ async fn command_artifact_masks_credentials_across_read_and_capture_boundaries()
                     id: new_tool_id(),
                     name: "read_artifact".into(),
                     args: json!({"id": id, "offset": content.len(), "limit": 65536}),
+                    provider_state: None,
                 })
                 .await,
         )?;

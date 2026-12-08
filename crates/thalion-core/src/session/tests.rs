@@ -20,6 +20,7 @@ fn the_history_round_trips_through_json() {
                     id: "call-1".to_owned(),
                     name: "move_files".to_owned(),
                     args: json!({ "moves": [{ "from": "a.jpg", "to": "jpg/a.jpg" }], "on_conflict": "skip" }),
+                    provider_state: None,
                 }),
             ],
             interrupted: false,
@@ -43,4 +44,33 @@ fn the_history_round_trips_through_json() {
     let text = serde_json::to_string(&history).expect("serializes");
     let back: Vec<Message> = serde_json::from_str(&text).expect("deserializes");
     assert_eq!(back, history);
+}
+
+#[test]
+fn provider_state_survives_a_message_round_trip() {
+    let raw = r#"[{"role":"assistant","parts":[{"tool_call":{"id":"call-1","name":"echo","args":{"text":"hi"},"provider_state":{"functionCall":{"name":"echo","args":{"text":"hi"}},"thoughtSignature":"sig-abc"}}}],"interrupted":false}]"#;
+    let history: Vec<Message> =
+        serde_json::from_str(raw).expect("an old message with state deserializes");
+    let text = serde_json::to_string(&history).expect("serializes");
+    let stored: serde_json::Value = serde_json::from_str(&text).expect("one JSON value");
+    assert_eq!(
+        stored[0]["parts"][0]["tool_call"]["provider_state"],
+        json!({
+            "functionCall": { "name": "echo", "args": { "text": "hi" } },
+            "thoughtSignature": "sig-abc"
+        })
+    );
+    let back: Vec<Message> = serde_json::from_str(&text).expect("deserializes");
+    assert_eq!(back, history);
+}
+
+#[test]
+fn old_messages_without_provider_state_read_as_none() {
+    let raw = r#"[{"role":"assistant","parts":[{"tool_call":{"id":"call-1","name":"echo","args":{}}}],"interrupted":false}]"#;
+    let history: Vec<Message> = serde_json::from_str(raw).expect("an old message deserializes");
+    let text = serde_json::to_string(&history).expect("serializes");
+    assert!(
+        !text.contains("provider_state"),
+        "None must be omitted: {text}"
+    );
 }

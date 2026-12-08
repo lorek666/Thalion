@@ -118,6 +118,7 @@ fn command(argv: &[&str]) -> ToolCall {
         id: new_tool_id(),
         name: "run_command".into(),
         args: json!({"argv": argv}),
+        provider_state: None,
     }
 }
 

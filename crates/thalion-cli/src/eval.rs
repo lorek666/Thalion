@@ -608,6 +608,7 @@ fn call(id: &str, name: &str, args: Value) -> ToolCall {
         id: id.to_owned(),
         name: name.to_owned(),
         args,
+        provider_state: None,
     }
 }
 
