@@ -8,13 +8,14 @@ use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, Open
 use cap_std::fs::{Dir, File as CapFile, Metadata, OpenOptions, Permissions};
 use cap_std::time::SystemTime as CapSystemTime;
 use serde_json::{Value, json};
+use thalion_core::context::tool_output::{ArtifactReadError, ArtifactStore};
 use thalion_core::permission::is_sensitive_path;
 use thalion_core::tool::{
     AccessKind, AccessRequest, CheckpointOp, Effect, EffectState, EffectTarget, FileSnapshot,
     Intent, Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex, snapshot_reader,
 };
 
-use crate::registry::{ArtifactReadError, ArtifactStore, ToolRegistry};
+use crate::registry::ToolRegistry;
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 500;

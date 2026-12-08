@@ -14,7 +14,7 @@ use thalion_tools::{
 };
 
 pub fn create_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
-    let mut registry = ToolRegistry::new();
+    let mut registry = ToolRegistry::at(runtime_home);
     register_file_tools(&mut registry)
         .map_err(|_| anyhow!("tool registry initialization failed"))?;
     let executable = std::env::current_exe().context("CLI executable path unavailable")?;
