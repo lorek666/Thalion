@@ -184,9 +184,8 @@ impl UsageComparison {
 }
 
 fn difference(estimated: u64, actual: u64) -> i64 {
-    let estimated = i64::try_from(estimated).unwrap_or(i64::MAX);
-    let actual = i64::try_from(actual).unwrap_or(i64::MAX);
-    estimated.saturating_sub(actual)
+    let delta = i128::from(estimated) - i128::from(actual);
+    delta.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
 /// Counts tokens with the embedded `cl100k_base` vocabulary.

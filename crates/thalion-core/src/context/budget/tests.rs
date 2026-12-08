@@ -372,6 +372,61 @@ fn usage_comparison_keeps_missing_actual_usage_unknown() {
     );
 }
 
+fn usage_deltas(
+    estimated: u64,
+    input: Option<u64>,
+    total: Option<u64>,
+) -> (Option<i64>, Option<i64>) {
+    let actual = Usage {
+        input,
+        total,
+        cached_input: None,
+        cache_write_input: None,
+        output: None,
+        reasoning_output: None,
+    };
+    let comparison = UsageComparison::new(estimate_for(estimated), Some(actual));
+    (comparison.input_delta(), comparison.total_delta())
+}
+
+#[test]
+fn usage_deltas_keep_small_signed_differences_between_large_counts() {
+    assert_eq!(
+        usage_deltas(u64::MAX - 1, Some(u64::MAX - 2), Some(u64::MAX)),
+        (Some(1), Some(-1))
+    );
+}
+
+#[test]
+fn usage_deltas_clamp_only_outside_the_signed_range() {
+    let max = i64::MAX as u64;
+    for (estimated, actual, expected) in [
+        (max, 1, i64::MAX - 1),
+        (max, 0, i64::MAX),
+        (max + 1, 0, i64::MAX),
+        (u64::MAX, 0, i64::MAX),
+        (0, max, i64::MIN + 1),
+        (0, max + 1, i64::MIN),
+        (0, max + 2, i64::MIN),
+        (0, u64::MAX, i64::MIN),
+    ] {
+        assert_eq!(
+            usage_deltas(estimated, Some(actual), Some(actual)),
+            (Some(expected), Some(expected)),
+            "estimated={estimated}, actual={actual}"
+        );
+    }
+}
+
+#[test]
+fn usage_deltas_distinguish_missing_counts_from_reported_zero() {
+    let missing = UsageComparison::new(estimate_for(7), None);
+    assert_eq!((missing.input_delta(), missing.total_delta()), (None, None));
+    assert_eq!(usage_deltas(7, None, Some(0)), (None, Some(7)));
+    assert_eq!(usage_deltas(7, Some(0), None), (Some(7), None));
+    assert_eq!(usage_deltas(0, Some(0), Some(0)), (Some(0), Some(0)));
+}
+
 #[test]
 fn realistic_request_estimates_every_category() {
     let tools = vec![
