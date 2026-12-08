@@ -128,6 +128,30 @@ fn append_generates_the_message_id_and_writes_it_into_the_event() {
 }
 
 #[test]
+fn appending_a_message_preserves_the_event_payload_version() {
+    let (_directory, mut store) = store_with_session();
+    let mut event = user_event(1);
+    let expected_version = EVENT_VERSION + 41;
+    if let Event::UserMessage(user) = &mut event {
+        user.meta.v = expected_version;
+    }
+
+    let appended = store
+        .append_message(
+            SESSION,
+            NewMessage::new(ContextWindowId::from("cw-1"), user("hello"), timestamp())
+                .with_event(event),
+        )
+        .expect("append message");
+
+    assert_eq!(appended.event.expect("event").meta().v, expected_version);
+    assert_eq!(
+        store.events(SESSION).expect("stored events")[0].meta().v,
+        expected_version
+    );
+}
+
+#[test]
 fn interrupted_messages_tool_pairs_and_provider_state_round_trip() {
     let (_directory, mut store) = store_with_session();
     let first = store

@@ -9,7 +9,7 @@ use ulid::Ulid;
 
 use super::events::append_event_in_transaction;
 use super::{Store, StoreError};
-use crate::event::{EVENT_VERSION, Event};
+use crate::event::Event;
 use crate::session::{ContextWindowId, Message, Part, Role};
 
 /// One message to append. The store generates the message ID.
@@ -268,14 +268,12 @@ fn prepare_message_event(id: &str, message: &Message, event: &mut Event) {
         Event::UserMessage(user) => {
             user.message_id = id.to_owned();
             user.chars = chars;
-            user.meta.v = EVENT_VERSION;
         }
         Event::AssistantMessage(assistant) => {
             assistant.message_id = id.to_owned();
             assistant.chars = chars;
             assistant.has_tool_calls = has_tool_calls;
             assistant.interrupted = message.interrupted;
-            assistant.meta.v = EVENT_VERSION;
         }
         _ => {}
     }

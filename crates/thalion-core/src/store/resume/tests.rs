@@ -281,6 +281,8 @@ fn a_crash_between_call_and_result_is_repaired_once_without_side_effects() {
     for event in [proposal(&call), allow(), started()] {
         store.append_event(event).expect("event");
     }
+    std::fs::write(&output, "side effect already happened")
+        .expect("simulate a completed side effect before the crash");
     drop(store);
 
     let mut reopened = Store::open_at(home.path()).expect("reopen");
@@ -305,7 +307,11 @@ fn a_crash_between_call_and_result_is_repaired_once_without_side_effects() {
         }]
     );
     assert_eq!(report.messages.len(), 3);
-    assert!(!output.exists(), "resume must not replay the write");
+    assert_eq!(
+        std::fs::read_to_string(&output).expect("existing side effect remains"),
+        "side effect already happened",
+        "resume must not replay or overwrite the write"
+    );
 
     let record = reopened
         .tool_call("call-1")
@@ -320,7 +326,11 @@ fn a_crash_between_call_and_result_is_repaired_once_without_side_effects() {
         .expect("idempotent resume");
     assert!(second.appended_results.is_empty());
     assert_eq!(second.messages, report.messages);
-    assert!(!output.exists());
+    assert_eq!(
+        std::fs::read_to_string(&output).expect("existing side effect remains"),
+        "side effect already happened",
+        "idempotent resume must not replay the write"
+    );
 }
 
 #[test]
