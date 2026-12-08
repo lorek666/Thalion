@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 
@@ -39,46 +39,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut last_sequence = HashMap::new();
         for event in &mut durable {
-            if let Event::SessionStarted(started) = event {
-                started.meta.task_id = None;
-            } else {
-                project_tool_proposed_state(event);
-                let workspace = session_workspace(&transaction, &event.meta().session_id)?;
-                if let Event::ToolProposed(proposed) = event {
-                    proposed.args = redact_args(&proposed.args, &workspace);
-                }
-            }
-            let session_id = &event.meta().session_id;
-            let previous: i64 = match last_sequence.get(session_id) {
-                Some(seq) => *seq,
-                None => transaction.query_row(
-                    "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1",
-                    [session_id],
-                    |row| row.get(0),
-                )?,
-            };
-            let next_seq = previous
-                .checked_add(1)
-                .ok_or(StoreError::SequenceOverflow)?;
-            last_sequence.insert(session_id.clone(), next_seq);
-            event.meta_mut().seq =
-                u64::try_from(next_seq).map_err(|_| StoreError::SequenceOverflow)?;
-            let payload_json = event_json_line(event)?;
-            let meta = event.meta();
-            let ts = meta.ts.format(&Rfc3339)?;
-            transaction.execute(
-                "INSERT INTO events (id, session_id, task_id, seq, type, payload_json, ts)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    meta.id.to_string(),
-                    meta.session_id.as_str(),
-                    meta.task_id.as_deref(),
-                    next_seq,
-                    event.kind(),
-                    payload_json.as_str(),
-                    ts.as_str(),
-                ],
-            )?;
+            append_event_in_transaction(&transaction, event, &mut last_sequence)?;
         }
         transaction.commit()?;
         Ok(durable)
@@ -144,6 +105,56 @@ impl Store {
         }
         Ok(output)
     }
+}
+
+/// Append one event inside an existing transaction, assigning its session
+/// sequence number and applying the same redaction/projection as the public
+/// event path. Message writes use this to keep their event atomic.
+pub(super) fn append_event_in_transaction(
+    transaction: &Transaction<'_>,
+    event: &mut Event,
+    last_sequence: &mut HashMap<String, i64>,
+) -> Result<Event, StoreError> {
+    if let Event::SessionStarted(started) = event {
+        started.meta.task_id = None;
+    } else {
+        project_tool_proposed_state(event);
+        let workspace = session_workspace(transaction, &event.meta().session_id)?;
+        if let Event::ToolProposed(proposed) = event {
+            proposed.args = redact_args(&proposed.args, &workspace);
+        }
+    }
+    let session_id = event.meta().session_id.clone();
+    let previous: i64 = match last_sequence.get(&session_id) {
+        Some(seq) => *seq,
+        None => transaction.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1",
+            [session_id.as_str()],
+            |row| row.get(0),
+        )?,
+    };
+    let next_seq = previous
+        .checked_add(1)
+        .ok_or(StoreError::SequenceOverflow)?;
+    last_sequence.insert(session_id, next_seq);
+    event.meta_mut().seq = u64::try_from(next_seq).map_err(|_| StoreError::SequenceOverflow)?;
+    let payload_json = event_json_line(event)?;
+    let meta = event.meta();
+    let ts = meta.ts.format(&Rfc3339)?;
+    transaction.execute(
+        "INSERT INTO events (id, session_id, task_id, seq, type, payload_json, ts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            meta.id.to_string(),
+            meta.session_id.as_str(),
+            meta.task_id.as_deref(),
+            next_seq,
+            event.kind(),
+            payload_json.as_str(),
+            ts.as_str(),
+        ],
+    )?;
+    Ok(event.clone())
 }
 
 fn session_workspace(conn: &rusqlite::Connection, session_id: &str) -> Result<PathBuf, StoreError> {
