@@ -205,7 +205,7 @@ fn one_of_each_event() -> Vec<Sample> {
         (
             "compacted",
             Event::Compacted(Compacted {
-                context_window_id: "cw-2".to_owned(),
+                context_window_id: ContextWindowId::from("cw-2"),
                 before_tokens: 9000,
                 after_tokens: 2000,
                 meta: meta(12),
@@ -482,6 +482,24 @@ fn recorded_values_use_the_documented_spelling() {
     assert_eq!(ended_in_error["outcome"], "error");
     assert_eq!(ended_in_error["kind"], "invalid_key");
 
+    let overflow = line(&Event::TaskFinished(TaskFinished {
+        outcome: TaskOutcome::Error,
+        kind: Some(TaskEndKind::Error(ProviderErrorKind::ContextOverflow)),
+        steps: 1,
+        duration_ms: 5,
+        meta: meta(2),
+    }));
+    assert_eq!(overflow["kind"], "context_overflow");
+    let decoded: Event =
+        serde_json::from_value(overflow).expect("a context overflow task end stays an error");
+    assert!(matches!(
+        decoded,
+        Event::TaskFinished(TaskFinished {
+            kind: Some(TaskEndKind::Error(ProviderErrorKind::ContextOverflow)),
+            ..
+        })
+    ));
+
     for (code, spelled) in [
         (ToolErrorCode::InvalidArguments, "invalid_arguments"),
         (ToolErrorCode::PermissionDenied, "permission_denied"),
@@ -529,6 +547,25 @@ fn reading_requires_a_known_type_and_the_version_field() {
         serde_json::from_str::<Event>(&text).is_err(),
         "an unknown event type must not be read"
     );
+}
+
+#[test]
+fn an_unknown_limit_kind_stays_readable() {
+    let mut value = line(&Event::LimitReached(LimitReached {
+        kind: LimitKind::Steps,
+        value: 1,
+        limit: 1,
+        meta: meta(4),
+    }));
+    value["kind"] = json!("future_limit");
+    let event: Event = serde_json::from_value(value).expect("older readers keep unknown limits");
+    assert!(matches!(
+        event,
+        Event::LimitReached(LimitReached {
+            kind: LimitKind::Unknown,
+            ..
+        })
+    ));
 }
 
 #[test]

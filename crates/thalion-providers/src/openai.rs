@@ -956,11 +956,26 @@ pub(crate) fn map_http_error(status: u16, body: &ErrorResponse) -> ProviderError
         // quota error whose marker appears after the inspection limit. Stop safely.
         429 if body.truncated => ProviderError::Http(status, body.detail.clone()),
         429 => ProviderError::RateLimited,
+        _ if looks_context_overflow(&lower) => ProviderError::ContextOverflow,
         _ if looks_invalid_key(&lower) => ProviderError::InvalidKey,
         _ if looks_insufficient(&lower) => ProviderError::InsufficientBalance,
         _ if looks_timeout(&lower) => ProviderError::Timeout,
         _ => ProviderError::Http(status, body.detail.clone()),
     }
+}
+
+pub(crate) fn looks_context_overflow(text: &str) -> bool {
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "context window exceeded",
+        "prompt is too long",
+        "input token count exceeds",
+        "maximum number of tokens allowed",
+        "reduce the length of the messages",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 fn looks_invalid_key(text: &str) -> bool {

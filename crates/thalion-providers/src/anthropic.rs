@@ -25,8 +25,9 @@ use time::OffsetDateTime;
 
 use crate::openai::{
     ErrorResponse, HttpRequest, HttpTransport, KeySource, KeyringSource, ProviderInitError,
-    ProviderResponse, ReqwestTransport, SecretKey, endpoint_url, looks_insufficient,
-    map_http_error, normalize_base_url, normalized_timeout, retry_after, retryable,
+    ProviderResponse, ReqwestTransport, SecretKey, endpoint_url, looks_context_overflow,
+    looks_insufficient, map_http_error, normalize_base_url, normalized_timeout, retry_after,
+    retryable,
 };
 use crate::registry::{CapabilityStore, Vendor, builtin, conservative_default};
 use crate::selfcheck::{
@@ -1105,6 +1106,7 @@ fn classify_stream_error(error: EventStreamError<ProviderError>, started: bool) 
 fn map_stream_error(error: Option<&WireError>, body: ErrorResponse) -> ProviderError {
     let kind = error.map(|error| error.kind.as_str()).unwrap_or_default();
     match kind {
+        _ if looks_context_overflow(&body.classification) => ProviderError::ContextOverflow,
         "authentication_error" | "permission_error" => ProviderError::InvalidKey,
         "billing_error" => ProviderError::InsufficientBalance,
         _ if looks_insufficient(&body.classification) => ProviderError::InsufficientBalance,

@@ -1,8 +1,50 @@
 //! Conversation history and how a task ends.
 
 use serde::{Deserialize, Serialize};
+use ulid::Ulid;
 
 use crate::provider::{ProviderErrorKind, ToolCall};
+
+/// Identity of one post-compaction context window.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ContextWindowId(String);
+
+impl ContextWindowId {
+    /// Generate a fresh ULID.
+    pub fn new() -> Self {
+        Self(Ulid::generate().to_string())
+    }
+
+    /// The identifier as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for ContextWindowId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for ContextWindowId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl From<String> for ContextWindowId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for ContextWindowId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
 
 /// Who wrote a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +79,7 @@ pub enum Part {
     },
 }
 
-/// Which of the four loop limits stopped the task.
+/// Which loop limit stopped the task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LimitKind {
@@ -46,6 +88,11 @@ pub enum LimitKind {
     Tokens,
     /// The same call, with identical arguments, three times in a row.
     RepeatedCalls,
+    /// Three consecutive compactions still left the context over its threshold.
+    CompactionExhausted,
+    /// A limit written by a newer version that this reader does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How a task ended.
@@ -64,8 +111,8 @@ pub enum TaskOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TaskEndKind {
-    Limit(LimitKind),
     Error(ProviderErrorKind),
+    Limit(LimitKind),
 }
 
 #[cfg(test)]

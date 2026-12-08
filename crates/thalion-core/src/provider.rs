@@ -95,6 +95,8 @@ pub enum ProviderError {
     RateLimited,
     #[error("the request timed out")]
     Timeout,
+    #[error("the request exceeded the model's context window")]
+    ContextOverflow,
     #[error("the provider does not support this: {0}")]
     Unsupported(String),
     /// The status code, with a detail that is not shown to users.
@@ -119,6 +121,7 @@ pub enum ProviderErrorKind {
     InsufficientBalance,
     RateLimited,
     Timeout,
+    ContextOverflow,
     Unsupported,
     Http,
     Network,

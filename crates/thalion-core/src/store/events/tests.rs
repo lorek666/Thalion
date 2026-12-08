@@ -13,7 +13,7 @@ use crate::event::{
 };
 use crate::permission::{DecisionKind, Risk};
 use crate::provider::{ProviderErrorKind, Usage};
-use crate::session::{LimitKind, TaskEndKind, TaskOutcome};
+use crate::session::{ContextWindowId, LimitKind, TaskEndKind, TaskOutcome};
 use crate::store::test_support::{SESSION, TASK, WORKSPACE, meta, session_record, user_message};
 use crate::store::{AsyncStore, Store};
 use crate::tool::{CheckpointOp, EffectState, EffectTarget, ResultKind};
@@ -154,7 +154,7 @@ fn one_of_each_event() -> Vec<(&'static str, Event)> {
         (
             "compacted",
             Event::Compacted(Compacted {
-                context_window_id: "cw-2".to_owned(),
+                context_window_id: ContextWindowId::from("cw-2"),
                 before_tokens: 9000,
                 after_tokens: 2000,
                 meta: meta(SESSION, 12),

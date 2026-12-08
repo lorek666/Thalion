@@ -1212,6 +1212,7 @@ async fn cancellation_or_deadline_during_backoff_does_not_resend() {
 async fn unknown_outcomes_and_wrapped_permanent_errors_do_not_retry() {
     for error in [
         ProviderError::Timeout,
+        ProviderError::ContextOverflow,
         ProviderError::Network("unknown outcome".into()),
         retryable(ProviderError::InvalidKey, Duration::ZERO),
         retryable(ProviderError::InsufficientBalance, Duration::ZERO),

@@ -19,6 +19,8 @@ use thalion_core::tool::{
 
 use crate::{InvocationStatus, ToolRegistry, register_file_tools};
 
+mod compactor;
+
 #[derive(Default)]
 struct RecordingCheckpointStore {
     sequence: Mutex<Vec<String>>,
