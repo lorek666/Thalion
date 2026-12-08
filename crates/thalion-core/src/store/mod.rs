@@ -1,0 +1,437 @@
+//! Durable SQLite storage: schema migrations, sessions, tasks and events.
+//!
+//! [`Store`] is synchronous. Use it on a blocking thread, or use
+//! [`AsyncStore`], which runs every operation on tokio's blocking pool.
+
+mod events;
+mod migrate;
+
+#[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(test)]
+mod tests;
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::event::Event;
+
+pub use events::{event_json_line, events_to_jsonl, redact_args};
+
+/// The database file below `THALION_HOME` (or `~/.thalion`).
+pub const DATABASE_FILE: &str = "thalion.db";
+
+/// Errors from opening or using the store.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("event serialization failed: {0}")]
+    Serialization(#[from] serde_json::Error),
+    #[error("timestamp formatting failed: {0}")]
+    Timestamp(#[from] time::error::Format),
+    #[error("schema version {found} is newer than supported {supported}")]
+    FutureSchema { found: u32, supported: u32 },
+    #[error("schema downgrade from {current} to {requested} is not supported")]
+    SchemaDowngrade { requested: u32, current: u32 },
+    #[error("sqlite did not enable WAL mode (got `{0}`)")]
+    WalUnavailable(String),
+    #[error("session `{0}` does not exist")]
+    SessionNotFound(String),
+    #[error("task `{0}` does not exist")]
+    TaskNotFound(String),
+    #[error("task has an invalid status `{0}`")]
+    InvalidTaskStatus(String),
+    #[error("task step count {0} is out of range")]
+    InvalidTaskSteps(i64),
+    #[error("the session sequence number overflowed")]
+    SequenceOverflow,
+    #[error("the blocking store worker stopped")]
+    WorkerStopped,
+}
+
+/// `THALION_HOME`, or `~/.thalion` when it is not set.
+pub fn thalion_home() -> PathBuf {
+    resolve_home(std::env::var_os("THALION_HOME"))
+}
+
+fn resolve_home(thalion_home: Option<OsString>) -> PathBuf {
+    if let Some(home) = thalion_home {
+        return PathBuf::from(home);
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        return PathBuf::from(home).join(".thalion");
+    }
+    PathBuf::from(".thalion")
+}
+
+/// One row of `sessions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub id: String,
+    pub title: Option<String>,
+    pub workspace: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// The six `tasks.status` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Running,
+    Completed,
+    LimitReached,
+    Cancelled,
+    Truncated,
+    Error,
+}
+
+impl TaskStatus {
+    /// The value stored in SQLite.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::LimitReached => "limit_reached",
+            Self::Cancelled => "cancelled",
+            Self::Truncated => "truncated",
+            Self::Error => "error",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "limit_reached" => Some(Self::LimitReached),
+            "cancelled" => Some(Self::Cancelled),
+            "truncated" => Some(Self::Truncated),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+/// One row of `tasks`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRecord {
+    pub id: String,
+    pub session_id: String,
+    pub user_message_id: String,
+    pub status: TaskStatus,
+    pub outcome_detail: Option<String>,
+    pub steps: u32,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+/// One open SQLite database.
+pub struct Store {
+    pub(crate) conn: Connection,
+    path: PathBuf,
+    active_lock: fs::File,
+}
+
+impl Store {
+    /// Open `THALION_HOME` (or `~/.thalion`) and finish any interrupted task.
+    pub fn open() -> Result<Self, StoreError> {
+        Self::open_at(thalion_home())
+    }
+
+    /// Open `home/thalion.db`. The first live connection recovers interrupted tasks.
+    pub fn open_at(home: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let home = home.as_ref();
+        fs::create_dir_all(home)?;
+        // Serialize opens, including the transition to a shared lifetime lock.
+        // Both locks are released by the OS even when the process is killed.
+        let opening = open_lock_file(&home.join("thalion.db.open.lock"))?;
+        opening.lock()?;
+        let active = open_lock_file(&home.join("thalion.db.active.lock"))?;
+        let first_connection = match active.try_lock() {
+            Ok(()) => true,
+            Err(fs::TryLockError::WouldBlock) => false,
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        };
+        let path = home.join(DATABASE_FILE);
+        let mut conn = Connection::open(&path)?;
+        configure(&conn)?;
+        migrate::migrate(&mut conn)?;
+        let store = Self {
+            conn,
+            path,
+            active_lock: active,
+        };
+        if first_connection {
+            store.recover_running_tasks(OffsetDateTime::now_utc())?;
+            store.active_lock.unlock()?;
+        }
+        store.active_lock.lock_shared()?;
+        Ok(store)
+    }
+
+    /// The database file path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Insert or update a session.
+    pub fn upsert_session(&self, session: &SessionRecord) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO sessions (id, title, workspace, provider, model, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               workspace = excluded.workspace,
+               provider = excluded.provider,
+               model = excluded.model,
+               updated_at = excluded.updated_at",
+            params![
+                session.id,
+                session.title,
+                session.workspace,
+                session.provider,
+                session.model,
+                session.created_at,
+                session.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Read one session.
+    pub fn session(&self, id: &str) -> Result<Option<SessionRecord>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT id, title, workspace, provider, model, created_at, updated_at
+                 FROM sessions WHERE id = ?1",
+                params![id],
+                session_from_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    /// Read every session, oldest first.
+    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, title, workspace, provider, model, created_at, updated_at
+             FROM sessions ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([], session_from_row)?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
+    /// Insert a task. The caller supplies the stable task and message IDs.
+    pub fn insert_task(&self, task: &TaskRecord) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO tasks
+             (id, session_id, user_message_id, status, outcome_detail, steps, started_at, finished_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                task.id,
+                task.session_id,
+                task.user_message_id,
+                task.status.as_str(),
+                task.outcome_detail,
+                i64::from(task.steps),
+                task.started_at,
+                task.finished_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Read one task.
+    pub fn task(&self, id: &str) -> Result<Option<TaskRecord>, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, session_id, user_message_id, status, outcome_detail,
+                        steps, started_at, finished_at
+                 FROM tasks WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            session_id,
+            user_message_id,
+            status,
+            outcome_detail,
+            steps,
+            started_at,
+            finished_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let status = TaskStatus::parse(&status)
+            .ok_or_else(|| StoreError::InvalidTaskStatus(status.clone()))?;
+        let steps = u32::try_from(steps).map_err(|_| StoreError::InvalidTaskSteps(steps))?;
+        Ok(Some(TaskRecord {
+            id,
+            session_id,
+            user_message_id,
+            status,
+            outcome_detail,
+            steps,
+            started_at,
+            finished_at,
+        }))
+    }
+
+    /// Finish a task and record its outcome.
+    pub fn finish_task(
+        &self,
+        id: &str,
+        status: TaskStatus,
+        outcome_detail: Option<&str>,
+        steps: u32,
+        finished_at: &str,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE tasks SET status = ?2, outcome_detail = ?3, steps = ?4, finished_at = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                status.as_str(),
+                outcome_detail,
+                i64::from(steps),
+                finished_at
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::TaskNotFound(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// D6: a task still marked `running` was interrupted by a crash.
+    pub fn recover_running_tasks(&self, now: OffsetDateTime) -> Result<usize, StoreError> {
+        let finished_at = now.format(&Rfc3339)?;
+        let changed = self.conn.execute(
+            "UPDATE tasks
+             SET status = 'error', outcome_detail = 'interrupted_by_crash', finished_at = ?1
+             WHERE status = 'running'",
+            params![finished_at],
+        )?;
+        Ok(changed)
+    }
+}
+
+fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    Ok(SessionRecord {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        workspace: row.get(2)?,
+        provider: row.get(3)?,
+        model: row.get(4)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
+}
+
+fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+fn configure(conn: &Connection) -> Result<(), StoreError> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::WalUnavailable(mode));
+    }
+    Ok(())
+}
+
+/// An async facade that runs [`Store`] work on tokio's blocking pool.
+#[derive(Clone)]
+pub struct AsyncStore {
+    inner: Arc<Mutex<Store>>,
+}
+
+impl AsyncStore {
+    /// Open the default database on the blocking pool.
+    pub async fn open() -> Result<Self, StoreError> {
+        Self::open_at(thalion_home()).await
+    }
+
+    /// Open `home/thalion.db` on the blocking pool.
+    pub async fn open_at(home: PathBuf) -> Result<Self, StoreError> {
+        let store = tokio::task::spawn_blocking(move || Store::open_at(home))
+            .await
+            .map_err(|_| StoreError::WorkerStopped)??;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(store)),
+        })
+    }
+
+    async fn run<T, F>(&self, operation: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
+    {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut store = inner.lock().unwrap_or_else(PoisonError::into_inner);
+            operation(&mut store)
+        })
+        .await
+        .map_err(|_| StoreError::WorkerStopped)?
+    }
+
+    /// Append one durable event; `assistant_delta` is not stored.
+    pub async fn append_event(&self, event: Event) -> Result<Option<Event>, StoreError> {
+        self.run(move |store| store.append_event(event)).await
+    }
+
+    /// Append durable events in one blocking-pool transaction.
+    pub async fn append_events(&self, events: Vec<Event>) -> Result<Vec<Event>, StoreError> {
+        self.run(move |store| store.append_events(events)).await
+    }
+
+    /// Read a session's events in sequence order.
+    pub async fn events(&self, session_id: String) -> Result<Vec<Event>, StoreError> {
+        self.run(move |store| store.events(&session_id)).await
+    }
+
+    /// Read a session's stored JSONL, one event per line.
+    pub async fn events_jsonl(&self, session_id: String) -> Result<String, StoreError> {
+        self.run(move |store| store.events_jsonl(&session_id)).await
+    }
+}

@@ -1,0 +1,136 @@
+//! Forward-only, versioned schema migrations.
+
+use rusqlite::{Connection, TransactionBehavior, params};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use super::StoreError;
+
+pub(crate) struct Migration {
+    pub(crate) version: u32,
+    pub(crate) sql: &'static str,
+}
+
+/// The current schema version. Migrations only move forward.
+pub const LATEST_VERSION: u32 = 2;
+
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: V1_SQL,
+    },
+    Migration {
+        version: 2,
+        sql: V2_SQL,
+    },
+];
+
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+    migrate_to(conn, LATEST_VERSION)
+}
+
+pub(crate) fn migrate_to(conn: &mut Connection, target: u32) -> Result<(), StoreError> {
+    if target > LATEST_VERSION {
+        return Err(StoreError::FutureSchema {
+            found: target,
+            supported: LATEST_VERSION,
+        });
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+           version INTEGER PRIMARY KEY,
+           applied_at TEXT NOT NULL
+         );",
+    )?;
+    let current = check_current_version(conn, target)?;
+
+    for migration in MIGRATIONS
+        .iter()
+        .filter(|migration| migration.version > current && migration.version <= target)
+    {
+        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let already = check_current_version(&transaction, target)?;
+        if already >= migration.version {
+            transaction.commit()?;
+            continue;
+        }
+        transaction.execute_batch(migration.sql)?;
+        let applied_at = OffsetDateTime::now_utc().format(&Rfc3339)?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            params![migration.version, applied_at],
+        )?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+fn check_current_version(conn: &Connection, target: u32) -> Result<u32, StoreError> {
+    let version: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    let current = u32::try_from(version).unwrap_or(u32::MAX);
+    if current > LATEST_VERSION {
+        return Err(StoreError::FutureSchema {
+            found: current,
+            supported: LATEST_VERSION,
+        });
+    }
+    if target < current {
+        return Err(StoreError::SchemaDowngrade {
+            requested: target,
+            current,
+        });
+    }
+    Ok(current)
+}
+
+const V1_SQL: &str = r#"
+CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, workspace TEXT NOT NULL,
+  provider TEXT, model TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+  seq INTEGER NOT NULL, role TEXT NOT NULL, content_json TEXT NOT NULL,
+  context_window_id TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(session_id, seq));
+
+CREATE TABLE events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT,
+  seq INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, ts TEXT NOT NULL);
+
+CREATE TABLE tool_calls (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  tool TEXT NOT NULL, args_json TEXT NOT NULL, provider_state_json TEXT,
+  decision TEXT NOT NULL, status TEXT NOT NULL,
+  result_kind TEXT, artifact_path TEXT, started_at TEXT, finished_at TEXT, error TEXT);
+
+CREATE TABLE checkpoints (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, path TEXT NOT NULL,
+  op TEXT NOT NULL, backup_path TEXT, existed_before INTEGER NOT NULL, created_at TEXT NOT NULL,
+  restored_at TEXT);
+
+CREATE TABLE usage_records (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT,
+  provider TEXT NOT NULL, model TEXT NOT NULL, input INTEGER, cached_input INTEGER,
+  cache_write_input INTEGER, output INTEGER, reasoning_output INTEGER, total INTEGER,
+  estimated_input INTEGER, created_at TEXT NOT NULL);
+
+CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('queued','running','paused','succeeded','failed','cancelled')),
+  progress REAL, payload_json TEXT, result_json TEXT, error TEXT, created_at TEXT NOT NULL);
+
+CREATE TABLE memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, content TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('inbox','active','archived')),
+  source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='trigram');
+"#;
+
+const V2_SQL: &str = r#"
+CREATE TABLE tasks (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+  user_message_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN
+    ('running','completed','limit_reached','cancelled','truncated','error')),
+  outcome_detail TEXT, steps INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL, finished_at TEXT);
+"#;
+
+#[cfg(test)]
+mod tests;

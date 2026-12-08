@@ -63,13 +63,18 @@ fn announce_carries_provider_state_from_the_tool_call() {
     };
     let history = SessionHistory::default();
     let sink = history.sink(&ctx, |_| {});
+    let body = "private-file-body-7c34d4";
+    let signature = "signature-exact-9a2f";
     let call: ToolCall = serde_json::from_value(json!({
         "id": "call-1",
-        "name": "echo",
-        "args": { "text": "hi" },
+        "name": "write_file",
+        "args": { "path": "notes.txt", "content": body },
         "provider_state": {
-            "functionCall": { "name": "echo", "args": { "text": "hi" } },
-            "thoughtSignature": "sig-abc"
+            "functionCall": {
+                "name": "write_file",
+                "args": { "path": "notes.txt", "content": body }
+            },
+            "thoughtSignature": signature
         }
     }))
     .expect("the tool call deserializes");
@@ -84,9 +89,40 @@ fn announce_carries_provider_state_from_the_tool_call() {
     assert_eq!(
         stored["provider_state"],
         json!({
-            "functionCall": { "name": "echo", "args": { "text": "hi" } },
-            "thoughtSignature": "sig-abc"
+            "functionCall": { "name": "write_file" },
+            "thoughtSignature": signature
         })
     );
+    assert!(
+        !serde_json::to_string(&events)
+            .expect("the event serializes")
+            .contains(body)
+    );
+
+    let home = TempDir::new().expect("create an isolated store directory");
+    let mut store = crate::store::Store::open_at(home.path()).expect("open the store");
+    store
+        .upsert_session(&crate::store::test_support::session_record(
+            "session-1",
+            temp.path().to_str().expect("workspace path is UTF-8"),
+        ))
+        .expect("insert session");
+    let persisted = store
+        .append_event(events[0].clone())
+        .expect("append event")
+        .expect("event is durable");
+    let direct_line = crate::store::event_json_line(&persisted).expect("serialize event");
+    let exported = crate::store::events_to_jsonl(&[persisted]).expect("export event");
+    let stored_lines = store.events_jsonl("session-1").expect("read JSONL export");
+    for output in [direct_line, exported, stored_lines] {
+        assert!(
+            !output.contains(body),
+            "event export leaked file body: {output}"
+        );
+        assert!(
+            output.contains(signature),
+            "event export lost signature: {output}"
+        );
+    }
     assert!(matches!(events[0], Event::ToolProposed(_)));
 }

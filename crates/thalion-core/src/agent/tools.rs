@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 
-use crate::event::{Event, PermissionDecided, ToolProposed};
+use crate::event::{Event, PermissionDecided, ToolProposed, project_provider_state};
 use crate::permission::{
     CallOrigin, DecisionKind, DenyReason, PermissionService, Risk, UserAnswer,
 };
@@ -54,16 +54,21 @@ pub trait ToolDispatcher: Send + Sync {
 
 pub(super) fn announce(events: &ToolEventSink, call: &ToolCall, step: u32, eval: bool) {
     events.emit(|meta| {
+        let event_args = if eval {
+            call.args.clone()
+        } else {
+            serde_json::Value::Null
+        };
+        let provider_state = call
+            .provider_state
+            .as_ref()
+            .and_then(|state| project_provider_state(state, &call.args));
         Event::ToolProposed(ToolProposed {
             tool_call_id: call.id.clone(),
             tool: call.name.clone(),
             step,
-            args: if eval {
-                call.args.clone()
-            } else {
-                serde_json::Value::Null
-            },
-            provider_state: call.provider_state.clone(),
+            args: event_args,
+            provider_state,
             meta,
         })
     });

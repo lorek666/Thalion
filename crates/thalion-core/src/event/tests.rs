@@ -831,14 +831,29 @@ fn tool_proposed_provider_state_round_trips_on_v1() {
     assert_eq!(
         stored["provider_state"],
         json!({
-            "functionCall": { "name": "echo", "args": { "text": "hi" } },
+            "functionCall": { "name": "echo" },
             "thoughtSignature": "sig-abc"
         })
     );
+    let round_tripped: Event = serde_json::from_str(&serde_json::to_string(&event).unwrap())
+        .expect("the projected event deserializes");
+    let Event::ToolProposed(round_tripped) = round_tripped else {
+        unreachable!("expected a tool_proposed event")
+    };
     assert_eq!(
-        serde_json::from_str::<Event>(&serde_json::to_string(&event).unwrap()).unwrap(),
-        event
+        round_tripped.provider_state,
+        Some(json!({
+            "functionCall": { "name": "echo" },
+            "thoughtSignature": "sig-abc"
+        }))
     );
+}
+
+#[test]
+fn provider_state_projection_does_not_remove_a_scalar_signature_matching_args() {
+    let signature = "same-scalar-value";
+    let projected = project_provider_state(&json!({ "signature": signature }), &json!(signature));
+    assert_eq!(projected, Some(json!({ "signature": signature })));
 }
 
 #[test]
@@ -902,7 +917,7 @@ impl crate::provider::Provider for CapturingProvider {
 }
 
 #[tokio::test]
-async fn tool_proposed_provider_state_survives_event_history_into_a_provider_request() {
+async fn event_fallback_keeps_signature_when_rebuilding_a_provider_request() {
     let raw = r#"{"type":"tool_proposed","tool_call_id":"call-1","tool":"echo","step":1,"args":{"text":"hi"},"provider_state":{"functionCall":{"name":"echo","args":{"text":"hi"}},"thoughtSignature":"sig-abc"},"v":1,"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","session_id":"s","task_id":"t","ts":"2026-12-08T00:00:00Z","seq":1}"#;
     let event: Event = serde_json::from_str(raw).expect("the recorded event deserializes");
     let stored = serde_json::to_value(&event).expect("the event serializes");
@@ -949,7 +964,7 @@ async fn tool_proposed_provider_state_survives_event_history_into_a_provider_req
     assert_eq!(
         stored_call["provider_state"],
         json!({
-            "functionCall": { "name": "echo", "args": { "text": "hi" } },
+            "functionCall": { "name": "echo" },
             "thoughtSignature": "sig-abc"
         })
     );
