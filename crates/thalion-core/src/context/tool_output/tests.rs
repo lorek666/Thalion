@@ -208,3 +208,17 @@ fn budget_estimate_uses_the_graded_content() {
     assert!(graded_tokens < raw_tokens);
     assert!(graded_tokens < 200);
 }
+
+#[test]
+fn repeated_tool_call_cannot_publish_a_stale_artifact() {
+    let home = tempfile::tempdir().unwrap();
+    let store = ArtifactStore::at(home.path());
+    let put = |text| store.store("session", "call", text, home.path());
+    let id = put("first").unwrap();
+    assert_eq!(put("first").unwrap(), id);
+    assert!(
+        put("different").is_err(),
+        "conflicting output reported as stored"
+    );
+    assert_eq!(store.read("session", &id, 0, 10).unwrap(), b"first");
+}

@@ -62,18 +62,26 @@ impl ArtifactStore {
         let directory = self.session_directory(session_id);
         fs::create_dir_all(&directory)?;
         let path = directory.join(format!("{id}.txt"));
-        if path.is_file() {
-            return Ok(id);
-        }
-
         let redacted = redact(content, workspace);
         let temporary = directory.join(format!(".{id}.{}.tmp", new_tool_id()));
-        fs::write(&temporary, redacted.as_bytes())?;
-        match fs::rename(&temporary, &path) {
-            Ok(()) => Ok(id),
+        if let Err(error) = fs::write(&temporary, redacted.as_bytes()) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        match fs::hard_link(&temporary, &path) {
+            Ok(()) => {
+                fs::remove_file(&temporary)?;
+                Ok(id)
+            }
             Err(error) => {
                 let _ = fs::remove_file(&temporary);
-                if path.is_file() { Ok(id) } else { Err(error) }
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && fs::read(&path).is_ok_and(|stored| stored == redacted.as_bytes())
+                {
+                    Ok(id)
+                } else {
+                    Err(error)
+                }
             }
         }
     }
