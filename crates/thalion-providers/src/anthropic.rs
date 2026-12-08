@@ -521,27 +521,45 @@ impl RequestMode {
 }
 
 fn build_request(request: ChatRequest, mode: RequestMode) -> WireRequest {
+    let system_text = request.system;
     let tools = if request.tools.is_empty() || !mode.tools {
         None
     } else {
         let mut tools = request.tools;
         tools.sort_by(|left, right| left.name.cmp(&right.name));
-        Some(
-            tools
-                .into_iter()
-                .map(|tool| WireTool {
-                    name: tool.name,
-                    description: tool.description,
-                    input_schema: tool.schema,
-                })
-                .collect(),
-        )
+        let mut tools = tools
+            .into_iter()
+            .map(|tool| WireTool {
+                name: tool.name,
+                description: tool.description,
+                input_schema: tool.schema,
+                cache_control: None,
+            })
+            .collect::<Vec<_>>();
+        if let Some(last) = tools.last_mut() {
+            last.cache_control = Some(CACHE_EPHEMERAL);
+        }
+        Some(tools)
     };
+    let system = (!system_text.is_empty()).then(|| {
+        vec![WireSystemBlock {
+            kind: "text",
+            text: system_text,
+            cache_control: Some(CACHE_EPHEMERAL),
+        }]
+    });
+    let mut messages = wire_messages(&request.messages);
+    if messages.len() >= 2 {
+        let index = messages.len() - 2;
+        if let Some(block) = messages[index].content.last_mut() {
+            block.set_cache_breakpoint();
+        }
+    }
     WireRequest {
         model: request.model,
         max_tokens: request.max_output,
-        system: request.system,
-        messages: wire_messages(&request.messages),
+        system,
+        messages,
         tools,
         stream: mode.streaming,
     }
@@ -557,9 +575,10 @@ fn wire_messages(messages: &[Message]) -> Vec<WireMessage> {
                     .parts
                     .iter()
                     .filter_map(|part| match part {
-                        Part::Text(text) if !text.is_empty() => {
-                            Some(WireContent::Text { text: text.clone() })
-                        }
+                        Part::Text(text) if !text.is_empty() => Some(WireContent::Text {
+                            text: text.clone(),
+                            cache_control: None,
+                        }),
                         Part::ToolResult {
                             tool_call_id,
                             content,
@@ -568,6 +587,7 @@ fn wire_messages(messages: &[Message]) -> Vec<WireMessage> {
                             tool_use_id: tool_call_id.clone(),
                             content: content.clone(),
                             is_error: is_error.then_some(true),
+                            cache_control: None,
                         }),
                         _ => None,
                     })
@@ -585,15 +605,17 @@ fn wire_messages(messages: &[Message]) -> Vec<WireMessage> {
                     .parts
                     .iter()
                     .filter_map(|part| match part {
-                        Part::Text(text) if !text.is_empty() => {
-                            Some(WireContent::Text { text: text.clone() })
-                        }
+                        Part::Text(text) if !text.is_empty() => Some(WireContent::Text {
+                            text: text.clone(),
+                            cache_control: None,
+                        }),
                         Part::ToolCall(call) => Some(WireContent::ToolUse {
                             id: call.id.clone(),
                             name: call.name.clone(),
                             // Locally invalid arguments remain Null. The API requires
                             // an object when replaying the call alongside its error result.
                             input: call.args.as_object().cloned().unwrap_or_default(),
+                            cache_control: None,
                         }),
                         _ => None,
                     })
@@ -620,6 +642,7 @@ fn wire_messages(messages: &[Message]) -> Vec<WireMessage> {
                                 tool_use_id: tool_call_id.clone(),
                                 content: result.clone(),
                                 is_error: is_error.then_some(true),
+                                cache_control: None,
                             });
                         }
                     }
@@ -641,11 +664,21 @@ fn wire_messages(messages: &[Message]) -> Vec<WireMessage> {
 struct WireRequest {
     model: String,
     max_tokens: u32,
-    system: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<Vec<WireSystemBlock>>,
     messages: Vec<WireMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<WireTool>>,
     stream: bool,
+}
+
+#[derive(Serialize)]
+struct WireSystemBlock {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<WireCacheControl>,
 }
 
 #[derive(Serialize)]
@@ -659,18 +692,36 @@ struct WireMessage {
 enum WireContent {
     Text {
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<WireCacheControl>,
     },
     ToolUse {
         id: String,
         name: String,
         input: serde_json::Map<String, Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<WireCacheControl>,
     },
     ToolResult {
         tool_use_id: String,
         content: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         is_error: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<WireCacheControl>,
     },
+}
+
+impl WireContent {
+    fn set_cache_breakpoint(&mut self) {
+        match self {
+            Self::Text { cache_control, .. }
+            | Self::ToolUse { cache_control, .. }
+            | Self::ToolResult { cache_control, .. } => {
+                *cache_control = Some(CACHE_EPHEMERAL);
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -678,7 +729,17 @@ struct WireTool {
     name: String,
     description: String,
     input_schema: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<WireCacheControl>,
 }
+
+#[derive(Debug, Clone, Copy, Serialize)]
+struct WireCacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+const CACHE_EPHEMERAL: WireCacheControl = WireCacheControl { kind: "ephemeral" };
 
 #[derive(Deserialize)]
 struct WireModels {
