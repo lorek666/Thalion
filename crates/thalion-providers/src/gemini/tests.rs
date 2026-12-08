@@ -18,12 +18,10 @@ use wiremock::{
 };
 
 use super::{
-    GEMINI_API_VERSION, GeminiConfig, GeminiProvider, MISSING_SIGNATURE, OFFICIAL_BASE_URL,
-    gemini_schema, map_finish_reason, validate_model_id,
+    GEMINI_API_VERSION, GeminiConfig, GeminiProvider, GeminiTransport, MISSING_SIGNATURE,
+    OFFICIAL_BASE_URL, gemini_schema, map_finish_reason, validate_model_id,
 };
-use crate::openai::{
-    CredentialError, HttpRequest, HttpTransport, KeySource, ProviderResponse, SecretKey,
-};
+use crate::openai::{CredentialError, KeySource, ProviderResponse, SecretKey};
 use crate::registry::{Vendor, builtin};
 
 const TEST_KEY: &str = "sk-test-T04-gemini";
@@ -65,6 +63,27 @@ struct RecordedRequest {
 }
 
 impl RecordedRequest {
+    fn from_http(request: reqwest::Request) -> Self {
+        assert!(request.headers()["x-goog-api-key"].is_sensitive());
+        assert!(!format!("{request:?}").contains(TEST_KEY));
+        Self {
+            method: request.method().as_str().to_owned(),
+            path: request.url().path().to_owned(),
+            query: request.url().query().map(str::to_owned),
+            headers: request
+                .headers()
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+                .collect(),
+            body: request
+                .body()
+                .and_then(reqwest::Body::as_bytes)
+                .unwrap_or_default()
+                .to_vec(),
+            timeout: request.timeout().copied(),
+        }
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -102,19 +121,12 @@ impl RecordingTransport {
 }
 
 #[async_trait]
-impl HttpTransport for RecordingTransport {
-    async fn send(&self, request: HttpRequest) -> Result<ProviderResponse, ProviderError> {
+impl GeminiTransport for RecordingTransport {
+    async fn send(&self, request: reqwest::Request) -> Result<ProviderResponse, ProviderError> {
         self.requests
             .lock()
             .expect("request log lock")
-            .push(RecordedRequest {
-                method: request.method.as_str().to_owned(),
-                path: request.url.path().to_owned(),
-                query: request.url.query().map(str::to_owned),
-                headers: request.headers,
-                body: request.body,
-                timeout: request.timeout,
-            });
+            .push(RecordedRequest::from_http(request));
         self.replies
             .lock()
             .expect("reply script lock")
@@ -149,16 +161,9 @@ impl ScriptedTransport {
 }
 
 #[async_trait]
-impl HttpTransport for ScriptedTransport {
-    async fn send(&self, request: HttpRequest) -> Result<ProviderResponse, ProviderError> {
-        let recorded = RecordedRequest {
-            method: request.method.as_str().to_owned(),
-            path: request.url.path().to_owned(),
-            query: request.url.query().map(str::to_owned),
-            headers: request.headers,
-            body: request.body,
-            timeout: request.timeout,
-        };
+impl GeminiTransport for ScriptedTransport {
+    async fn send(&self, request: reqwest::Request) -> Result<ProviderResponse, ProviderError> {
+        let recorded = RecordedRequest::from_http(request);
         self.requests
             .lock()
             .expect("request log lock")
@@ -174,7 +179,7 @@ fn config(base_url: impl Into<String>, timeout: Duration) -> GeminiConfig {
 }
 
 fn provider_with(
-    transport: Arc<dyn HttpTransport>,
+    transport: Arc<dyn GeminiTransport>,
     key: &str,
     timeout: Duration,
 ) -> GeminiProvider {
@@ -422,6 +427,12 @@ async fn request_body_has_system_contents_tools_and_function_responses() {
             .get("additionalProperties")
             .is_none()
     );
+    let declaration = &body["tools"][0]["functionDeclarations"][0];
+    assert!(declaration.get("parameters").is_none());
+    let schema = &declaration["parametersJsonSchema"];
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["properties"]["text"]["type"], "string");
+    assert!(schema.get("additionalProperties").is_none());
     assert_eq!(body["generationConfig"]["maxOutputTokens"], 256);
 }
 
@@ -431,10 +442,19 @@ fn function_declarations_use_only_the_project_schema_subset() {
         "type": "object",
         "properties": {
             "path": { "type": "string", "description": "Path" },
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 0,
+                "enum": [0, 10, 100]
+            },
+            "label": { "type": "string", "minLength": 1, "maxLength": 20 },
             "items": {
                 "type": "array",
                 "items": { "type": "integer" },
-                "minItems": 1
+                "minItems": 1,
+                "maxItems": 8
             }
         },
         "required": ["path"],
@@ -443,7 +463,19 @@ fn function_declarations_use_only_the_project_schema_subset() {
     .expect("a valid schema converts");
     assert!(converted.get("additionalProperties").is_none());
     assert_eq!(converted["properties"]["path"]["type"], "string");
+    assert_eq!(converted["properties"]["offset"]["minimum"], 0);
+    assert_eq!(converted["properties"]["offset"]["maximum"], 100);
+    assert_eq!(converted["properties"]["offset"]["default"], 0);
+    assert_eq!(
+        converted["properties"]["offset"]["enum"],
+        json!([0, 10, 100])
+    );
+    assert!(gemini_schema(&json!({"type":"array", "items":[{"type":"string"}]})).is_err());
+    assert_eq!(converted["properties"]["label"]["minLength"], 1);
+    assert_eq!(converted["properties"]["label"]["maxLength"], 20);
     assert_eq!(converted["properties"]["items"]["items"]["type"], "integer");
+    assert_eq!(converted["properties"]["items"]["minItems"], 1);
+    assert_eq!(converted["properties"]["items"]["maxItems"], 8);
     assert_eq!(converted["required"], json!(["path"]));
 
     assert!(matches!(
@@ -503,6 +535,39 @@ async fn streaming_tool_call_waits_for_the_trailing_signature() {
     );
     assert!(matches!(
         events.last(),
+        Some(Ok(StreamEvent::Done(StopReason::ToolUse)))
+    ));
+}
+
+#[test]
+fn trailing_signature_is_required_before_publishing_a_tool_call() {
+    let mut accumulator = super::Accumulator::default();
+    let mut queue = VecDeque::new();
+    accumulator
+        .push_parts(
+            &[tool_part("echo", "call_1", json!({ "text": "hi" }), None)],
+            &mut queue,
+        )
+        .expect("a complete function call can be accumulated");
+    assert!(queue.is_empty(), "the call must wait for the stream");
+    accumulator
+        .push_parts(
+            &[json!({ "text": "", "thoughtSignature": "sig-trailing" })],
+            &mut queue,
+        )
+        .expect("a trailing signature can be accumulated");
+    assert!(queue.is_empty(), "the call must wait for a finish reason");
+    accumulator
+        .finish_into(StopReason::ToolUse, &mut queue)
+        .expect("the completed call can be emitted");
+    assert!(matches!(
+        queue.pop_front(),
+        Some(Ok(StreamEvent::ToolCall(call))) if call.provider_state.as_ref().is_some_and(
+            |raw| raw["thoughtSignature"] == "sig-trailing"
+        )
+    ));
+    assert!(matches!(
+        queue.pop_front(),
         Some(Ok(StreamEvent::Done(StopReason::ToolUse)))
     ));
 }
@@ -985,6 +1050,10 @@ fn stop_reasons_map_every_official_value() {
         "SPII",
         "RECITATION",
         "IMAGE_SAFETY",
+        "IMAGE_PROHIBITED_CONTENT",
+        "IMAGE_RECITATION",
+        "ESCALATION",
+        "PUP_LIMITED_DISABLED",
     ] {
         assert_eq!(map_finish_reason(reason), StopReason::ContentFilter);
     }
@@ -1874,4 +1943,152 @@ async fn retry_after_header_wraps_a_retryable_rate_limit() {
         } if matches!(source.as_ref(), ProviderError::RateLimited)
             && delay == Duration::from_secs(2)
     ));
+}
+
+fn first_tool_call(queue: &mut VecDeque<Result<StreamEvent, ProviderError>>) -> ToolCall {
+    queue
+        .pop_front()
+        .and_then(|event| match event {
+            Ok(StreamEvent::ToolCall(call)) => Some(call),
+            _ => None,
+        })
+        .expect("the first event must be a tool call")
+}
+
+#[test]
+fn signed_raw_part_survives_receipt_and_replay_with_original_spelling() {
+    let raw = json!({"functionCall": {"name": "echo", "args": {"text": "hello"}},
+        "thought_signature": "original", "extra": [true, 17]});
+    let mut accumulator = super::Accumulator::default();
+    let mut queue = VecDeque::new();
+    accumulator
+        .push_parts(std::slice::from_ref(&raw), &mut queue)
+        .unwrap();
+    accumulator
+        .finish_into(StopReason::EndTurn, &mut queue)
+        .unwrap();
+    let call = first_tool_call(&mut queue);
+    assert_eq!(call.provider_state.as_ref(), Some(&raw));
+    let message = Message {
+        role: Role::Assistant,
+        parts: vec![Part::ToolCall(call)],
+        interrupted: false,
+    };
+    assert_eq!(super::assistant_parts(&message).unwrap(), vec![raw]);
+}
+
+#[test]
+fn placeholders_cannot_hide_real_signatures() {
+    let first = tool_part("echo", "one", json!({}), Some(MISSING_SIGNATURE));
+    let mut sibling = tool_part("echo", "two", json!({}), Some(""));
+    sibling["thought_signature"] = json!("real-sibling");
+    let mut history = vec![first.clone(), sibling];
+    super::normalize_signatures(&mut history, &[0, 1]);
+    assert_eq!(history[0]["thoughtSignature"], "real-sibling");
+    assert!(history[1].get("thought_signature").is_none());
+    let mut accumulator = super::Accumulator::default();
+    let mut queue = VecDeque::new();
+    accumulator
+        .push_parts(
+            &[
+                first,
+                json!({"text": "", "thought_signature":"real-trailing"}),
+            ],
+            &mut queue,
+        )
+        .unwrap();
+    accumulator
+        .finish_into(StopReason::EndTurn, &mut queue)
+        .unwrap();
+    assert!(
+        matches!(queue.pop_front(), Some(Ok(StreamEvent::ToolCall(call))) if call.provider_state.as_ref().unwrap()["thoughtSignature"] == "real-trailing")
+    );
+}
+
+#[tokio::test]
+async fn done_marker_without_official_finish_does_not_release_calls() {
+    let body = chunk(
+        json!([tool_part("echo", "one", json!({}), None)]),
+        None,
+        None,
+    ) + "data: [DONE]\n\n";
+    let provider = provider_with(
+        Arc::new(RecordingTransport::new(vec![Ok(
+            ProviderResponse::mock_sse(body),
+        )])),
+        TEST_KEY,
+        Duration::from_secs(5),
+    );
+    let events = collect(
+        provider
+            .stream(chat_request_with_echo(MODEL))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(matches!(
+        events.as_slice(),
+        [Err(ProviderError::Network(_))]
+    ));
+}
+
+#[test]
+fn continuation_with_matching_id_reuses_name_and_combines_arguments() {
+    let mut a = super::Accumulator::default();
+    let mut queue = VecDeque::new();
+    a.push_parts(
+        &[tool_part("echo", "one", json!({"left":1}), None)],
+        &mut queue,
+    )
+    .unwrap();
+    a.push_parts(
+        &[json!({"functionCall":{"id":"one", "args":{"right":2}}})],
+        &mut queue,
+    )
+    .unwrap();
+    a.finish_into(StopReason::EndTurn, &mut queue).unwrap();
+    let call = first_tool_call(&mut queue);
+    assert_eq!(call.args, json!({"left":1,"right":2}));
+    assert_eq!(
+        call.provider_state.unwrap()["functionCall"]["args"],
+        call.args
+    );
+}
+
+#[test]
+fn truncation_before_arguments_does_not_release_a_zero_argument_call() {
+    let mut a = super::Accumulator::default();
+    let mut queue = VecDeque::new();
+    a.push_parts(&[json!({"functionCall":{"name":"echo"}})], &mut queue)
+        .unwrap();
+    a.finish_into(StopReason::MaxTokens, &mut queue).unwrap();
+    assert_eq!(
+        queue.into_iter().collect::<Vec<_>>(),
+        vec![Ok(StreamEvent::Done(StopReason::MaxTokens))]
+    );
+}
+
+#[tokio::test]
+async fn interrupted_error_body_preserves_known_http_status() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        for line in BufReader::new(&socket).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nshort").unwrap();
+    });
+    let provider = GeminiProvider::connect_with_source(
+        config(format!("http://{address}"), Duration::from_secs(2)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let error = provider.list_models().await.unwrap_err();
+    server.join().unwrap();
+    assert_eq!(error, ProviderError::InvalidKey);
 }

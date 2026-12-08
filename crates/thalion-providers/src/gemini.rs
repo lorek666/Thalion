@@ -6,13 +6,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures::stream::{self, BoxStream, StreamExt};
-use reqwest::{Client, Method, Url};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
+use reqwest::{Client, Method, Request, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thalion_core::provider::{
@@ -23,9 +23,9 @@ use thalion_core::session::{Message, Part, Role};
 use time::OffsetDateTime;
 
 use crate::openai::{
-    ErrorResponse, HttpRequest, HttpTransport, KeySource, KeyringSource, ProviderInitError,
-    ProviderResponse, ReqwestTransport, SecretKey, map_http_error, normalize_base_url,
-    normalized_timeout, retry_after, retryable,
+    ErrorResponse, KeySource, KeyringSource, ProviderInitError, ProviderResponse, SecretKey,
+    classify_reqwest_error, map_http_error, normalize_base_url, normalized_timeout, retry_after,
+    retryable,
 };
 use crate::registry::{CapabilityStore, Vendor, builtin, conservative_default};
 use crate::selfcheck::{
@@ -45,7 +45,20 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 
-static GENERATED_TOOL_CALL: AtomicU64 = AtomicU64::new(1);
+#[async_trait]
+trait GeminiTransport: Send + Sync {
+    async fn send(&self, request: Request) -> Result<ProviderResponse, ProviderError>;
+}
+
+#[async_trait]
+impl GeminiTransport for Client {
+    async fn send(&self, request: Request) -> Result<ProviderResponse, ProviderError> {
+        self.execute(request)
+            .await
+            .map(ProviderResponse::Http)
+            .map_err(classify_reqwest_error)
+    }
+}
 
 /// How to reach the official Gemini API.
 ///
@@ -90,7 +103,7 @@ impl GeminiConfig {
 
 /// An official Gemini `generateContent` endpoint.
 pub struct GeminiProvider {
-    transport: Arc<dyn HttpTransport>,
+    transport: Arc<dyn GeminiTransport>,
     base_url: Url,
     api_key: SecretKey,
     timeout: Duration,
@@ -131,15 +144,15 @@ impl GeminiProvider {
             &config.keyring_account,
             timeout,
             source,
-            Arc::new(ReqwestTransport::new(client)),
+            Arc::new(client),
         )
     }
 
     #[cfg(test)]
-    pub(crate) fn connect_with_source_and_transport(
+    fn connect_with_source_and_transport(
         config: GeminiConfig,
         source: &dyn KeySource,
-        transport: Arc<dyn HttpTransport>,
+        transport: Arc<dyn GeminiTransport>,
     ) -> Result<Self, ProviderInitError> {
         Self::assemble(
             config.base_url,
@@ -157,7 +170,7 @@ impl GeminiProvider {
         keyring_account: &str,
         timeout: Duration,
         source: &dyn KeySource,
-        transport: Arc<dyn HttpTransport>,
+        transport: Arc<dyn GeminiTransport>,
     ) -> Result<Self, ProviderInitError> {
         let base_url = normalize_base_url(&base_url).ok_or(ProviderInitError::BadUrl)?;
         let api_key = source.load(keyring_service, keyring_account)?;
@@ -204,34 +217,32 @@ impl GeminiProvider {
         url
     }
 
-    fn headers(&self, content_type: Option<&str>, accept: &str) -> Vec<(String, String)> {
-        let mut headers = vec![
-            (
-                "x-goog-api-key".to_owned(),
-                self.api_key.expose().to_owned(),
-            ),
-            ("accept".to_owned(), accept.to_owned()),
-        ];
-        if let Some(content_type) = content_type {
-            headers.push(("content-type".to_owned(), content_type.to_owned()));
-        }
-        headers
+    fn http_request(
+        &self,
+        method: Method,
+        url: Url,
+        accept: &'static str,
+    ) -> Result<Request, ProviderError> {
+        let mut request = Request::new(method, url);
+        let mut key =
+            HeaderValue::from_str(self.api_key.expose()).map_err(|_| ProviderError::InvalidKey)?;
+        key.set_sensitive(true);
+        request.headers_mut().insert("x-goog-api-key", key);
+        request
+            .headers_mut()
+            .insert(ACCEPT, HeaderValue::from_static(accept));
+        Ok(request)
     }
 
     async fn fetch_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         let mut url = self.endpoint("models");
         url.query_pairs_mut().append_pair("pageSize", "1000");
-        let request = HttpRequest {
-            method: Method::GET,
-            url,
-            headers: self.headers(None, "application/json"),
-            body: Vec::new(),
-            timeout: Some(self.timeout.min(MODELS_TIMEOUT)),
-        };
+        let mut request = self.http_request(Method::GET, url, "application/json")?;
+        *request.timeout_mut() = Some(self.timeout.min(MODELS_TIMEOUT));
         let response = self.transport.send(request).await?;
         if !response.is_success() {
             let status = response.status();
-            let body = self.read_error_body(response).await?;
+            let body = self.read_error_body(response).await;
             return Err(map_gemini_http_error(status, &body));
         }
         let body = response.text().await?;
@@ -265,22 +276,21 @@ impl GeminiProvider {
         Ok(parsed)
     }
 
-    async fn read_error_body(
-        &self,
-        response: ProviderResponse,
-    ) -> Result<ErrorResponse, ProviderError> {
+    async fn read_error_body(&self, response: ProviderResponse) -> ErrorResponse {
         let mut body = Vec::new();
         let mut chunks = response.byte_stream();
         while let Some(chunk) = chunks.next().await {
-            let chunk = chunk?;
+            let Ok(chunk) = chunk else {
+                return ErrorResponse::parse(&body, self.api_key.expose(), true);
+            };
             let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(body.len());
             if chunk.len() > remaining {
                 body.extend_from_slice(&chunk[..remaining]);
-                return Ok(ErrorResponse::parse(&body, self.api_key.expose(), true));
+                return ErrorResponse::parse(&body, self.api_key.expose(), true);
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(ErrorResponse::parse(&body, self.api_key.expose(), false))
+        ErrorResponse::parse(&body, self.api_key.expose(), false)
     }
 
     async fn open_stream(
@@ -303,20 +313,16 @@ impl GeminiProvider {
         if mode.streaming {
             url.query_pairs_mut().append_pair("alt", "sse");
         }
-        let http_request = HttpRequest {
-            method: Method::POST,
-            url,
-            headers: self.headers(
-                Some("application/json"),
-                if mode.streaming {
-                    "text/event-stream"
-                } else {
-                    "application/json"
-                },
-            ),
-            body,
-            timeout: None,
+        let accept = if mode.streaming {
+            "text/event-stream"
+        } else {
+            "application/json"
         };
+        let mut http_request = self.http_request(Method::POST, url, accept)?;
+        http_request
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        *http_request.body_mut() = Some(body.into());
         let response = self.transport.send(http_request).await?;
         if !response.is_success() {
             let received = OffsetDateTime::now_utc();
@@ -324,7 +330,7 @@ impl GeminiProvider {
             let delay = response
                 .retry_after()
                 .and_then(|value| retry_after(value, received));
-            let body = self.read_error_body(response).await?;
+            let body = self.read_error_body(response).await;
             let error = map_gemini_http_error(status, &body);
             return Err(match &error {
                 ProviderError::Timeout if status == 408 => retryable(error, delay),
@@ -430,7 +436,7 @@ impl GeminiProvider {
                     }
                     None => {
                         if state.blocked || state.finish.is_some() {
-                            if let Err(error) = state.finish_stream(None) {
+                            if let Err(error) = state.finish_stream() {
                                 state.queue.push_back(Err(error));
                             }
                         } else {
@@ -710,40 +716,51 @@ fn replay_part(call: &ToolCall) -> Value {
 }
 
 fn normalize_signatures(parts: &mut [Value], indices: &[usize]) {
-    if indices.is_empty() {
-        return;
-    }
-    let mut signature = None;
-    for index in indices {
-        if signature.is_none() {
-            signature = part_signature(&parts[*index]);
-        }
-    }
-    for (position, index) in indices.iter().enumerate() {
-        let Some(object) = parts[*index].as_object_mut() else {
-            continue;
-        };
-        object.remove("thoughtSignature");
-        object.remove("thought_signature");
-        if position == 0 {
-            object.insert(
-                "thoughtSignature".to_owned(),
-                Value::String(
-                    signature
-                        .clone()
-                        .unwrap_or_else(|| MISSING_SIGNATURE.to_owned()),
-                ),
-            );
-        }
+    let signature = indices
+        .iter()
+        .find_map(|&index| part_signature(&parts[index]))
+        .unwrap_or(MISSING_SIGNATURE)
+        .to_owned();
+    for (position, &index) in indices.iter().enumerate() {
+        set_part_signature(
+            &mut parts[index],
+            (position == 0).then_some(signature.as_str()),
+        );
     }
 }
 
-fn part_signature(part: &Value) -> Option<String> {
-    part.get("thoughtSignature")
-        .or_else(|| part.get("thought_signature"))
-        .and_then(Value::as_str)
-        .filter(|signature| !signature.is_empty())
-        .map(str::to_owned)
+const SIGNATURE_KEYS: [&str; 2] = ["thoughtSignature", "thought_signature"];
+
+fn part_signature(part: &Value) -> Option<&str> {
+    SIGNATURE_KEYS
+        .iter()
+        .filter_map(|key| part.get(*key)?.as_str())
+        .find(|signature| !signature.is_empty() && *signature != MISSING_SIGNATURE)
+}
+
+fn set_part_signature(part: &mut Value, signature: Option<&str>) {
+    let Some(object) = part.as_object_mut() else {
+        return;
+    };
+    // Preserve the spelling of a valid raw signature, including on replay.
+    let keep = signature.and_then(|wanted| {
+        SIGNATURE_KEYS
+            .into_iter()
+            .find(|key| object.get(*key).and_then(Value::as_str) == Some(wanted))
+    });
+    for key in SIGNATURE_KEYS {
+        if Some(key) != keep {
+            object.remove(key);
+        }
+    }
+    if keep.is_none()
+        && let Some(signature) = signature
+    {
+        object.insert(
+            "thoughtSignature".to_owned(),
+            Value::String(signature.to_owned()),
+        );
+    }
 }
 
 fn classify_sse_error(error: EventStreamError<ProviderError>) -> ProviderError {
@@ -796,9 +813,16 @@ pub(crate) fn map_finish_reason(reason: &str) -> StopReason {
     match reason {
         "STOP" => StopReason::EndTurn,
         "MAX_TOKENS" => StopReason::MaxTokens,
-        "SAFETY" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" | "RECITATION" | "IMAGE_SAFETY" => {
-            StopReason::ContentFilter
-        }
+        "SAFETY"
+        | "BLOCKLIST"
+        | "PROHIBITED_CONTENT"
+        | "SPII"
+        | "RECITATION"
+        | "IMAGE_SAFETY"
+        | "IMAGE_PROHIBITED_CONTENT"
+        | "IMAGE_RECITATION"
+        | "ESCALATION"
+        | "PUP_LIMITED_DISABLED" => StopReason::ContentFilter,
         other => StopReason::Other(other.to_owned()),
     }
 }
@@ -859,16 +883,7 @@ fn convert_schema(schema: &Value) -> Result<Value, ProviderError> {
                 }
             }
             "items" => {
-                let items = if let Some(items) = value.as_array() {
-                    let mut converted = Vec::with_capacity(items.len());
-                    for item in items {
-                        converted.push(convert_schema(item)?);
-                    }
-                    Value::Array(converted)
-                } else {
-                    convert_schema(value)?
-                };
-                out.insert("items".to_owned(), items);
+                out.insert("items".to_owned(), convert_schema(value)?);
             }
             "enum" => {
                 if !value.is_array() {
@@ -920,13 +935,6 @@ pub(crate) fn validate_model_id(model: &str) -> Result<(), ProviderError> {
     Ok(())
 }
 
-fn generated_tool_call_id() -> String {
-    format!(
-        "gemini_call_{}",
-        GENERATED_TOOL_CALL.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WireRequest {
@@ -956,6 +964,7 @@ struct WireTool {
 struct WireFunctionDeclaration {
     name: String,
     description: String,
+    #[serde(rename = "parametersJsonSchema")]
     parameters: Value,
 }
 
@@ -1076,12 +1085,7 @@ impl StreamState {
             return Ok(());
         }
         if data.trim() == "[DONE]" {
-            let fallback = if self.accumulator.has_calls() {
-                StopReason::ToolUse
-            } else {
-                StopReason::EndTurn
-            };
-            self.finish_stream(Some(fallback))?;
+            self.finish_stream()?;
             return Ok(());
         }
         let chunk: WireChunk = serde_json::from_str(data).map_err(|_| {
@@ -1119,7 +1123,7 @@ impl StreamState {
         self.queue.push_back(Ok(StreamEvent::Usage(merged)));
     }
 
-    fn finish_stream(&mut self, fallback: Option<StopReason>) -> Result<(), ProviderError> {
+    fn finish_stream(&mut self) -> Result<(), ProviderError> {
         if self.ended {
             return Ok(());
         }
@@ -1127,8 +1131,6 @@ impl StreamState {
             StopReason::ContentFilter
         } else if let Some(finish) = self.finish.as_deref() {
             map_finish_reason(finish)
-        } else if let Some(fallback) = fallback {
-            fallback
         } else {
             return Err(ProviderError::Network(
                 "the response stream had no finish reason".to_owned(),
@@ -1156,10 +1158,6 @@ struct PendingCall {
 }
 
 impl Accumulator {
-    fn has_calls(&self) -> bool {
-        !self.calls.is_empty()
-    }
-
     fn push_parts(
         &mut self,
         parts: &[Value],
@@ -1169,7 +1167,7 @@ impl Accumulator {
             let signature = part_signature(part);
             if let Some(function_call) = part.get("functionCall") {
                 if self.explicit_signature.is_none() {
-                    self.explicit_signature = signature;
+                    self.explicit_signature = signature.map(str::to_owned);
                 }
                 let function_call = function_call.as_object().ok_or_else(|| {
                     ProviderError::Unsupported("a function call was not an object".to_owned())
@@ -1187,8 +1185,7 @@ impl Accumulator {
                 let args = function_call.get("args").cloned();
                 let partial = function_call.get("willContinue").and_then(Value::as_bool)
                     == Some(true)
-                    || function_call.contains_key("partialArgs")
-                    || name.is_none();
+                    || function_call.contains_key("partialArgs");
                 self.upsert(part.clone(), name, args, id, partial);
                 continue;
             }
@@ -1203,7 +1200,7 @@ impl Accumulator {
                 queue.push_back(Ok(StreamEvent::TextDelta(text.to_owned())));
             }
             if signature.is_some() {
-                self.trailing_signature = signature;
+                self.trailing_signature = signature.map(str::to_owned);
             }
         }
         Ok(())
@@ -1254,7 +1251,7 @@ impl Accumulator {
             .take()
             .or(self.trailing_signature.take());
         let mut calls = Vec::new();
-        for (position, call) in std::mem::take(&mut self.calls).into_iter().enumerate() {
+        for call in std::mem::take(&mut self.calls) {
             if blocked {
                 continue;
             }
@@ -1266,7 +1263,12 @@ impl Accumulator {
                     "a function call had no name".to_owned(),
                 ));
             };
-            if call.partial {
+            if call.partial
+                || (truncated
+                    && call.args.as_ref().is_none_or(|args| {
+                        args.is_null() || args.as_object().is_some_and(Map::is_empty)
+                    }))
+            {
                 if truncated {
                     continue;
                 }
@@ -1275,20 +1277,16 @@ impl Accumulator {
                 ));
             }
             let mut raw = call.raw;
-            if let Some(object) = raw.as_object_mut() {
-                object.remove("thoughtSignature");
-                object.remove("thought_signature");
-                if position == 0
-                    && let Some(signature) = signature.as_ref()
-                {
-                    object.insert(
-                        "thoughtSignature".to_owned(),
-                        Value::String(signature.clone()),
-                    );
-                }
-            }
+            set_part_signature(
+                &mut raw,
+                if calls.is_empty() {
+                    signature.as_deref()
+                } else {
+                    None
+                },
+            );
             calls.push(ToolCall {
-                id: call.id.unwrap_or_else(generated_tool_call_id),
+                id: call.id.unwrap_or_else(thalion_core::tool::new_tool_id),
                 name,
                 args: call.args.unwrap_or_else(|| json!({})),
                 provider_state: Some(raw),
