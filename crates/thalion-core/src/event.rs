@@ -64,6 +64,50 @@ pub enum Event {
 }
 
 impl Event {
+    /// The stable JSON tag of this event.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::SessionStarted(_) => "session_started",
+            Self::UserMessage(_) => "user_message",
+            Self::AssistantDelta(_) => "assistant_delta",
+            Self::AssistantMessage(_) => "assistant_message",
+            Self::ToolProposed(_) => "tool_proposed",
+            Self::PermissionDecided(_) => "permission_decided",
+            Self::EffectIntended(_) => "effect_intended",
+            Self::ToolStarted(_) => "tool_started",
+            Self::ToolFinished(_) => "tool_finished",
+            Self::CheckpointCreated(_) => "checkpoint_created",
+            Self::UsageRecorded(_) => "usage_recorded",
+            Self::Compacted(_) => "compacted",
+            Self::LimitReached(_) => "limit_reached",
+            Self::TaskFinished(_) => "task_finished",
+            Self::UndoApplied(_) => "undo_applied",
+            Self::Error(_) => "error",
+        }
+    }
+
+    /// The fields every event carries.
+    pub fn meta(&self) -> &EventMeta {
+        match self {
+            Self::SessionStarted(event) => &event.meta,
+            Self::UserMessage(event) => &event.meta,
+            Self::AssistantDelta(event) => &event.meta,
+            Self::AssistantMessage(event) => &event.meta,
+            Self::ToolProposed(event) => &event.meta,
+            Self::PermissionDecided(event) => &event.meta,
+            Self::EffectIntended(event) => &event.meta,
+            Self::ToolStarted(event) => &event.meta,
+            Self::ToolFinished(event) => &event.meta,
+            Self::CheckpointCreated(event) => &event.meta,
+            Self::UsageRecorded(event) => &event.meta,
+            Self::Compacted(event) => &event.meta,
+            Self::LimitReached(event) => &event.meta,
+            Self::TaskFinished(event) => &event.meta,
+            Self::UndoApplied(event) => &event.meta,
+            Self::Error(event) => &event.meta,
+        }
+    }
+
     pub(crate) fn set_payload_version(&mut self) {
         let version = if matches!(self, Self::UsageRecorded(_)) {
             USAGE_RECORDED_VERSION
@@ -73,7 +117,7 @@ impl Event {
         self.meta_mut().v = version;
     }
 
-    fn meta_mut(&mut self) -> &mut EventMeta {
+    pub(crate) fn meta_mut(&mut self) -> &mut EventMeta {
         match self {
             Self::SessionStarted(event) => &mut event.meta,
             Self::UserMessage(event) => &mut event.meta,

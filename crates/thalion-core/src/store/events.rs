@@ -1,0 +1,164 @@
+//! The one durable event write path.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde_json::Value;
+use time::format_description::well_known::Rfc3339;
+
+use super::{Store, StoreError};
+use crate::event::Event;
+use crate::telemetry::redact;
+
+impl Store {
+    /// Append one event and assign its session sequence number.
+    ///
+    /// `assistant_delta` is streamed to the UI only and returns `None`. Every
+    /// other event is stored with the whole event JSON in `payload_json`.
+    pub fn append_event(&mut self, mut event: Event) -> Result<Option<Event>, StoreError> {
+        if matches!(event, Event::AssistantDelta(_)) {
+            return Ok(None);
+        }
+        event.set_payload_version();
+        if let Event::SessionStarted(started) = &mut event {
+            started.meta.task_id = None;
+        }
+
+        let workspace = match &event {
+            Event::SessionStarted(started) => started.workspace.clone(),
+            _ => self.session_workspace(&event.meta().session_id)?,
+        };
+        if let Event::ToolProposed(proposed) = &mut event {
+            proposed.args = redact_args(&proposed.args, &workspace);
+        }
+
+        let session_id = event.meta().session_id.clone();
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let next_seq: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?1",
+            params![session_id.as_str()],
+            |row| row.get(0),
+        )?;
+        let seq = u64::try_from(next_seq).map_err(|_| StoreError::SequenceOverflow)?;
+        event.meta_mut().seq = seq;
+
+        let payload_json = event_json_line(&event)?;
+        let meta = event.meta();
+        let ts = meta.ts.format(&Rfc3339)?;
+        transaction.execute(
+            "INSERT INTO events (id, session_id, task_id, seq, type, payload_json, ts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                meta.id.to_string(),
+                meta.session_id.as_str(),
+                meta.task_id.as_deref(),
+                next_seq,
+                event.kind(),
+                payload_json.as_str(),
+                ts.as_str(),
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Read a session's events in sequence order.
+    pub fn events(&self, session_id: &str) -> Result<Vec<Event>, StoreError> {
+        let lines = self.event_lines(session_id)?;
+        let mut events = Vec::with_capacity(lines.len());
+        for line in lines {
+            events.push(serde_json::from_str(&line)?);
+        }
+        Ok(events)
+    }
+
+    /// Read one event by ID.
+    pub fn event(&self, id: &str) -> Result<Option<Event>, StoreError> {
+        let payload = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM events WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        payload
+            .map(|json| serde_json::from_str(&json).map_err(StoreError::from))
+            .transpose()
+    }
+
+    /// Every stored JSON line of a session, oldest first.
+    pub fn event_lines(&self, session_id: &str) -> Result<Vec<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT payload_json FROM events WHERE session_id = ?1 ORDER BY seq")?;
+        let rows = statement.query_map(params![session_id], |row| row.get::<_, String>(0))?;
+        let mut lines = Vec::new();
+        for row in rows {
+            lines.push(row?);
+        }
+        Ok(lines)
+    }
+
+    /// A session's events as JSONL, read from the exact stored lines.
+    pub fn events_jsonl(&self, session_id: &str) -> Result<String, StoreError> {
+        let mut output = String::new();
+        for line in self.event_lines(session_id)? {
+            output.push_str(&line);
+            output.push('\n');
+        }
+        Ok(output)
+    }
+
+    fn session_workspace(&self, session_id: &str) -> Result<PathBuf, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT workspace FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(PathBuf::from)
+            .ok_or_else(|| StoreError::SessionNotFound(session_id.to_owned()))
+    }
+}
+
+/// Serialize one event to the canonical single-line JSON.
+pub fn event_json_line(event: &Event) -> Result<String, StoreError> {
+    serde_json::to_string(event).map_err(StoreError::from)
+}
+
+/// Serialize events as `events.jsonl` using the same canonical function.
+pub fn events_to_jsonl(events: &[Event]) -> Result<String, StoreError> {
+    let mut output = String::new();
+    for event in events {
+        output.push_str(&event_json_line(event)?);
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+/// Redact every string in tool arguments before the event reaches SQLite.
+pub fn redact_args(value: &Value, workspace: &Path) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact(text, workspace)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_args(item, workspace))
+                .collect(),
+        ),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), redact_args(value, workspace)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

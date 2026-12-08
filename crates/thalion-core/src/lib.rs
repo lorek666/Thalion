@@ -9,5 +9,6 @@ pub mod event;
 pub mod permission;
 pub mod provider;
 pub mod session;
+pub mod store;
 pub mod telemetry;
 pub mod tool;
