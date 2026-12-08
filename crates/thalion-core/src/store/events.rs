@@ -1,5 +1,6 @@
 //! The one durable event write path.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -15,53 +16,71 @@ impl Store {
     ///
     /// `assistant_delta` is streamed to the UI only and returns `None`. Every
     /// other event is stored with the whole event JSON in `payload_json`.
-    pub fn append_event(&mut self, mut event: Event) -> Result<Option<Event>, StoreError> {
-        if matches!(event, Event::AssistantDelta(_)) {
-            return Ok(None);
-        }
-        event.set_payload_version();
-        if let Event::SessionStarted(started) = &mut event {
-            started.meta.task_id = None;
+    pub fn append_event(&mut self, event: Event) -> Result<Option<Event>, StoreError> {
+        Ok(self.append_events([event])?.pop())
+    }
+
+    /// Commit a batch atomically and return its durable events in input order.
+    /// Sequence numbers are assigned per session. UI-only deltas are skipped.
+    pub fn append_events(
+        &mut self,
+        events: impl IntoIterator<Item = Event>,
+    ) -> Result<Vec<Event>, StoreError> {
+        let mut durable: Vec<_> = events
+            .into_iter()
+            .filter(|event| !matches!(event, Event::AssistantDelta(_)))
+            .collect();
+        if durable.is_empty() {
+            return Ok(durable);
         }
 
-        let workspace = match &event {
-            Event::SessionStarted(started) => started.workspace.clone(),
-            _ => self.session_workspace(&event.meta().session_id)?,
-        };
-        if let Event::ToolProposed(proposed) = &mut event {
-            proposed.args = redact_args(&proposed.args, &workspace);
-        }
-
-        let session_id = event.meta().session_id.clone();
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let next_seq: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?1",
-            params![session_id.as_str()],
-            |row| row.get(0),
-        )?;
-        let seq = u64::try_from(next_seq).map_err(|_| StoreError::SequenceOverflow)?;
-        event.meta_mut().seq = seq;
-
-        let payload_json = event_json_line(&event)?;
-        let meta = event.meta();
-        let ts = meta.ts.format(&Rfc3339)?;
-        transaction.execute(
-            "INSERT INTO events (id, session_id, task_id, seq, type, payload_json, ts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                meta.id.to_string(),
-                meta.session_id.as_str(),
-                meta.task_id.as_deref(),
-                next_seq,
-                event.kind(),
-                payload_json.as_str(),
-                ts.as_str(),
-            ],
-        )?;
+        let mut last_sequence = HashMap::new();
+        for event in &mut durable {
+            if let Event::SessionStarted(started) = event {
+                started.meta.task_id = None;
+            } else {
+                let workspace = session_workspace(&transaction, &event.meta().session_id)?;
+                if let Event::ToolProposed(proposed) = event {
+                    proposed.args = redact_args(&proposed.args, &workspace);
+                }
+            }
+            let session_id = &event.meta().session_id;
+            let previous: i64 = match last_sequence.get(session_id) {
+                Some(seq) => *seq,
+                None => transaction.query_row(
+                    "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1",
+                    [session_id],
+                    |row| row.get(0),
+                )?,
+            };
+            let next_seq = previous
+                .checked_add(1)
+                .ok_or(StoreError::SequenceOverflow)?;
+            last_sequence.insert(session_id.clone(), next_seq);
+            event.meta_mut().seq =
+                u64::try_from(next_seq).map_err(|_| StoreError::SequenceOverflow)?;
+            let payload_json = event_json_line(event)?;
+            let meta = event.meta();
+            let ts = meta.ts.format(&Rfc3339)?;
+            transaction.execute(
+                "INSERT INTO events (id, session_id, task_id, seq, type, payload_json, ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    meta.id.to_string(),
+                    meta.session_id.as_str(),
+                    meta.task_id.as_deref(),
+                    next_seq,
+                    event.kind(),
+                    payload_json.as_str(),
+                    ts.as_str(),
+                ],
+            )?;
+        }
         transaction.commit()?;
-        Ok(Some(event))
+        Ok(durable)
     }
 
     /// Read a session's events in sequence order.
@@ -111,18 +130,17 @@ impl Store {
         }
         Ok(output)
     }
+}
 
-    fn session_workspace(&self, session_id: &str) -> Result<PathBuf, StoreError> {
-        self.conn
-            .query_row(
-                "SELECT workspace FROM sessions WHERE id = ?1",
-                params![session_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .map(PathBuf::from)
-            .ok_or_else(|| StoreError::SessionNotFound(session_id.to_owned()))
-    }
+fn session_workspace(conn: &rusqlite::Connection, session_id: &str) -> Result<PathBuf, StoreError> {
+    conn.query_row(
+        "SELECT workspace FROM sessions WHERE id = ?1",
+        params![session_id],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()?
+    .map(PathBuf::from)
+    .ok_or_else(|| StoreError::SessionNotFound(session_id.to_owned()))
 }
 
 /// Serialize one event to the canonical single-line JSON.

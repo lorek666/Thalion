@@ -235,6 +235,109 @@ fn every_durable_event_round_trips_and_delta_is_skipped() {
 }
 
 #[test]
+fn append_preserves_incoming_payload_versions() {
+    let (_directory, mut store) = store_with_session();
+    let mut usage = one_of_each_event()
+        .into_iter()
+        .map(|(_, event)| event)
+        .find(|event| matches!(event, Event::UsageRecorded(_)))
+        .expect("usage fixture");
+    usage.meta_mut().v = 1;
+    let mut message = user_message(20, "versioned");
+    message.meta_mut().v = 7;
+    for event in [usage, message] {
+        store.append_event(event).expect("append");
+    }
+    let read = store.events(SESSION).expect("read stored versions");
+    let versions: Vec<_> = read.iter().map(|event| event.meta().v).collect();
+    assert_eq!(versions, [1, 7]);
+}
+
+#[test]
+fn batch_append_orders_durable_events_per_session() {
+    let (_directory, mut store) = store_with_session();
+    store.append_event(user_message(1, "prior")).expect("seed");
+    store
+        .upsert_session(&session_record("other", WORKSPACE))
+        .expect("other session");
+    let mut other = user_message(3, "other session");
+    other.meta_mut().session_id = "other".to_owned();
+    let delta = Event::AssistantDelta(AssistantDelta {
+        text: "stream".to_owned(),
+        meta: meta(SESSION, 5),
+    });
+    let batch = [
+        user_message(2, "first"),
+        delta,
+        other,
+        user_message(4, "last"),
+    ];
+    let stored = store.append_events(batch).expect("append batch");
+    let ids_and_seqs: Vec<_> = stored.iter().map(|e| (e.meta().id, e.meta().seq)).collect();
+    assert_eq!(
+        ids_and_seqs,
+        [
+            (meta(SESSION, 2).id, 2),
+            (meta("other", 3).id, 1),
+            (meta(SESSION, 4).id, 3)
+        ]
+    );
+    assert_eq!(
+        store.events("other").expect("other events"),
+        [stored[1].clone()]
+    );
+    let session = store.events(SESSION).expect("session events");
+    assert_eq!(session[1..], [stored[0].clone(), stored[2].clone()]);
+}
+
+#[tokio::test]
+async fn batch_append_failure_rolls_back_rows_and_sequence_numbers() {
+    let (directory, mut seed) = store_with_session();
+    let prior = seed
+        .append_event(user_message(1, "prior"))
+        .expect("seed")
+        .expect("durable");
+    drop(seed);
+    let store = AsyncStore::open_at(directory.path().to_owned())
+        .await
+        .expect("open");
+    let batch = vec![user_message(2, "would be first"), prior.clone()];
+    assert!(
+        matches!(store.append_events(batch).await, Err(crate::store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _))) if e.code == rusqlite::ErrorCode::ConstraintViolation)
+    );
+    assert_eq!(
+        store.events(SESSION.to_owned()).await.expect("events"),
+        [prior]
+    );
+    let retry = store
+        .append_event(user_message(2, "retry"))
+        .await
+        .expect("retry")
+        .expect("stored");
+    assert_eq!(retry.meta().seq, 2);
+}
+
+#[test]
+fn batch_append_skips_the_write_lock_when_nothing_is_durable() {
+    let (_directory, mut store) = store_with_session();
+    let writer = Connection::open(store.path()).expect("second connection");
+    writer
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("acquire write lock");
+    store
+        .conn
+        .busy_timeout(std::time::Duration::ZERO)
+        .expect("fail immediately on contention");
+    let delta = Event::AssistantDelta(AssistantDelta {
+        text: "stream".to_owned(),
+        meta: meta(SESSION, 5),
+    });
+    assert!(store.append_events([]).expect("empty batch").is_empty());
+    assert!(store.append_events([delta]).expect("delta only").is_empty());
+    assert!(store.events(SESSION).expect("session events").is_empty());
+}
+
+#[test]
 fn session_started_never_keeps_a_task_id() {
     let (_directory, mut store) = store_with_session();
     let mut start_meta = meta(SESSION, 1);

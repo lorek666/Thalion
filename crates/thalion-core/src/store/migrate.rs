@@ -42,23 +42,14 @@ pub(crate) fn migrate_to(conn: &mut Connection, target: u32) -> Result<(), Store
            applied_at TEXT NOT NULL
          );",
     )?;
-    let current = current_version(conn)?;
-    if current > LATEST_VERSION {
-        return Err(StoreError::FutureSchema {
-            found: current,
-            supported: LATEST_VERSION,
-        });
-    }
-    if target <= current {
-        return Ok(());
-    }
+    let current = check_current_version(conn, target)?;
 
     for migration in MIGRATIONS
         .iter()
         .filter(|migration| migration.version > current && migration.version <= target)
     {
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let already = current_version(&transaction)?;
+        let already = check_current_version(&transaction, target)?;
         if already >= migration.version {
             transaction.commit()?;
             continue;
@@ -74,13 +65,26 @@ pub(crate) fn migrate_to(conn: &mut Connection, target: u32) -> Result<(), Store
     Ok(())
 }
 
-fn current_version(conn: &Connection) -> Result<u32, StoreError> {
+fn check_current_version(conn: &Connection, target: u32) -> Result<u32, StoreError> {
     let version: i64 = conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
         [],
         |row| row.get(0),
     )?;
-    Ok(u32::try_from(version).unwrap_or(u32::MAX))
+    let current = u32::try_from(version).unwrap_or(u32::MAX);
+    if current > LATEST_VERSION {
+        return Err(StoreError::FutureSchema {
+            found: current,
+            supported: LATEST_VERSION,
+        });
+    }
+    if target < current {
+        return Err(StoreError::SchemaDowngrade {
+            requested: target,
+            current,
+        });
+    }
+    Ok(current)
 }
 
 const V1_SQL: &str = r#"

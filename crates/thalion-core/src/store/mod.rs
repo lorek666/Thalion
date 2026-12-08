@@ -42,6 +42,8 @@ pub enum StoreError {
     Timestamp(#[from] time::error::Format),
     #[error("schema version {found} is newer than supported {supported}")]
     FutureSchema { found: u32, supported: u32 },
+    #[error("schema downgrade from {current} to {requested} is not supported")]
+    SchemaDowngrade { requested: u32, current: u32 },
     #[error("sqlite did not enable WAL mode (got `{0}`)")]
     WalUnavailable(String),
     #[error("session `{0}` does not exist")]
@@ -388,6 +390,11 @@ impl AsyncStore {
     /// Append one durable event; `assistant_delta` is not stored.
     pub async fn append_event(&self, event: Event) -> Result<Option<Event>, StoreError> {
         self.run(move |store| store.append_event(event)).await
+    }
+
+    /// Append durable events in one blocking-pool transaction.
+    pub async fn append_events(&self, events: Vec<Event>) -> Result<Vec<Event>, StoreError> {
+        self.run(move |store| store.append_events(events)).await
     }
 
     /// Read a session's events in sequence order.

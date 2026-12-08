@@ -102,6 +102,27 @@ fn a_future_schema_is_refused() {
 }
 
 #[test]
+fn a_schema_downgrade_is_refused() {
+    let directory = tempdir().expect("temporary directory");
+    let mut conn = Connection::open(directory.path().join(DATABASE_FILE)).expect("open");
+    migrate_to(&mut conn, LATEST_VERSION).expect("migrate latest");
+    let result = migrate_to(&mut conn, LATEST_VERSION - 1);
+    assert!(
+        matches!(result, Err(StoreError::SchemaDowngrade { requested, current }) if requested == LATEST_VERSION - 1 && current == LATEST_VERSION)
+    );
+    assert_eq!(version(&conn), LATEST_VERSION);
+    assert!(table_exists(&conn, "tasks"));
+    migrate_to(&mut conn, LATEST_VERSION).expect("same version remains valid");
+    assert!(matches!(
+        migrate_to(&mut conn, 99),
+        Err(StoreError::FutureSchema {
+            found: 99,
+            supported: LATEST_VERSION
+        })
+    ));
+}
+
+#[test]
 fn schema_migrations_are_recorded_once_and_in_order() {
     let directory = tempdir().expect("temporary directory");
     let store = Store::open_at(directory.path()).expect("store opens");
