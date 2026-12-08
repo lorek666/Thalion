@@ -142,6 +142,7 @@ pub struct TaskRecord {
 pub struct Store {
     pub(crate) conn: Connection,
     path: PathBuf,
+    active_lock: fs::File,
 }
 
 impl Store {
@@ -150,16 +151,34 @@ impl Store {
         Self::open_at(thalion_home())
     }
 
-    /// Open `home/thalion.db`, migrate it, and finish any interrupted task.
+    /// Open `home/thalion.db`. The first live connection recovers interrupted tasks.
     pub fn open_at(home: impl AsRef<Path>) -> Result<Self, StoreError> {
         let home = home.as_ref();
         fs::create_dir_all(home)?;
+        // Serialize opens, including the transition to a shared lifetime lock.
+        // Both locks are released by the OS even when the process is killed.
+        let opening = open_lock_file(&home.join("thalion.db.open.lock"))?;
+        opening.lock()?;
+        let active = open_lock_file(&home.join("thalion.db.active.lock"))?;
+        let first_connection = match active.try_lock() {
+            Ok(()) => true,
+            Err(fs::TryLockError::WouldBlock) => false,
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        };
         let path = home.join(DATABASE_FILE);
         let mut conn = Connection::open(&path)?;
         configure(&conn)?;
         migrate::migrate(&mut conn)?;
-        let store = Self { conn, path };
-        store.recover_running_tasks(OffsetDateTime::now_utc())?;
+        let store = Self {
+            conn,
+            path,
+            active_lock: active,
+        };
+        if first_connection {
+            store.recover_running_tasks(OffsetDateTime::now_utc())?;
+            store.active_lock.unlock()?;
+        }
+        store.active_lock.lock_shared()?;
         Ok(store)
     }
 
@@ -339,6 +358,15 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> 
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
     })
+}
+
+fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
 }
 
 fn configure(conn: &Connection) -> Result<(), StoreError> {

@@ -102,6 +102,31 @@ fn a_running_task_is_marked_interrupted_after_reopen() {
 }
 
 #[test]
+fn opening_another_connection_preserves_live_tasks_until_all_stores_close() {
+    let directory = tempdir().expect("temporary directory");
+    let first = Store::open_at(directory.path()).expect("first store");
+    first
+        .upsert_session(&session_record(SESSION, "/workspace"))
+        .expect("session");
+    let task = task_record(SESSION);
+    first.insert_task(&task).expect("running task");
+    let second = Store::open_at(directory.path()).expect("second store");
+    assert_eq!(second.task(TASK).expect("read"), Some(task.clone()));
+    drop(first);
+    let third = Store::open_at(directory.path()).expect("third store");
+    assert_eq!(third.task(TASK).expect("read"), Some(task));
+    drop(second);
+    drop(third);
+    let restarted = Store::open_at(directory.path()).expect("restart");
+    let recovered = restarted.task(TASK).expect("read").expect("task");
+    assert_eq!(recovered.status, TaskStatus::Error);
+    assert_eq!(
+        recovered.outcome_detail.as_deref(),
+        Some("interrupted_by_crash")
+    );
+}
+
+#[test]
 fn invalid_task_and_job_statuses_are_rejected_by_check() {
     let directory = tempdir().expect("temporary directory");
     let store = Store::open_at(directory.path()).expect("store opens");
