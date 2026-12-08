@@ -8,7 +8,7 @@ use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 
 use super::{Store, StoreError};
-use crate::event::Event;
+use crate::event::{Event, project_tool_proposed_state};
 use crate::telemetry::redact;
 
 impl Store {
@@ -42,6 +42,7 @@ impl Store {
             if let Event::SessionStarted(started) = event {
                 started.meta.task_id = None;
             } else {
+                project_tool_proposed_state(event);
                 let workspace = session_workspace(&transaction, &event.meta().session_id)?;
                 if let Event::ToolProposed(proposed) = event {
                     proposed.args = redact_args(&proposed.args, &workspace);
@@ -85,10 +86,12 @@ impl Store {
 
     /// Read a session's events in sequence order.
     pub fn events(&self, session_id: &str) -> Result<Vec<Event>, StoreError> {
-        let lines = self.event_lines(session_id)?;
+        let lines = self.stored_event_lines(session_id)?;
         let mut events = Vec::with_capacity(lines.len());
         for line in lines {
-            events.push(serde_json::from_str(&line)?);
+            let mut event = serde_json::from_str(&line)?;
+            project_tool_proposed_state(&mut event);
+            events.push(event);
         }
         Ok(events)
     }
@@ -104,12 +107,23 @@ impl Store {
             )
             .optional()?;
         payload
-            .map(|json| serde_json::from_str(&json).map_err(StoreError::from))
+            .map(|json| {
+                let mut event = serde_json::from_str(&json)?;
+                project_tool_proposed_state(&mut event);
+                Ok(event)
+            })
             .transpose()
     }
 
-    /// Every stored JSON line of a session, oldest first.
+    /// Every projected JSON line of a session, oldest first.
     pub fn event_lines(&self, session_id: &str) -> Result<Vec<String>, StoreError> {
+        self.events(session_id)?
+            .iter()
+            .map(event_json_line)
+            .collect()
+    }
+
+    fn stored_event_lines(&self, session_id: &str) -> Result<Vec<String>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT payload_json FROM events WHERE session_id = ?1 ORDER BY seq")?;

@@ -386,6 +386,60 @@ fn tool_proposed_arguments_are_redacted_before_storage() {
 }
 
 #[test]
+fn legacy_tool_proposed_exports_drop_raw_arguments_and_keep_signatures() {
+    let (_directory, store) = store_with_session();
+    let body = "legacy-private-file-body-b982";
+    let signature = "legacy-signature-a810";
+    let raw = serde_json::to_string(&json!({
+        "type": "tool_proposed",
+        "tool_call_id": CALL,
+        "tool": "write_file",
+        "step": 1,
+        "args": null,
+        "provider_state": {
+            "functionCall": {
+                "name": "write_file",
+                "args": { "content": body }
+            },
+            "thoughtSignature": signature
+        },
+        "v": 1,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "session_id": SESSION,
+        "task_id": TASK,
+        "ts": "2026-12-08T00:00:00Z",
+        "seq": 1
+    }))
+    .expect("legacy event serializes");
+    store
+        .conn
+        .execute(
+            "INSERT INTO events (id, session_id, task_id, seq, type, payload_json, ts)
+             VALUES (?1, ?2, ?3, 1, 'tool_proposed', ?4, '2026-12-08T00:00:00Z')",
+            rusqlite::params!["01ARZ3NDEKTSV4RRFFQ69G5FAV", SESSION, TASK, raw],
+        )
+        .expect("seed a legacy event row");
+
+    let events = store.events(SESSION).expect("read events");
+    let lines = store.event_lines(SESSION).expect("read event lines");
+    let jsonl = store.events_jsonl(SESSION).expect("export event JSONL");
+    for output in [
+        serde_json::to_string(&events).expect("serialize read events"),
+        lines.join("\n"),
+        jsonl,
+    ] {
+        assert!(
+            !output.contains(body),
+            "legacy event export leaked body: {output}"
+        );
+        assert!(
+            output.contains(signature),
+            "legacy event export lost signature: {output}"
+        );
+    }
+}
+
+#[test]
 fn seq_starts_at_one_and_is_allocated_per_session() {
     let (_directory, mut store) = store_with_session();
     let mut seqs = Vec::new();

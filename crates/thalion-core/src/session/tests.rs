@@ -65,6 +65,34 @@ fn provider_state_survives_a_message_round_trip() {
 }
 
 #[test]
+fn provider_state_message_round_trip_keeps_the_complete_raw_part() {
+    let body = "complete-private-file-body-61e85a";
+    let signature = "signature-exact-cf2381";
+    let history = vec![Message {
+        role: Role::Assistant,
+        parts: vec![Part::ToolCall(ToolCall {
+            id: "call-1".to_owned(),
+            name: "write_file".to_owned(),
+            args: json!({ "path": "notes.txt", "content": body }),
+            provider_state: Some(json!({
+                "functionCall": {
+                    "name": "write_file",
+                    "args": { "path": "notes.txt", "content": body }
+                },
+                "thoughtSignature": signature
+            })),
+        })],
+        interrupted: false,
+    }];
+
+    let encoded = serde_json::to_string(&history).expect("message history serializes");
+    assert!(encoded.contains(body));
+    assert!(encoded.contains(signature));
+    let decoded: Vec<Message> = serde_json::from_str(&encoded).expect("history deserializes");
+    assert_eq!(decoded, history);
+}
+
+#[test]
 fn old_messages_without_provider_state_read_as_none() {
     let raw = r#"[{"role":"assistant","parts":[{"tool_call":{"id":"call-1","name":"echo","args":{}}}],"interrupted":false}]"#;
     let history: Vec<Message> = serde_json::from_str(raw).expect("an old message deserializes");
