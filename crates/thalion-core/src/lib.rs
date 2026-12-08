@@ -4,6 +4,7 @@
 
 pub mod agent;
 
+pub mod context;
 pub mod event;
 pub mod permission;
 pub mod provider;
