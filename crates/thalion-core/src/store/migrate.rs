@@ -12,7 +12,7 @@ pub(crate) struct Migration {
 }
 
 /// The current schema version. Migrations only move forward.
-pub const LATEST_VERSION: u32 = 2;
+pub const LATEST_VERSION: u32 = 3;
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -22,6 +22,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 2,
         sql: V2_SQL,
+    },
+    Migration {
+        version: 3,
+        sql: V3_SQL,
     },
 ];
 
@@ -130,6 +134,24 @@ CREATE TABLE tasks (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES ses
     ('running','completed','limit_reached','cancelled','truncated','error')),
   outcome_detail TEXT, steps INTEGER NOT NULL DEFAULT 0,
   started_at TEXT NOT NULL, finished_at TEXT);
+"#;
+
+// Keep row IDs so the public session projection retains its existing order.
+const V3_SQL: &str = r#"
+CREATE TABLE tool_calls_v3 (id TEXT NOT NULL, session_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  tool TEXT NOT NULL, args_json TEXT NOT NULL, provider_state_json TEXT,
+  decision TEXT NOT NULL, status TEXT NOT NULL,
+  result_kind TEXT, artifact_path TEXT, started_at TEXT, finished_at TEXT, error TEXT,
+  PRIMARY KEY (session_id, id));
+INSERT INTO tool_calls_v3
+  (rowid, id, session_id, task_id, tool, args_json, provider_state_json, decision, status,
+   result_kind, artifact_path, started_at, finished_at, error)
+SELECT rowid, id, session_id, task_id, tool, args_json, provider_state_json, decision, status,
+       result_kind, artifact_path, started_at, finished_at, error
+FROM tool_calls;
+
+DROP TABLE tool_calls;
+ALTER TABLE tool_calls_v3 RENAME TO tool_calls;
 "#;
 
 #[cfg(test)]

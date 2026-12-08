@@ -229,7 +229,7 @@ fn restart_restores_identical_history_and_matching_ids() {
     assert_eq!(assistant_event_id, before[1].id);
 
     let record = reopened
-        .tool_call("call-1")
+        .tool_call(SESSION, "call-1")
         .expect("tool read")
         .expect("tool row");
     assert_eq!(record.task_id, TASK);
@@ -281,6 +281,9 @@ fn a_crash_between_call_and_result_is_repaired_once_without_side_effects() {
     for event in [proposal(&call), allow(), started()] {
         store.append_event(event).expect("event");
     }
+    store
+        .sync_tool_calls(SESSION)
+        .expect("sync before the crash");
     std::fs::write(&output, "side effect already happened")
         .expect("simulate a completed side effect before the crash");
     drop(store);
@@ -314,10 +317,11 @@ fn a_crash_between_call_and_result_is_repaired_once_without_side_effects() {
     );
 
     let record = reopened
-        .tool_call("call-1")
+        .tool_call(SESSION, "call-1")
         .expect("tool read")
         .expect("tool row");
     assert_eq!(record.status, "unknown");
+    assert_eq!(record.decision, "allow");
     assert_eq!(record.error.as_deref(), Some("result_unknown"));
     assert!(record.finished_at.is_some());
 
@@ -331,6 +335,136 @@ fn a_crash_between_call_and_result_is_repaired_once_without_side_effects() {
         "side effect already happened",
         "idempotent resume must not replay the write"
     );
+}
+
+#[test]
+fn file_edit_bodies_stay_in_private_history() {
+    let (home, _workspace, mut store) = setup();
+    let args = json!({
+        "path": "notes.txt",
+        "old_string": "First garden notes for autumn.",
+        "new_string": "Updated garden notes for autumn.",
+        "replace_all": true
+    });
+    let call = ToolCall {
+        id: "call-1".to_owned(),
+        name: "edit_file".to_owned(),
+        args: args.clone(),
+        provider_state: Some(json!({
+            "functionCall": {
+                "name": "edit_file",
+                "id": "call-1",
+                "args": args,
+                "partialArgs": [{
+                    "jsonPath": "$.new_string",
+                    "stringValue": "Revised autumn notes."
+                }],
+                "willContinue": false
+            },
+            "thoughtSignature": "fixture-signature",
+            "partMetadata": { "source": "Ordinary local note." }
+        })),
+    };
+    let expected_args = json!({ "path": "notes.txt", "replace_all": true });
+    let expected_state = json!({
+        "functionCall": { "name": "edit_file", "id": "call-1" },
+        "thoughtSignature": "fixture-signature"
+    });
+    let (user, assistant) = append_call_messages(&mut store, &call);
+    let mut task = task_record(SESSION);
+    task.user_message_id = user.id;
+    store.insert_task(&task).expect("task");
+
+    let mut event = proposal(&call);
+    let Event::ToolProposed(proposed) = &mut event else {
+        unreachable!("expected a tool proposal");
+    };
+    proposed.args = call.args.clone();
+    let line = crate::store::event_json_line(&event).expect("export raw proposal");
+    let exported: serde_json::Value = serde_json::from_str(&line).expect("decode exported event");
+    assert_eq!(exported["args"], expected_args);
+    assert_eq!(exported["provider_state"], expected_state);
+    for event in [event, allow(), started(), finished(), task_finished()] {
+        store.append_event(event).expect("event");
+    }
+    store
+        .append_message(
+            SESSION,
+            NewMessage::new("cw-1", tool_message("call-1", "edited", false), timestamp()),
+        )
+        .expect("tool result");
+    store
+        .finish_task(TASK, TaskStatus::Completed, None, 1, "2026-12-08T00:00:10Z")
+        .expect("finish task");
+    drop(store);
+
+    let mut reopened = Store::open_at(home.path()).expect("reopen");
+    let report = reopened
+        .resume_session(SESSION, timestamp())
+        .expect("restore history");
+    assert_eq!(report.messages[1], assistant);
+    assert!(report.appended_results.is_empty());
+
+    let event_json: String = reopened
+        .conn
+        .query_row(
+            "SELECT payload_json FROM events WHERE session_id = ?1 AND type = 'tool_proposed'",
+            [SESSION],
+            |row| row.get(0),
+        )
+        .expect("stored event payload");
+    let stored_event: serde_json::Value =
+        serde_json::from_str(&event_json).expect("decode stored event");
+    assert_eq!(stored_event["args"], expected_args);
+    assert_eq!(stored_event["provider_state"], expected_state);
+
+    let (args_json, state_json): (String, String) = reopened
+        .conn
+        .query_row(
+            "SELECT args_json, provider_state_json FROM tool_calls WHERE session_id = ?1 AND id = ?2",
+            [SESSION, "call-1"],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read tool call projection");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&args_json).expect("decode projected args"),
+        expected_args
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&state_json).expect("decode projected state"),
+        expected_state
+    );
+}
+
+#[test]
+fn a_crash_before_permission_does_not_record_an_allow() {
+    let (home, _workspace, mut store) = setup();
+    let call = ToolCall {
+        id: "call-1".to_owned(),
+        name: "read_file".to_owned(),
+        args: json!({ "path": "notes.txt" }),
+        provider_state: None,
+    };
+    let (user, _assistant) = append_call_messages(&mut store, &call);
+    let mut task = task_record(SESSION);
+    task.user_message_id = user.id;
+    store.insert_task(&task).expect("running task");
+    store.append_event(proposal(&call)).expect("proposal");
+    drop(store);
+
+    let mut reopened = Store::open_at(home.path()).expect("reopen");
+    let report = reopened
+        .resume_session(SESSION, timestamp())
+        .expect("resume");
+    assert_eq!(report.appended_results.len(), 1);
+
+    let record = reopened
+        .tool_call(SESSION, "call-1")
+        .expect("read")
+        .expect("row");
+    assert_eq!(record.status, "unknown");
+    assert_eq!(record.decision, "pending");
+    assert_eq!(record.started_at, None);
 }
 
 #[test]
@@ -363,6 +497,117 @@ fn a_result_without_a_call_is_rejected() {
     ));
 }
 
+#[tokio::test]
+async fn the_same_provider_call_id_resumes_independently_in_two_sessions() {
+    let (home, workspace, mut store) = setup();
+    let other_session = "session-2";
+    store
+        .upsert_session(&session_record(
+            other_session,
+            workspace.path().to_str().expect("workspace path"),
+        ))
+        .expect("second session");
+    let sessions = [
+        (SESSION, TASK, "first.txt", 10_u64),
+        (other_session, "task-2", "second.txt", 20_u64),
+    ];
+    for (session_id, task_id, path, first_index) in sessions {
+        let scope = |mut event: Event, index: u64| {
+            *event.meta_mut() = meta(session_id, first_index + index);
+            event.meta_mut().task_id = Some(task_id.to_owned());
+            event
+        };
+        let user = store
+            .append_message(
+                session_id,
+                NewMessage::new("cw-1", user_message("Read this file."), timestamp())
+                    .with_event(scope(user_event(0), 0)),
+            )
+            .expect("user message");
+        let mut task = task_record(session_id);
+        task.id = task_id.to_owned();
+        task.user_message_id = user.message.id;
+        store.insert_task(&task).expect("task");
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "read_file".to_owned(),
+            args: json!({ "path": path }),
+            provider_state: None,
+        };
+        store
+            .append_message(
+                session_id,
+                NewMessage::new("cw-1", assistant_message(call), timestamp())
+                    .with_event(scope(assistant_event(0), 1)),
+            )
+            .expect("assistant tool call");
+        store
+            .append_event(scope(finished(), 2))
+            .expect("tool finished");
+        store
+            .append_message(
+                session_id,
+                NewMessage::new("cw-1", tool_message("call-1", "done", false), timestamp()),
+            )
+            .expect("tool result");
+        store
+            .finish_task(
+                task_id,
+                TaskStatus::Completed,
+                None,
+                1,
+                "2026-12-08T00:00:10Z",
+            )
+            .expect("finish task");
+    }
+    drop(store);
+
+    let mut reopened = Store::open_at(home.path()).expect("reopen");
+    for (session_id, task_id, path, _) in sessions {
+        let report = reopened
+            .resume_session(session_id, timestamp())
+            .expect("resume independent session");
+        assert!(report.appended_results.is_empty());
+        assert!(matches!(
+            report.messages[1].message.parts.as_slice(),
+            [Part::ToolCall(call)] if call.id == "call-1" && call.args["path"] == path
+        ));
+        let calls = reopened.session_tool_calls(session_id).expect("list calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call-1");
+        assert_eq!(calls[0].session_id, session_id);
+        assert_eq!(calls[0].task_id, task_id);
+        assert_eq!(calls[0].args, json!({ "path": path }));
+        assert_eq!(
+            reopened
+                .tool_call(session_id, "call-1")
+                .expect("read")
+                .as_ref(),
+            calls.first()
+        );
+    }
+    assert!(
+        reopened
+            .tool_call("unknown", "call-1")
+            .expect("read")
+            .is_none()
+    );
+    drop(reopened);
+
+    let store = crate::store::AsyncStore::open_at(home.path().to_path_buf())
+        .await
+        .expect("open async store");
+    for (session_id, _, path, _) in sessions {
+        let call = store
+            .tool_call(session_id.to_owned(), "call-1".to_owned())
+            .await
+            .expect("read async")
+            .expect("call");
+        assert_eq!(call.session_id, session_id);
+        assert_eq!(call.args, json!({ "path": path }));
+    }
+}
+
 #[test]
 fn a_live_running_task_is_not_repaired_until_it_stops() {
     let (_home, _workspace, mut store) = setup();
@@ -379,14 +624,10 @@ fn a_live_running_task_is_not_repaired_until_it_stops() {
     for event in [proposal(&call), allow(), started()] {
         store.append_event(event).expect("event");
     }
-    store.sync_tool_calls(SESSION).expect("running projection");
-
     let report = store.resume_session(SESSION, timestamp()).expect("resume");
     assert!(report.appended_results.is_empty());
     assert_eq!(report.messages.len(), 2);
-    let record = store.tool_call("call-1").expect("read").expect("row");
-    assert_eq!(record.status, "running");
-    assert_eq!(record.finished_at, None);
+    assert!(store.tool_call(SESSION, "call-1").expect("read").is_none());
     let persisted = store.task(TASK).expect("task").expect("exists");
     assert_eq!(persisted.status, TaskStatus::Running);
 }

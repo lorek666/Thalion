@@ -72,7 +72,9 @@ fn announce_carries_provider_state_from_the_tool_call() {
         "provider_state": {
             "functionCall": {
                 "name": "write_file",
-                "args": { "path": "notes.txt", "content": body }
+                "id": "call-1",
+                "args": { "path": "notes.txt", "content": body },
+                "partialArgs": [{ "jsonPath": "$.content", "stringValue": body }]
             },
             "thoughtSignature": signature
         }
@@ -89,7 +91,7 @@ fn announce_carries_provider_state_from_the_tool_call() {
     assert_eq!(
         stored["provider_state"],
         json!({
-            "functionCall": { "name": "write_file" },
+            "functionCall": { "name": "write_file", "id": "call-1" },
             "thoughtSignature": signature
         })
     );
@@ -125,4 +127,11 @@ fn announce_carries_provider_state_from_the_tool_call() {
         );
     }
     assert!(matches!(events[0], Event::ToolProposed(_)));
+
+    announce(&sink, &call, 2, true);
+    let events = history.events();
+    let Some(Event::ToolProposed(eval_proposal)) = events.get(1) else {
+        unreachable!("expected the eval proposal");
+    };
+    assert_eq!(eval_proposal.args, json!({ "path": "notes.txt" }));
 }

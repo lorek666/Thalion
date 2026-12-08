@@ -525,12 +525,14 @@ impl AsyncStore {
             .await
     }
 
-    /// Read one tool call on the blocking pool.
+    /// Read a tool call by its original provider ID within a session.
     pub async fn tool_call(
         &self,
+        session_id: String,
         id: String,
     ) -> Result<Option<tool_calls::ToolCallRecord>, StoreError> {
-        self.run(move |store| store.tool_call(&id)).await
+        self.run(move |store| store.tool_call(&session_id, &id))
+            .await
     }
 
     /// Resume a session and repair dangling tool calls on the blocking pool.

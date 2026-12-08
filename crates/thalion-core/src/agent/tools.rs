@@ -62,7 +62,7 @@ pub(super) fn announce(events: &ToolEventSink, call: &ToolCall, step: u32, eval:
         let provider_state = call
             .provider_state
             .as_ref()
-            .and_then(|state| project_provider_state(state, &call.args));
+            .and_then(project_provider_state);
         Event::ToolProposed(ToolProposed {
             tool_call_id: call.id.clone(),
             tool: call.name.clone(),

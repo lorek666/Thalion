@@ -3,22 +3,23 @@
 //! Messages and events are the append-only facts. This table is a derived
 //! projection: it can be refreshed without changing either source.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
+use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 
-use super::{Store, StoreError, StoredMessage, redact_args};
+use super::{Store, StoreError, StoredMessage, UNKNOWN_TOOL_RESULT_CONTENT, redact_args};
 use crate::context::tool_output::ArtifactStore;
-use crate::event::{Event, project_provider_state};
+use crate::event::{Event, project_provider_state, project_tool_arguments};
 use crate::permission::{DecisionKind, DenyReason};
 use crate::session::Part;
 use crate::tool::{ResultKind, ToolErrorCode};
 
-const STATUS_PROPOSED: &str = "proposed";
-const STATUS_RUNNING: &str = "running";
 const STATUS_FINISHED: &str = "finished";
 const STATUS_DENIED: &str = "denied";
 const STATUS_UNKNOWN: &str = "unknown";
@@ -27,17 +28,18 @@ const DECISION_PENDING: &str = "pending";
 /// One row of `tool_calls`, derived from the complete message and lifecycle events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallRecord {
+    /// Original provider call ID, scoped to `session_id`.
     pub id: String,
     pub session_id: String,
     pub task_id: String,
     pub tool: String,
-    /// Arguments after the same redaction used for durable events.
+    /// Arguments without file bodies and with the same redaction as durable events.
     pub args: Value,
-    /// Provider replay metadata with file bodies and argument subtrees removed.
+    /// Supported provider replay metadata, never the complete raw Part.
     pub provider_state: Option<Value>,
-    /// `allow`, `ask_user`, `deny`, or `pending` before any permission event.
+    /// `allow`, `ask_user`, `deny`, or `pending` when no permission event was recorded.
     pub decision: String,
-    /// `proposed`, `running`, `finished`, `denied`, or `unknown`.
+    /// `finished`, `denied`, or `unknown`; nonterminal calls are not persisted.
     pub status: String,
     pub result_kind: Option<ResultKind>,
     /// Set for `artifact` results using the T09 tool-call-to-artifact mapping.
@@ -64,17 +66,29 @@ struct CallFacts {
     result_kind: Option<ResultKind>,
     result_is_error: bool,
     result_error_code: Option<ToolErrorCode>,
-    has_result: bool,
-    result_created_at: Option<String>,
+    message_result: Option<RecordedResult>,
+}
+
+#[derive(Debug)]
+struct RecordedResult {
+    created_at: String,
+    outcome: RecordedOutcome,
+}
+
+#[derive(Debug)]
+enum RecordedOutcome {
+    MissingAfterRecovery,
+    Error(Option<ToolErrorCode>),
+    Success,
 }
 
 impl Store {
-    /// Rebuild the tool-call projection for a session from durable facts.
+    /// Return the terminal tool-call projection for a session from durable facts.
     ///
-    /// Arguments and the complete provider state come from `messages`; the
-    /// decision, status, timestamps and result metadata come from the event
-    /// log. Rows are written once, after a call reaches its terminal state or
-    /// during resume, so the projection stays append-only like the history.
+    /// Arguments and the complete provider state come from `messages`. A
+    /// recorded terminal event supplies the outcome when present; otherwise a
+    /// recorded tool-result message distinguishes a known result from recovery.
+    /// Proposed and running calls never freeze an intermediate row.
     pub fn sync_tool_calls(&mut self, session_id: &str) -> Result<Vec<ToolCallRecord>, StoreError> {
         let messages = self.session_messages(session_id)?;
         let events = self.events(session_id)?;
@@ -93,7 +107,7 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for record in &records {
-            if let Some(existing) = read_tool_call(&transaction, &record.id)? {
+            if let Some(existing) = read_tool_call(&transaction, session_id, &record.id)? {
                 if &existing != record {
                     return Err(StoreError::ToolCallChanged(record.id.clone()));
                 }
@@ -151,9 +165,13 @@ impl Store {
         Ok(records)
     }
 
-    /// Read one tool call.
-    pub fn tool_call(&self, id: &str) -> Result<Option<ToolCallRecord>, StoreError> {
-        read_tool_call(&self.conn, id)
+    /// Read a tool call by its original provider ID within a session.
+    pub fn tool_call(
+        &self,
+        session_id: &str,
+        id: &str,
+    ) -> Result<Option<ToolCallRecord>, StoreError> {
+        read_tool_call(&self.conn, session_id, id)
     }
 
     fn artifacts(&self) -> Option<ArtifactStore> {
@@ -193,20 +211,32 @@ fn project_records(
                             result_kind: None,
                             result_is_error: false,
                             result_error_code: None,
-                            has_result: false,
-                            result_created_at: None,
+                            message_result: None,
                         },
                     );
                 }
-                Part::ToolResult { tool_call_id, .. } => {
+                Part::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                } => {
                     let Some(call) = facts.get_mut(tool_call_id) else {
                         return Err(StoreError::ToolResultBeforeCall(tool_call_id.clone()));
                     };
-                    if call.has_result {
+                    if call.message_result.is_some() {
                         return Err(StoreError::DuplicateToolResult(tool_call_id.clone()));
                     }
-                    call.has_result = true;
-                    call.result_created_at = Some(message.created_at.clone());
+                    let outcome = if !is_error {
+                        RecordedOutcome::Success
+                    } else if content == UNKNOWN_TOOL_RESULT_CONTENT {
+                        RecordedOutcome::MissingAfterRecovery
+                    } else {
+                        RecordedOutcome::Error(message_error_code(content))
+                    };
+                    call.message_result = Some(RecordedResult {
+                        created_at: message.created_at.clone(),
+                        outcome,
+                    });
                 }
                 Part::Text(_) => {}
             }
@@ -287,46 +317,31 @@ fn project_records(
             .next()
             .cloned()
             .ok_or_else(|| StoreError::ToolCallTaskMissing(call.id.clone()))?;
-        let unknown = call.has_result
-            && call.finished_at.is_none()
-            && call.decision != Some(DecisionKind::Deny);
-        let status = if unknown {
-            STATUS_UNKNOWN
-        } else if call.finished_at.is_some() {
-            STATUS_FINISHED
+        let (status, finished_at, error) = if let Some(finished_at) = call.finished_at {
+            let error = call
+                .result_is_error
+                .then(|| result_error_text(call.result_error_code));
+            (STATUS_FINISHED, Some(finished_at), error)
         } else if call.decision == Some(DecisionKind::Deny) {
-            STATUS_DENIED
-        } else if call.started_at.is_some() {
-            STATUS_RUNNING
+            let error = call
+                .deny_reason
+                .map(deny_reason_text)
+                .unwrap_or_else(|| "permission_denied".to_owned());
+            (STATUS_DENIED, None, Some(error))
+        } else if let Some(result) = call.message_result {
+            let (status, error) = match result.outcome {
+                RecordedOutcome::MissingAfterRecovery => {
+                    (STATUS_UNKNOWN, Some("result_unknown".to_owned()))
+                }
+                RecordedOutcome::Error(code) => (STATUS_FINISHED, Some(result_error_text(code))),
+                RecordedOutcome::Success => (STATUS_FINISHED, None),
+            };
+            (status, Some(result.created_at), error)
         } else {
-            STATUS_PROPOSED
+            continue;
         };
-        let finished_at = if unknown {
-            call.result_created_at.clone()
-        } else {
-            call.finished_at.clone()
-        };
-        let error = match status {
-            STATUS_FINISHED if call.result_is_error => Some(
-                call.result_error_code
-                    .map(tool_error_text)
-                    .unwrap_or_else(|| "tool_error".to_owned()),
-            ),
-            STATUS_DENIED => Some(
-                call.deny_reason
-                    .map(deny_reason_text)
-                    .unwrap_or_else(|| "permission_denied".to_owned()),
-            ),
-            STATUS_UNKNOWN => Some("result_unknown".to_owned()),
-            _ => None,
-        };
-        let decision = call.decision.map(decision_text).unwrap_or_else(|| {
-            if status == STATUS_PROPOSED {
-                DECISION_PENDING
-            } else {
-                "allow"
-            }
-        });
+        let decision = call.decision.map_or(DECISION_PENDING, decision_text);
+        let args = project_tool_arguments(&call.tool, &call.args);
         ordered.push((
             call.order,
             ToolCallRecord {
@@ -334,11 +349,11 @@ fn project_records(
                 session_id: session_id.to_owned(),
                 task_id,
                 tool: call.tool,
-                args: redact_args(&call.args, workspace),
+                args: redact_args(args.as_ref(), workspace),
                 provider_state: call
                     .provider_state
                     .as_ref()
-                    .and_then(|state| project_provider_state(state, &call.args)),
+                    .and_then(project_provider_state),
                 decision: decision.to_owned(),
                 status: status.to_owned(),
                 result_kind: call.result_kind,
@@ -395,6 +410,18 @@ fn deny_reason_text(reason: DenyReason) -> String {
         DenyReason::SandboxUnavailable => "sandbox_unavailable",
     }
     .to_owned()
+}
+
+fn message_error_code(content: &str) -> Option<ToolErrorCode> {
+    // Agent result messages prefix known errors with the serialized code.
+    // Never copy arbitrary result text into the queryable error column.
+    let prefix = content.split_once(": ").map_or(content, |(code, _)| code);
+    ToolErrorCode::deserialize(StrDeserializer::<ValueError>::new(prefix)).ok()
+}
+
+fn result_error_text(code: Option<ToolErrorCode>) -> String {
+    code.map(tool_error_text)
+        .unwrap_or_else(|| "tool_error".to_owned())
 }
 
 fn tool_error_text(code: ToolErrorCode) -> String {
@@ -462,8 +489,11 @@ fn raw_tool_call_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawToolCa
 }
 
 fn stored_tool_call(raw: RawToolCall) -> Result<ToolCallRecord, StoreError> {
-    let args = serde_json::from_str(&raw.args_json)?;
-    let provider_state = raw
+    let mut args = serde_json::from_str(&raw.args_json)?;
+    if let Cow::Owned(projected) = project_tool_arguments(&raw.tool, &args) {
+        args = projected;
+    }
+    let provider_state: Option<Value> = raw
         .provider_state_json
         .as_deref()
         .map(serde_json::from_str)
@@ -479,7 +509,7 @@ fn stored_tool_call(raw: RawToolCall) -> Result<ToolCallRecord, StoreError> {
         task_id: raw.task_id,
         tool: raw.tool,
         args,
-        provider_state,
+        provider_state: provider_state.as_ref().and_then(project_provider_state),
         decision: raw.decision,
         status: raw.status,
         result_kind,
@@ -492,14 +522,15 @@ fn stored_tool_call(raw: RawToolCall) -> Result<ToolCallRecord, StoreError> {
 
 fn read_tool_call(
     conn: &rusqlite::Connection,
+    session_id: &str,
     id: &str,
 ) -> Result<Option<ToolCallRecord>, StoreError> {
     let raw = conn
         .query_row(
             "SELECT id, session_id, task_id, tool, args_json, provider_state_json,
                     decision, status, result_kind, artifact_path, started_at, finished_at, error
-             FROM tool_calls WHERE id = ?1",
-            [id],
+             FROM tool_calls WHERE session_id = ?1 AND id = ?2",
+            [session_id, id],
             raw_tool_call_from_row,
         )
         .optional()?;

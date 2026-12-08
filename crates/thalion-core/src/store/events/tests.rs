@@ -367,7 +367,7 @@ fn tool_proposed_arguments_are_redacted_before_storage() {
             "relative": "notes/a.txt",
             "nested": { "home": "/home/user/private" }
         }),
-        provider_state: Some(json!({ "raw": "sig" })),
+        provider_state: Some(json!({ "thoughtSignature": "sig" })),
         meta: meta(SESSION, 1),
     });
     let stored = store.append_event(event).expect("append").expect("stored");
@@ -378,7 +378,10 @@ fn tool_proposed_arguments_are_redacted_before_storage() {
     assert_eq!(proposed.args["token"], "[REDACTED]");
     assert_eq!(proposed.args["relative"], "notes/a.txt");
     assert_eq!(proposed.args["nested"]["home"], "<outside>");
-    assert_eq!(proposed.provider_state, Some(json!({ "raw": "sig" })));
+    assert_eq!(
+        proposed.provider_state,
+        Some(json!({ "thoughtSignature": "sig" }))
+    );
     let line = store.event_lines(SESSION).expect("lines").remove(0);
     assert!(!line.contains("sk-test-secret"));
     assert!(!line.contains("/outside/secret.txt"));
@@ -395,13 +398,15 @@ fn legacy_tool_proposed_exports_drop_raw_arguments_and_keep_signatures() {
         "tool_call_id": CALL,
         "tool": "write_file",
         "step": 1,
-        "args": null,
+        "args": { "path": "notes.txt", "content": body },
         "provider_state": {
             "functionCall": {
                 "name": "write_file",
-                "args": { "content": body }
+                "args": { "path": "notes.txt", "content": body },
+                "partialArgs": [{ "jsonPath": "$.content", "stringValue": body }]
             },
-            "thoughtSignature": signature
+            "thoughtSignature": signature,
+            "partMetadata": { "note": body }
         },
         "v": 1,
         "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -421,6 +426,15 @@ fn legacy_tool_proposed_exports_drop_raw_arguments_and_keep_signatures() {
         .expect("seed a legacy event row");
 
     let events = store.events(SESSION).expect("read events");
+    let event = store
+        .event("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        .expect("read event")
+        .expect("event exists");
+    assert_eq!(events, vec![event.clone()]);
+    let Event::ToolProposed(proposed) = event else {
+        unreachable!("expected the projected proposal");
+    };
+    assert_eq!(proposed.args, json!({ "path": "notes.txt" }));
     let lines = store.event_lines(SESSION).expect("read event lines");
     let jsonl = store.events_jsonl(SESSION).expect("export event JSONL");
     for output in [

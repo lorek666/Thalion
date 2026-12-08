@@ -8,7 +8,7 @@ use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 
 use super::{Store, StoreError};
-use crate::event::{Event, project_tool_proposed_state};
+use crate::event::{Event, project_tool_proposed};
 use crate::telemetry::redact;
 
 impl Store {
@@ -51,7 +51,7 @@ impl Store {
         let mut events = Vec::with_capacity(lines.len());
         for line in lines {
             let mut event = serde_json::from_str(&line)?;
-            project_tool_proposed_state(&mut event);
+            project_tool_proposed(&mut event);
             events.push(event);
         }
         Ok(events)
@@ -70,7 +70,7 @@ impl Store {
         payload
             .map(|json| {
                 let mut event = serde_json::from_str(&json)?;
-                project_tool_proposed_state(&mut event);
+                project_tool_proposed(&mut event);
                 Ok(event)
             })
             .transpose()
@@ -96,7 +96,7 @@ impl Store {
         Ok(lines)
     }
 
-    /// A session's events as JSONL, read from the exact stored lines.
+    /// A session's projected events as JSONL, without rewriting stored rows.
     pub fn events_jsonl(&self, session_id: &str) -> Result<String, StoreError> {
         let mut output = String::new();
         for line in self.event_lines(session_id)? {
@@ -118,7 +118,7 @@ pub(super) fn append_event_in_transaction(
     if let Event::SessionStarted(started) = event {
         started.meta.task_id = None;
     } else {
-        project_tool_proposed_state(event);
+        project_tool_proposed(event);
         let workspace = session_workspace(transaction, &event.meta().session_id)?;
         if let Event::ToolProposed(proposed) = event {
             proposed.args = redact_args(&proposed.args, &workspace);

@@ -223,7 +223,10 @@ fn complete_call_uses_message_arguments_and_event_lifecycle() {
 
     let records = store.sync_tool_calls(SESSION).expect("sync");
     assert_eq!(records.len(), 1);
-    let record = store.tool_call("call-1").expect("read").expect("row");
+    let record = store
+        .tool_call(SESSION, "call-1")
+        .expect("read")
+        .expect("row");
     assert_eq!(record.task_id, TASK);
     assert_eq!(record.tool, "write_file");
     assert_eq!(record.decision, "allow");
@@ -239,6 +242,8 @@ fn complete_call_uses_message_arguments_and_event_lifecycle() {
     assert_eq!(record.error, None);
 
     let args_text = serde_json::to_string(&record.args).expect("args json");
+    assert!(record.args.get("content").is_none());
+    assert!(!args_text.contains(body));
     assert!(!args_text.contains("sk-FAKE_T10"));
     assert!(!args_text.contains("/private/secret.txt"));
     assert_eq!(record.args["secret"], "[REDACTED]");
@@ -302,7 +307,10 @@ fn denied_calls_use_the_permission_reason_as_error() {
     }
 
     store.sync_tool_calls(SESSION).expect("sync");
-    let record = store.tool_call("call-1").expect("read").expect("row");
+    let record = store
+        .tool_call(SESSION, "call-1")
+        .expect("read")
+        .expect("row");
     assert_eq!(record.decision, "deny");
     assert_eq!(record.status, "denied");
     assert_eq!(record.error.as_deref(), Some("user_denied"));
@@ -312,6 +320,115 @@ fn denied_calls_use_the_permission_reason_as_error() {
     assert_eq!(record.provider_state, None);
     assert_eq!(record.artifact_path, None);
     assert_eq!(record.args, json!({ "argv": ["echo", "hi"] }));
+}
+
+#[test]
+fn reading_old_tool_rows_keeps_bodies_out_of_the_projection() {
+    let (_home, _workspace, store) = setup();
+    let body = "Garden notes for autumn.";
+    let args = json!({ "path": "notes.txt", "content": body }).to_string();
+    let state = json!({
+        "functionCall": {
+            "name": "write_file",
+            "id": "call-1",
+            "partialArgs": [{ "jsonPath": "$.content", "stringValue": body }]
+        },
+        "thought_signature": "fixture-signature",
+        "partMetadata": { "note": body }
+    })
+    .to_string();
+    store
+        .conn
+        .execute(
+            "INSERT INTO tool_calls
+             (id, session_id, task_id, tool, args_json, provider_state_json, decision, status)
+             VALUES ('call-1', ?1, ?2, 'write_file', ?3, ?4, 'allow', 'finished')",
+            rusqlite::params![SESSION, TASK, args, state],
+        )
+        .expect("seed the old projection");
+
+    let row = store
+        .tool_call(SESSION, "call-1")
+        .expect("read")
+        .expect("row");
+    assert_eq!(row.args, json!({ "path": "notes.txt" }));
+    assert_eq!(
+        row.provider_state,
+        Some(json!({
+            "functionCall": { "name": "write_file", "id": "call-1" },
+            "thought_signature": "fixture-signature"
+        }))
+    );
+    assert_eq!(store.session_tool_calls(SESSION).expect("list"), vec![row]);
+    let stored: (String, String) = store
+        .conn
+        .query_row(
+            "SELECT args_json, provider_state_json FROM tool_calls",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read physical row");
+    assert_eq!(stored, (args, state), "old rows are not rewritten");
+}
+
+#[test]
+fn recorded_results_without_finish_events_are_not_crash_placeholders() {
+    for (content, is_error, code) in [
+        ("Recorded output.", false, None),
+        (
+            "cancelled: task limit reached before tool execution",
+            true,
+            Some("cancelled"),
+        ),
+        (
+            "invalid_arguments: path is required",
+            true,
+            Some("invalid_arguments"),
+        ),
+        (
+            "result_unknown: ordinary tool text",
+            true,
+            Some("tool_error"),
+        ),
+    ] {
+        let (_home, _workspace, mut store) = setup();
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "read_file".to_owned(),
+            args: json!({ "path": "notes.txt" }),
+            provider_state: None,
+        };
+        append_message_with_event(
+            &mut store,
+            assistant_call(call.clone()),
+            assistant_event(1, TASK),
+            "cw-1",
+        );
+        store.append_event(proposal(2, &call)).expect("proposal");
+        store
+            .append_message(
+                SESSION,
+                crate::store::NewMessage::new(
+                    "cw-1",
+                    tool_result("call-1", content, is_error),
+                    timestamp(),
+                ),
+            )
+            .expect("durable result message");
+
+        let calls = store.sync_tool_calls(SESSION).expect("project the result");
+        assert_eq!(calls.len(), 1);
+        let record = &calls[0];
+        assert_eq!(record.status, "finished", "{content}");
+        assert_eq!(record.decision, "pending");
+        assert_eq!(record.error.as_deref(), code);
+        assert_eq!(record.started_at, None);
+        assert_eq!(
+            record.finished_at.as_deref(),
+            Some(timestamp_text(0).as_str())
+        );
+        assert_eq!(record.result_kind, None);
+    }
 }
 
 #[test]
@@ -395,7 +512,7 @@ fn artifact_result_without_a_file_is_an_error() {
 }
 
 #[test]
-fn a_stored_projection_never_silently_changes() {
+fn projection_is_written_once_the_call_is_terminal() {
     let (_home, _workspace, mut store) = setup();
     let call = ToolCall {
         id: "call-1".to_owned(),
@@ -415,16 +532,40 @@ fn a_stored_projection_never_silently_changes() {
         assistant_event(2, TASK),
         "cw-1",
     );
-    for event in [proposal(3, &call), allow(4), started(5, 1)] {
+    store.append_event(proposal(3, &call)).expect("proposal");
+    assert!(
+        store
+            .sync_tool_calls(SESSION)
+            .expect("sync proposed")
+            .is_empty()
+    );
+    for event in [allow(4), started(5, 1)] {
         store.append_event(event).expect("event");
     }
-    store.sync_tool_calls(SESSION).expect("running row");
+    assert!(
+        store
+            .sync_tool_calls(SESSION)
+            .expect("sync running")
+            .is_empty()
+    );
+    assert!(store.tool_call(SESSION, "call-1").expect("read").is_none());
 
     store
         .append_event(finished(6, 2, ResultKind::Inline, false))
         .expect("finish");
+    let terminal = store.sync_tool_calls(SESSION).expect("terminal projection");
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(terminal[0].status, "finished");
+
+    store
+        .append_event(finished(7, 3, ResultKind::Inline, true))
+        .expect("inconsistent finish event");
     assert!(matches!(
         store.sync_tool_calls(SESSION),
         Err(StoreError::ToolCallChanged(id)) if id == "call-1"
     ));
+    assert_eq!(
+        store.tool_call(SESSION, "call-1").expect("read").as_ref(),
+        terminal.first()
+    );
 }

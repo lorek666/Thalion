@@ -100,7 +100,7 @@ fn one_of_each_event() -> Vec<Sample> {
                 tool_call_id: CALL.to_owned(),
                 tool: "write_file".to_owned(),
                 step: 1,
-                args: json!({ "path": "notes/plan.md", "content": "x" }),
+                args: json!({ "path": "notes/plan.md" }),
                 provider_state: Some(json!({ "thoughtSignature": "sig-abc" })),
                 meta: meta(5),
             }),
@@ -411,6 +411,12 @@ fn every_event_round_trips_with_its_type_name_version_and_fields() {
         let back: Event = serde_json::from_str(&text).expect("deserializes");
         assert_eq!(&back, event, "`{name}` does not round-trip");
     }
+}
+
+#[test]
+fn a_file_proposal_does_not_export_an_invalid_non_object_argument() {
+    let proposal = proposed(CALL, "write_file", json!("Garden notes for autumn."));
+    assert!(line(&proposal)["args"].is_null());
 }
 
 #[test]
@@ -887,10 +893,32 @@ fn tool_proposed_provider_state_round_trips_on_v1() {
 }
 
 #[test]
-fn provider_state_projection_does_not_remove_a_scalar_signature_matching_args() {
-    let signature = "same-scalar-value";
-    let projected = project_provider_state(&json!({ "signature": signature }), &json!(signature));
-    assert_eq!(projected, Some(json!({ "signature": signature })));
+fn provider_state_projection_keeps_a_supported_signature_matching_scalar_args() {
+    let signature = "fixture-signature";
+    let mut event = proposed(CALL, "echo", json!(signature));
+    let Event::ToolProposed(proposal) = &mut event else {
+        unreachable!("expected a proposal");
+    };
+    proposal.provider_state = Some(json!({ "thought_signature": signature }));
+    assert_eq!(
+        line(&event)["provider_state"],
+        json!({ "thought_signature": signature })
+    );
+}
+
+#[test]
+fn unsupported_provider_state_is_not_a_projection() {
+    let mut event = proposed(CALL, "echo", json!({}));
+    let Event::ToolProposed(proposal) = &mut event else {
+        unreachable!("expected a proposal");
+    };
+    proposal.provider_state = Some(json!({
+        "thoughtSignature": ["Autumn schedule notes."],
+        "thought_signature": "",
+        "functionCall": { "name": ["Malformed name"], "id": { "value": "local fixture" } },
+        "partMetadata": { "note": "Ordinary fixture content." }
+    }));
+    assert!(line(&event).get("provider_state").is_none());
 }
 
 #[test]
