@@ -1,15 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::Value;
+use thalion_core::context::tool_output::{ArtifactStore, GradedToolResult, grade_tool_result};
 use thalion_core::permission::{
     CallOrigin, Decision, DenyReason, PermissionService, Risk, approval_digest,
 };
 use thalion_core::provider::ToolCall;
-use thalion_core::tool::{
-    ResultKind, Tool, ToolCtx, ToolErrorCode, ToolResult, new_tool_id, sha256_hex,
-};
+use thalion_core::tool::{ResultKind, Tool, ToolCtx, ToolErrorCode, ToolResult, sha256_hex};
 
 use crate::schema::{validate_arguments, validate_schema_definition};
 
@@ -68,93 +67,6 @@ enum Execution {
 }
 
 #[derive(Default)]
-pub(crate) struct ArtifactStore {
-    artifacts: Mutex<HashMap<String, StoredArtifact>>,
-}
-
-struct StoredArtifact {
-    session_id: String,
-    bytes: Vec<u8>,
-}
-
-#[derive(Debug)]
-pub(crate) enum ArtifactReadError {
-    NotFound,
-    InvalidOffset { next_valid_offset: usize },
-    LimitTooSmall { required: usize },
-}
-
-impl ArtifactStore {
-    fn store(&self, session_id: &str, content: &str) -> String {
-        let id = new_tool_id();
-        self.artifacts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                id.clone(),
-                StoredArtifact {
-                    session_id: session_id.to_owned(),
-                    bytes: content.as_bytes().to_vec(),
-                },
-            );
-        id
-    }
-
-    pub(crate) fn read(
-        &self,
-        session_id: &str,
-        id: &str,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Vec<u8>, ArtifactReadError> {
-        let artifacts = self
-            .artifacts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let artifact = artifacts
-            .get(id)
-            .filter(|artifact| artifact.session_id == session_id)
-            .ok_or(ArtifactReadError::NotFound)?;
-        if offset > artifact.bytes.len() {
-            return Err(ArtifactReadError::NotFound);
-        }
-        let content =
-            std::str::from_utf8(&artifact.bytes).map_err(|_| ArtifactReadError::NotFound)?;
-        if !content.is_char_boundary(offset) {
-            let next_valid_offset = (offset.saturating_add(1)..=artifact.bytes.len())
-                .find(|index| content.is_char_boundary(*index))
-                .unwrap_or(artifact.bytes.len());
-            return Err(ArtifactReadError::InvalidOffset { next_valid_offset });
-        }
-        if offset == artifact.bytes.len() {
-            return Ok(Vec::new());
-        }
-        let requested_end = offset.saturating_add(limit).min(artifact.bytes.len());
-        let end = (offset..=requested_end)
-            .rev()
-            .find(|index| content.is_char_boundary(*index))
-            .unwrap_or(offset);
-        if end == offset {
-            let next_end = (offset.saturating_add(1)..=artifact.bytes.len())
-                .find(|index| content.is_char_boundary(*index))
-                .unwrap_or(artifact.bytes.len());
-            return Err(ArtifactReadError::LimitTooSmall {
-                required: next_end.saturating_sub(offset),
-            });
-        }
-        Ok(artifact.bytes[offset..end].to_vec())
-    }
-
-    fn has_artifact(&self, session_id: &str) -> bool {
-        self.artifacts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .any(|artifact| artifact.session_id == session_id)
-    }
-}
-
-#[derive(Default)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, RegisteredTool>,
     artifacts: Arc<ArtifactStore>,
@@ -162,9 +74,20 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-    /// Create an empty registry with a session-scoped artifact store.
+    /// Create an empty registry with a temporary artifact store.
+    ///
+    /// Production callers use [`ToolRegistry::at`] with `THALION_HOME`.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create an empty registry whose artifacts live below `home/artifacts`.
+    pub fn at(home: impl AsRef<std::path::Path>) -> Self {
+        Self {
+            tools: BTreeMap::new(),
+            artifacts: Arc::new(ArtifactStore::at(home)),
+            run_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
     }
 
     pub(crate) fn artifacts(&self) -> Arc<ArtifactStore> {
@@ -303,6 +226,7 @@ impl ToolRegistry {
                 if ctx.cancel.is_cancelled() {
                     return cancelled();
                 }
+                let tool_call_id = call.id.clone();
                 let invocation = ApprovedInvocation {
                     call_id: call.id,
                     digest,
@@ -335,20 +259,43 @@ impl ToolRegistry {
                         .await;
                     (Some(run_guard), result)
                 };
-                let bytes = result.content.len() as u64;
                 let artifact_reader = registered.execution == Execution::ArtifactReader;
-                let kind = match bytes {
-                    _ if artifact_reader => ResultKind::Inline,
-                    0..2_048 => ResultKind::Inline,
-                    2_048..=65_536 => ResultKind::Trimmed,
-                    _ => ResultKind::Artifact,
-                };
-                let result = if artifact_reader {
-                    result
+                let graded = if artifact_reader {
+                    GradedToolResult {
+                        bytes: result.content.len() as u64,
+                        result,
+                        kind: ResultKind::Inline,
+                    }
                 } else {
-                    grade_result(&ctx.session_id, result, &self.artifacts)
+                    match grade_tool_result(
+                        &ctx.session_id,
+                        &tool_call_id,
+                        result,
+                        &self.artifacts,
+                        &ctx.workspace,
+                    ) {
+                        Ok(graded) => graded,
+                        Err(_) => {
+                            let failed = error_result(
+                                ToolErrorCode::IoError,
+                                "Tool result could not be stored as an artifact.".into(),
+                            );
+                            let bytes = failed.content.len() as u64;
+                            return (
+                                InvocationStatus::Completed(failed),
+                                ResultKind::Inline,
+                                bytes,
+                                Vec::new(),
+                            );
+                        }
+                    }
                 };
-                (InvocationStatus::Completed(result), kind, bytes, Vec::new())
+                (
+                    InvocationStatus::Completed(graded.result),
+                    graded.kind,
+                    graded.bytes,
+                    Vec::new(),
+                )
             }
         }
     }
@@ -360,7 +307,15 @@ pub(crate) fn grade_content(
     content: &str,
     artifacts: &ArtifactStore,
 ) -> ToolResult {
-    grade_result(session_id, plain_result(content), artifacts)
+    grade_tool_result(
+        session_id,
+        &thalion_core::tool::new_tool_id(),
+        plain_result(content),
+        artifacts,
+        &std::env::temp_dir(),
+    )
+    .expect("test artifact store should accept the result")
+    .result
 }
 
 #[cfg(test)]
@@ -371,43 +326,6 @@ fn plain_result(content: &str) -> ToolResult {
         error_code: None,
         artifact_id: None,
     }
-}
-
-fn grade_result(session_id: &str, mut result: ToolResult, artifacts: &ArtifactStore) -> ToolResult {
-    let bytes = result.content.as_bytes();
-    if bytes.len() < 2_048 {
-        return result;
-    }
-    if bytes.len() > 65_536 {
-        let len = bytes.len();
-        let artifact_id = artifacts.store(session_id, &result.content);
-        result.content = format!(
-            "Result contained {len} bytes and was stored as artifact {artifact_id}. Use read_artifact with an offset and limit to read it."
-        );
-        result.artifact_id = Some(artifact_id);
-        return result;
-    }
-
-    let (head, tail, omitted) = head_and_tail(&result.content, 1_024);
-    result.content = format!("{head}\n\n{omitted} bytes omitted\n\n{tail}");
-    result
-}
-
-fn head_and_tail(content: &str, bytes_each: usize) -> (&str, &str, usize) {
-    let bytes = content.as_bytes();
-    let mut head_end = bytes_each.min(bytes.len());
-    while !content.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
-    let mut tail_start = bytes.len().saturating_sub(bytes_each);
-    while tail_start < bytes.len() && !content.is_char_boundary(tail_start) {
-        tail_start += 1;
-    }
-    (
-        &content[..head_end],
-        &content[tail_start..],
-        tail_start - head_end,
-    )
 }
 
 pub(crate) fn error_result(code: ToolErrorCode, message: String) -> ToolResult {

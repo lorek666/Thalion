@@ -12,9 +12,11 @@ use std::{
 use thalion_core::agent::{
     Agent, ApprovalRequest, Approver, SessionHistory, TaskLimits, TaskRequest,
 };
+use thalion_core::context::budget::TokenEstimator;
 use thalion_core::event::Event;
 use thalion_core::provider::{ProviderError, ProviderErrorKind, StopReason, StreamEvent, Usage};
-use thalion_core::session::{LimitKind, Part, TaskEndKind, TaskOutcome};
+use thalion_core::session::{LimitKind, Part, Role, TaskEndKind, TaskOutcome};
+use thalion_core::tool::ResultKind;
 use thalion_providers::mock::{MockProvider, Reply};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -174,6 +176,97 @@ async fn registry_round_trip_keeps_ids_order_and_an_unchanged_history_prefix() {
     assert!(history.messages().starts_with(&messages));
     assert!(history.events().starts_with(&events));
     assert_eq!(provider.requests()[2].messages[..messages.len()], messages);
+}
+
+#[tokio::test]
+async fn history_and_tool_finished_use_the_graded_tool_output() {
+    let workspace = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let ctx = context(&workspace, "session-graded", "task-graded");
+    let mut registry = ToolRegistry::at(home.path());
+    register_file_tools(&mut registry).unwrap();
+    registry.register(Arc::new(LargeAsyncTool)).unwrap();
+
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed("large", "large_async", json!({}))],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+    let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+
+    let tool_message = history
+        .messages()
+        .iter()
+        .find(|message| message.role == Role::Tool)
+        .expect("the tool call should add one tool message");
+    let content = tool_message
+        .parts
+        .iter()
+        .find_map(|part| match part {
+            Part::ToolResult { content, .. } => Some(content),
+            _ => None,
+        })
+        .expect("the tool message should contain one tool result");
+    assert!(content.contains("stored as artifact"));
+    assert!(content.len() < 512);
+
+    let finished = history
+        .events()
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ToolFinished(finished) if finished.tool_call_id == "large" => Some(finished),
+            _ => None,
+        })
+        .expect("tool_finished should be recorded");
+    assert_eq!(finished.result_kind, ResultKind::Artifact);
+    assert_eq!(finished.bytes, content.len() as u64);
+
+    let requests = provider.requests();
+    let sent = requests
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            Part::ToolResult {
+                tool_call_id,
+                content,
+                ..
+            } if tool_call_id == "large" => Some(content),
+            _ => None,
+        })
+        .expect("the next request should carry the graded tool result");
+    assert_eq!(sent, content);
+
+    let raw = "q".repeat(70_000);
+    let estimator = TokenEstimator::new();
+    assert!(
+        estimator.count_message(tool_message) < estimator.count_text(&raw),
+        "the provider request budget must use the graded content"
+    );
+
+    let artifacts = thalion_core::context::tool_output::ArtifactStore::at(home.path());
+    assert!(
+        artifacts
+            .artifact_path_for_tool_call("session-graded", "large")
+            .is_some(),
+        "the tool call should map to a durable artifact"
+    );
+
+    let event_json = serde_json::to_string(&history.events()).unwrap();
+    assert!(!event_json.contains(&"q".repeat(100)));
 }
 
 #[tokio::test(flavor = "current_thread")]

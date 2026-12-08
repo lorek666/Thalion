@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use thalion_core::context::tool_output::{ArtifactReadError, ArtifactStore};
 use thalion_core::permission::{
     CallOrigin, Decision, DefaultPermissionService, DenyReason, PermissionService, UserAnswer,
     normalize_path,
@@ -13,7 +14,7 @@ use thalion_core::permission::{
 use thalion_core::provider::ToolCall;
 use thalion_core::tool::{
     AccessKind, AccessRequest, CancelToken, CheckpointError, CheckpointOp, CheckpointStore, Effect,
-    Intent, ReadLedger, Tool, ToolCtx, ToolErrorCode, ToolResult, UndoReport,
+    Intent, ReadLedger, ResultKind, Tool, ToolCtx, ToolErrorCode, ToolResult, UndoReport,
 };
 
 use crate::{InvocationStatus, ToolRegistry, register_file_tools};
@@ -255,6 +256,36 @@ fn registry() -> ToolRegistry {
     registry
 }
 
+struct LargeAsyncTool;
+
+#[async_trait]
+impl Tool for LargeAsyncTool {
+    fn name(&self) -> &str {
+        "large_async"
+    }
+
+    fn schema(&self) -> Value {
+        json!({"type":"object","properties":{},"additionalProperties":false})
+    }
+
+    fn access(&self, _: &Value) -> AccessRequest {
+        AccessRequest {
+            kind: AccessKind::Read,
+            paths: vec![],
+            argv: None,
+        }
+    }
+
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolResult {
+        ToolResult {
+            content: "q".repeat(70_000),
+            is_error: false,
+            error_code: None,
+            artifact_id: None,
+        }
+    }
+}
+
 fn context(workspace: &TempDir, session_id: &str, task_id: &str) -> ToolCtx {
     ToolCtx {
         session_id: session_id.to_owned(),
@@ -422,7 +453,7 @@ async fn small_read_returns_line_numbers_and_records_only_its_task_snapshot() {
 
 #[test]
 fn tool_results_follow_byte_thresholds_and_keep_only_head_and_tail() {
-    let artifacts = crate::registry::ArtifactStore::default();
+    let artifacts = ArtifactStore::default();
     let small = "a".repeat(1_999);
     assert_eq!(
         crate::registry::grade_content("session-1", &small, &artifacts).content,
@@ -503,6 +534,141 @@ async fn large_file_result_can_be_read_only_by_its_session() {
             .await,
     );
     assert_eq!(denied.error_code, Some(ToolErrorCode::NotFound));
+}
+
+#[tokio::test]
+async fn all_tool_execution_paths_use_the_core_grading_rules() {
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("large.txt"), vec![b'x'; 70_000]).unwrap();
+    let mut registry = registry();
+    registry.register(Arc::new(LargeAsyncTool)).unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+    let permissions = DefaultPermissionService::new();
+
+    let (file_status, file_kind, file_bytes, _) = registry
+        .invoke_inner(
+            call("file-call", "read_file", json!({"path": "large.txt"})),
+            &ctx,
+            &permissions,
+            &mut |_, _| {},
+        )
+        .await;
+    let file = result(file_status);
+    assert_eq!(file_kind, ResultKind::Artifact);
+    assert_eq!(file_bytes, file.content.len() as u64);
+    assert!(file.artifact_id.is_some());
+
+    let (async_status, async_kind, async_bytes, _) = registry
+        .invoke_inner(
+            call("async-call", "large_async", json!({})),
+            &ctx,
+            &permissions,
+            &mut |_, _| {},
+        )
+        .await;
+    let asynchronous = result(async_status);
+    assert_eq!(async_kind, ResultKind::Artifact);
+    assert_eq!(async_bytes, asynchronous.content.len() as u64);
+    assert!(asynchronous.artifact_id.is_some());
+    assert_ne!(file.artifact_id, asynchronous.artifact_id);
+}
+
+#[tokio::test]
+async fn artifacts_survive_registry_restart_and_are_session_scoped() {
+    let workspace = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("large.txt"), vec![b'x'; 70_000]).unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+    let permissions = DefaultPermissionService::new();
+
+    let mut first = ToolRegistry::at(home.path());
+    register_file_tools(&mut first).unwrap();
+    let stored = result(
+        first
+            .invoke(
+                call("read-large", "read_file", json!({"path": "large.txt"})),
+                &ctx,
+                &permissions,
+            )
+            .await,
+    );
+    let artifact_id = stored.artifact_id.unwrap();
+    drop(first);
+
+    let mut second = ToolRegistry::at(home.path());
+    register_file_tools(&mut second).unwrap();
+    assert!(
+        second
+            .schemas("session-1")
+            .iter()
+            .any(|schema| schema.name == "read_artifact")
+    );
+    assert!(
+        !second
+            .schemas("session-2")
+            .iter()
+            .any(|schema| schema.name == "read_artifact")
+    );
+    let page = result(
+        second
+            .invoke(
+                call(
+                    "read-page",
+                    "read_artifact",
+                    json!({"id": artifact_id, "offset": 0, "limit": 8}),
+                ),
+                &ctx,
+                &permissions,
+            )
+            .await,
+    );
+    assert_eq!(page.content, "     1\tx");
+
+    let other_session = context(&workspace, "session-2", "task-2");
+    let denied = result(
+        second
+            .invoke(
+                call(
+                    "read-other-session",
+                    "read_artifact",
+                    json!({"id": artifact_id}),
+                ),
+                &other_session,
+                &permissions,
+            )
+            .await,
+    );
+    assert_eq!(denied.error_code, Some(ToolErrorCode::NotFound));
+}
+
+#[tokio::test]
+async fn denied_calls_do_not_store_artifacts() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("large.txt");
+    fs::write(&path, vec![b'x'; 70_000]).unwrap();
+    let registry = registry();
+    let ctx = context(&workspace, "session-1", "task-1");
+
+    let status = registry
+        .invoke(
+            call(
+                "denied-call",
+                "read_file",
+                json!({"path": path.to_str().unwrap()}),
+            ),
+            &ctx,
+            &DefaultPermissionService::new(),
+        )
+        .await;
+    assert!(matches!(status, InvocationStatus::Denied(_)));
+    assert!(!registry.artifacts().has_artifact("session-1"));
+    assert!(
+        registry
+            .artifacts()
+            .artifact_path_for_tool_call("session-1", "denied-call")
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -811,7 +977,7 @@ async fn resolving_sensitive_symlink_returns_permission_denied_error_code() {
 
 #[test]
 fn artifact_pages_preserve_utf8_across_byte_boundaries() {
-    let artifacts = crate::registry::ArtifactStore::default();
+    let artifacts = ArtifactStore::default();
     let content = format!("{}😀{}", "a".repeat(16_382), "b".repeat(50_000));
     let artifact = crate::registry::grade_content("session-1", &content, &artifacts);
     let id = artifact.artifact_id.unwrap();
@@ -837,27 +1003,27 @@ fn artifact_pages_preserve_utf8_across_byte_boundaries() {
 
 #[test]
 fn artifact_page_reports_when_limit_cannot_fit_next_utf8_character() {
-    let artifacts = crate::registry::ArtifactStore::default();
+    let artifacts = ArtifactStore::default();
     let content = format!("😀{}", "a".repeat(65_533));
     let artifact = crate::registry::grade_content("session-1", &content, &artifacts);
     let id = artifact.artifact_id.unwrap();
 
     assert!(matches!(
         artifacts.read("session-1", &id, 0, 1),
-        Err(crate::registry::ArtifactReadError::LimitTooSmall { required: 4 })
+        Err(ArtifactReadError::LimitTooSmall { required: 4 })
     ));
 }
 
 #[test]
 fn artifact_page_rejects_offset_inside_utf8_character() {
-    let artifacts = crate::registry::ArtifactStore::default();
+    let artifacts = ArtifactStore::default();
     let content = format!("x😀{}", "a".repeat(65_532));
     let artifact = crate::registry::grade_content("session-1", &content, &artifacts);
     let id = artifact.artifact_id.unwrap();
 
     assert!(matches!(
         artifacts.read("session-1", &id, 2, 16),
-        Err(crate::registry::ArtifactReadError::InvalidOffset {
+        Err(ArtifactReadError::InvalidOffset {
             next_valid_offset: 5
         })
     ));
