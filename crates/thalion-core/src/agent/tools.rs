@@ -63,6 +63,7 @@ pub(super) fn announce(events: &ToolEventSink, call: &ToolCall, step: u32, eval:
             } else {
                 serde_json::Value::Null
             },
+            provider_state: call.provider_state.clone(),
             meta,
         })
     });
@@ -164,3 +165,6 @@ pub(super) fn failure(code: ToolErrorCode, detail: &str) -> ToolResult {
 pub(super) fn cancelled() -> ToolResult {
     failure(ToolErrorCode::Cancelled, "cancelled")
 }
+
+#[cfg(test)]
+mod tests;

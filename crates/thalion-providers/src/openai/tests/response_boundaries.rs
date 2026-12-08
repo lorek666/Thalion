@@ -48,7 +48,8 @@ async fn length_retains_only_finished_calls_in_both_response_formats() {
                 Ok(StreamEvent::ToolCall(ToolCall {
                     id: "first".into(),
                     name: "echo".into(),
-                    args: json!({})
+                    args: json!({}),
+                    provider_state: None,
                 })),
                 Ok(StreamEvent::Done(StopReason::MaxTokens))
             ]
@@ -70,12 +71,14 @@ async fn empty_and_missing_arguments_preserve_call_ids_for_invalid_arguments() {
                 Ok(StreamEvent::ToolCall(ToolCall {
                     id: "blank".into(),
                     name: "echo".into(),
-                    args: Value::Null
+                    args: Value::Null,
+                    provider_state: None,
                 })),
                 Ok(StreamEvent::ToolCall(ToolCall {
                     id: "missing".into(),
                     name: "echo".into(),
-                    args: Value::Null
+                    args: Value::Null,
+                    provider_state: None,
                 })),
                 Ok(StreamEvent::Done(StopReason::ToolUse))
             ]

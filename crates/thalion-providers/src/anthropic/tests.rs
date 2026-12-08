@@ -403,6 +403,7 @@ async fn request_body_has_top_level_system_and_paired_tool_results() {
                     id: "toolu_1".to_owned(),
                     name: "echo".to_owned(),
                     args: json!({"text": "hi"}),
+                    provider_state: None,
                 }),
             ],
             interrupted: false,
@@ -657,6 +658,7 @@ async fn complete_zero_argument_tool_call_is_still_emitted() {
         id: "toolu_1".to_owned(),
         name: "echo".to_owned(),
         args: json!({}),
+        provider_state: None,
     }))));
 }
 
@@ -1017,6 +1019,7 @@ async fn non_streaming_fallback_parses_text_tool_use_and_usage() {
         id: "toolu_1".to_owned(),
         name: "echo".to_owned(),
         args: json!({"text": "hi"}),
+        provider_state: None,
     }))));
     assert!(events.contains(&Ok(StreamEvent::Usage(Usage {
         input: Some(4),
@@ -1415,7 +1418,8 @@ async fn truncated_json_keeps_only_complete_tool_inputs() {
             Ok(StreamEvent::ToolCall(ToolCall {
                 id: "complete".into(),
                 name: "echo".into(),
-                args: json!({"text":"ok"})
+                args: json!({"text":"ok"}),
+                provider_state: None,
             })),
             Ok(StreamEvent::Done(StopReason::MaxTokens))
         ]
@@ -1524,6 +1528,7 @@ async fn malformed_tool_input_stays_invalid_locally_and_can_be_sent_back_with_th
         id: "bad".into(),
         name: "echo".into(),
         args: Value::Null,
+        provider_state: None,
     };
     assert_eq!(
         events,

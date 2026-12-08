@@ -1418,6 +1418,7 @@ fn parse_response_tool_call(
         id: call.id.unwrap_or_else(generated_tool_call_id),
         name,
         args,
+        provider_state: None,
     }))
 }
 
@@ -1458,6 +1459,7 @@ impl PartialToolCall {
             id: self.id.unwrap_or_else(generated_tool_call_id),
             name,
             args,
+            provider_state: None,
         }))
     }
 }

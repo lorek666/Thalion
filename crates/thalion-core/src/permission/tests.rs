@@ -78,6 +78,44 @@ fn the_same_call_gives_the_same_digest_whatever_the_key_order() {
 }
 
 #[test]
+fn provider_state_is_not_part_of_the_approval_digest() {
+    let workspace = Workspace::new();
+    let service = DefaultPermissionService::with_sandbox_available(true);
+    let path = workspace.root.join("notes.txt");
+    let call_with = |state: Value| -> ToolCall {
+        serde_json::from_value(json!({
+            "id": "write-1",
+            "name": "write_file",
+            "args": { "path": "notes.txt" },
+            "provider_state": state,
+        }))
+        .expect("the call deserializes")
+    };
+    let first = decision_for(
+        &service,
+        &workspace,
+        &call_with(json!({ "thoughtSignature": "sig-a" })),
+        AccessKind::Write,
+        std::slice::from_ref(&path),
+        None,
+    );
+    let second = decision_for(
+        &service,
+        &workspace,
+        &call_with(json!({ "thoughtSignature": "sig-b" })),
+        AccessKind::Write,
+        std::slice::from_ref(&path),
+        None,
+    );
+    let first_digest = ask_digest(first).expect("a write should ask for approval");
+    let second_digest = ask_digest(second).expect("a write should ask for approval");
+    assert_eq!(
+        first_digest, second_digest,
+        "provider_state must not change the approval digest"
+    );
+}
+
+#[test]
 fn any_changed_argument_or_path_gives_a_different_digest() {
     let base = digest(
         "write_file",
@@ -238,6 +276,7 @@ fn call(id: &str, name: &str, args: Value) -> ToolCall {
         id: id.to_owned(),
         name: name.to_owned(),
         args,
+        provider_state: None,
     }
 }
 

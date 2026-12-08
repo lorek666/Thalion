@@ -19,6 +19,7 @@ fn passing_replies() -> Vec<Reply> {
                 id: "call-1".to_owned(),
                 name: "echo".to_owned(),
                 args: json!({"text": "thalion-tools-ok"}),
+                provider_state: None,
             })),
             Ok(StreamEvent::Done(StopReason::ToolUse)),
         ]),
@@ -246,6 +247,7 @@ async fn tool_probe_fails_when_stream_disconnects_after_matching_tool_call() {
             id: "call-1".to_owned(),
             name: "echo".to_owned(),
             args: json!({"text": "thalion-tools-ok"}),
+            provider_state: None,
         })),
         Err(ProviderError::Network("stream disconnected".to_owned())),
     ]);

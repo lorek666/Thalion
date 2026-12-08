@@ -535,6 +535,7 @@ async fn request_serializes_assistant_tool_calls_and_tool_results() {
                     id: "call_1".to_owned(),
                     name: "read_file".to_owned(),
                     args: json!({"path": "a.txt"}),
+                    provider_state: None,
                 }),
             ],
             interrupted: false,
@@ -607,11 +608,13 @@ async fn stream_assembles_multiple_tool_calls_by_index() {
                 id: "call_a".to_owned(),
                 name: "echo".to_owned(),
                 args: json!({"text": "first"}),
+                provider_state: None,
             })),
             Ok(StreamEvent::ToolCall(thalion_core::provider::ToolCall {
                 id: "call_b".to_owned(),
                 name: "echo".to_owned(),
                 args: json!({"text": "second"}),
+                provider_state: None,
             })),
             Ok(StreamEvent::Usage(Usage {
                 input: Some(7),
@@ -660,6 +663,7 @@ async fn stream_appends_repeated_tool_name_delta_fragments() {
         id: "call_repeated".to_owned(),
         name: "xx".to_owned(),
         args: json!({}),
+        provider_state: None,
     }))));
 }
 
@@ -701,6 +705,7 @@ async fn non_stream_json_fallback_still_returns_complete_events() {
                 id: "call_json".to_owned(),
                 name: "echo".to_owned(),
                 args: json!({"text": "json"}),
+                provider_state: None,
             })),
             Ok(StreamEvent::Usage(Usage {
                 input: Some(5),
