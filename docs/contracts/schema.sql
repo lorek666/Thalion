@@ -31,9 +31,15 @@ CREATE TABLE checkpoints (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, path TEXT 
   restored_at TEXT);
 
 CREATE TABLE usage_records (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT,
-  provider TEXT NOT NULL, model TEXT NOT NULL, input INTEGER, cached_input INTEGER,
+  turn INTEGER, provider TEXT NOT NULL, model TEXT NOT NULL, input INTEGER, cached_input INTEGER,
   cache_write_input INTEGER, output INTEGER, reasoning_output INTEGER, total INTEGER,
   estimated_input INTEGER, created_at TEXT NOT NULL);
+
+-- D16（2026-12-08 定）：trace span 表，字段按 telemetry.md；不引入 OpenTelemetry 依赖。
+CREATE TABLE spans (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT,
+  parent_id TEXT, name TEXT NOT NULL, start_ts TEXT NOT NULL, end_ts TEXT,
+  status TEXT NOT NULL, error_kind TEXT, tokens INTEGER, cache_hit INTEGER,
+  attributes_json TEXT);
 
 CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN

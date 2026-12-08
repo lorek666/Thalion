@@ -26,8 +26,13 @@ pub struct Usage { pub input: Option<u64>, pub cached_input: Option<u64>,
                    pub reasoning_output: Option<u64>, pub total: Option<u64> }
 
 pub enum ProviderError { BadUrl, InvalidKey, InsufficientBalance, RateLimited, Timeout,
-                         Unsupported(String), Http(u16, String), Network(String),
+                         ContextOverflow, Unsupported(String), Http(u16, String), Network(String),
                          Retryable { source: Box<ProviderError>, retry_after: Option<std::time::Duration> } }
+
+// 2026-12-08 用户授权总控裁定（D9、D11）：`ContextOverflow` 表示 provider 明确报"上下文超限"（不再归 Http(400)），
+// 对应 `ProviderErrorKind::ContextOverflow`，不可重试；M1 不做超限后缩小再试。
+// `LimitKind` 增加 `CompactionExhausted`（连续压缩 3 次仍超限）；读取事件时兼容不认识的枚举值。
+// `ContextWindowId` 为压缩窗口标识新类型（ULID 字符串），T07 落地；`messages.context_window_id` 与 `compacted` 事件使用。
 
 // tool.rs
 #[async_trait]

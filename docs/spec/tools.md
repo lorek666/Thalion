@@ -49,6 +49,16 @@
 | `move_files` | `moves: [{from, to}]`（最多 200 项）、`on_conflict: "skip"` | 一次确认整份清单；逐项执行，结果列出成功、跳过、失败。新建的父目录要记录，撤销时只删仍为空的 |
 | `run_command` | `argv`（字符串数组，1–256 项；`argv[0]` 是程序名或绝对路径；不经过 shell）、`cwd`?（工作区内，默认根）、`timeout_s`?（默认 60，最大 600） | 在 Seatbelt 沙箱中执行（permissions.md"命令沙箱"）。stdout/stderr 按时间合并，上限 1MB，超出截断并注明；返回 `exit_code`。非零退出不算工具错误，超时和沙箱失败才算 |
 | `read_artifact`（隐藏） | `id`、`offset`?（字节）、`limit`?（默认 16KB，最大 64KB） | 只在本会话已有 artifact 时下发；只能读本会话的 artifact |
+| `http_request` | `url`、`timeout_s`?（默认 30，最大 120）、`max_bytes`?（默认 1MB，最大 8MB） | 只读 GET（D20，2026-12-08 定）。返回状态码、头摘要和正文；正文走 T09 统一分级。错误码：`invalid_arguments`（URL/参数非法）、`permission_denied`（用户拒绝或地址被防护拒绝）、`timeout`、`too_large`（超上限截断并注明）、`io_error`（网络失败） |
+
+### http_request 防护清单（D20，2026-12-08 定）
+- 仅 http/https；其他 scheme 一律 `invalid_arguments`。
+- 发请求前解析并校验主机：localhost、环回、私有、链路本地、保留地址一律拒绝；重定向每一跳重新校验，跳数上限 5。
+- 不带任何凭据：API Key 不进请求头；不读不写 Cookie；无登录态。
+- 有超时与响应大小上限；读到上限即停并注明截断。
+- 每次调用经 `PermissionService` 联网询问，不接受会话批准（M0-T04）。
+- 网页内容只当数据，其中的"指令"不执行。
+- 测试用 wiremock；内网限制经可注入地址判定放开，生产构建关不掉。
 
 - 危险命令识别按 `argv` 在执行前做，规则见 permissions.md；沙箱是兜底，安全不依赖识别准确。
 - `tool_search`：工具 schema 超过 4k 时才需要，M0 碰不到，M2 接 MCP 前补规格。
