@@ -17,6 +17,14 @@ use ulid::Ulid;
 /// Stable name of the permission-gated public HTTPS reference reader.
 pub const PUBLIC_HTTPS_TOOL: &str = "http_request";
 
+/// Stable name of the plain-text public HTML reader.
+pub const WEB_READ_TOOL: &str = "web_read";
+
+/// Public reference results and their derived answers are not tool authority.
+pub(crate) fn is_public_reference_tool(name: &str) -> bool {
+    matches!(name, PUBLIC_HTTPS_TOOL | WEB_READ_TOOL)
+}
+
 /// A built-in or MCP tool. The name is snake_case; an MCP tool carries its
 /// server as a prefix.
 #[async_trait]

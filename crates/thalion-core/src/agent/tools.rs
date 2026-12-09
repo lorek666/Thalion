@@ -7,7 +7,7 @@ use crate::permission::{
     CallOrigin, DecisionKind, DenyReason, PermissionService, Risk, UserAnswer,
 };
 use crate::provider::{ToolCall, ToolSpec};
-use crate::tool::{PUBLIC_HTTPS_TOOL, ToolCtx, ToolErrorCode, ToolResult};
+use crate::tool::{ToolCtx, ToolErrorCode, ToolResult, is_public_reference_tool};
 
 use super::{ToolEventSink, model::Interrupt};
 
@@ -56,7 +56,7 @@ pub trait ToolDispatcher: Send + Sync {
 
 pub(super) fn announce(events: &ToolEventSink, call: &ToolCall, step: u32, eval: bool) {
     events.emit(|meta| {
-        let event_args = if eval && call.name != PUBLIC_HTTPS_TOOL {
+        let event_args = if eval && !is_public_reference_tool(&call.name) {
             call.args.clone()
         } else {
             serde_json::Value::Null

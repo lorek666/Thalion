@@ -240,3 +240,23 @@ fn t15_normal_cli_registry_advertises_the_bounded_public_read_tool() {
     )
     .unwrap();
 }
+
+#[test]
+fn t16_normal_cli_registers_a_distinct_bounded_web_read_schema() {
+    let home = tempfile::tempdir().unwrap();
+    let registry = create_registry(home.path()).unwrap();
+    let definitions = registry.schemas("fixture-session");
+    assert!(definitions.iter().any(|tool| tool.name == "http_request"));
+    let item = definitions
+        .iter()
+        .find(|tool| tool.name == "web_read")
+        .expect("the ordinary CLI should offer the separately scoped HTML reader");
+    let properties = item.schema["properties"].as_object().unwrap();
+    assert_eq!(properties.len(), 3);
+    assert_eq!(item.schema["required"], serde_json::json!(["url"]));
+    assert_eq!(item.schema["additionalProperties"], false);
+    assert_eq!(properties["timeout_s"]["maximum"], 30);
+    assert_eq!(properties["max_bytes"]["maximum"], 32 * 1024);
+    let tokens = TokenEstimator::new().count_json(&item.schema);
+    assert!((1..=256).contains(&tokens));
+}

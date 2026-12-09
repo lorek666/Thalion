@@ -16,7 +16,7 @@ use crate::permission::{PermissionService, approval_digest};
 use crate::provider::{ChatRequest, Provider, ProviderErrorKind, StopReason, ToolCall};
 use crate::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
 use crate::telemetry::{TraceKind, TraceSpan, TraceStatus};
-use crate::tool::{PUBLIC_HTTPS_TOOL, ToolCtx, ToolErrorCode, ToolResult, new_tool_id};
+use crate::tool::{ToolCtx, ToolErrorCode, ToolResult, is_public_reference_tool, new_tool_id};
 
 pub use history::{SessionHistory, ToolEventSink};
 use model::{Interrupt, Response};
@@ -315,7 +315,7 @@ impl<'a> Agent<'a> {
                 };
                 // The remainder of this task may summarize the response, but
                 // remote text never authorizes another tool, even if proposed.
-                if call.name == PUBLIC_HTTPS_TOOL {
+                if is_public_reference_tool(&call.name) {
                     reference_only = true;
                 }
                 let tool_end_ts = OffsetDateTime::now_utc().max(tool_start_ts);
@@ -357,8 +357,10 @@ impl<'a> Agent<'a> {
                             .map(|index| tool_names[index].clone()),
                     },
                 });
-                history
-                    .push_observation(tool_message(call, result), call.name == PUBLIC_HTTPS_TOOL);
+                history.push_observation(
+                    tool_message(call, result),
+                    is_public_reference_tool(&call.name),
+                );
             }
             if let Some(stop) = stop.or_else(|| interrupt.current()) {
                 break 'task stop;
