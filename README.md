@@ -4,22 +4,54 @@
 
 泰然是一个面向普通用户的开源桌面 Agent。它在你选定的文件夹里帮你整理文件、改文档、查资料、跑命令，动手改之前会先征得你的同意。
 
-> 状态：早期开发中（M0：macOS 命令行版本）。还不能日常使用。
+> 目前可从源码试用 macOS 命令行预览版。本指南不提供桌面安装包。请先用文件副本试验。
 
 ## 设计原则
-- **先问再做**：写入、删除、执行命令、联网前都要你确认；危险操作每次单独确认。
+- **先问再做**：工具写入、删除、执行命令或访问网络前都要你确认；危险操作每次单独确认。
 - **只碰你给的文件夹**：工作区外的路径和 `.env`、密钥、`~/.ssh` 等敏感文件一律拒绝。
 - **文件改动可撤销**。内置文件工具改动前会建立恢复点，即使文件夹没有使用 Git 也能撤销。执行命令、上传文件和调用外部服务可能产生无法撤销的结果，泰然会在请求确认时提醒你。
 - **命令在沙箱里跑**：macOS 上用系统沙箱限制命令能访问的范围，沙箱不可用时直接拒绝。
-- **凭据不落盘**：API Key 只存在系统钥匙串里，日志默认脱敏。
+- **凭据保存在系统钥匙串**：不要把 API Key 粘贴到终端命令或对话里。运行日志默认脱敏。
 
-## 从源码构建
-需要 Rust（版本见 `rust-toolchain.toml`，用 rustup 会自动安装）。
+## macOS 命令行快速上手
 
+**1. 构建并选好试验文件夹。** 在仓库根目录运行（Rust 版本见 [rust-toolchain.toml](rust-toolchain.toml)）：
+
+```sh
+cargo build --locked -p thalion-cli --bins
+./target/debug/thalion --help
 ```
-cargo build --workspace
-cargo test --workspace
+
+上面的命令会同时构建泰然 CLI 和用于在沙箱里运行命令的配套程序。下面的命令也在仓库根目录运行。先建好一个文件夹，放入几份不敏感文件的副本，把示例中的 `./trial` 换成该目录。若设置过 Cargo 输出目录，请使用对应的二进制路径。
+
+**2. 测试模型连接。** 真实连接目前需要 macOS 钥匙串里已有可用的通用密码。CLI 只读取凭据，不提供保存密钥的命令。钥匙串服务名按连接区分：Anthropic 为 `thalion-anthropic`，Gemini 为 `thalion-gemini`，中转站为 `thalion`。默认账户名是 `default`；若使用其他账户，每条连接或聊天命令都加 `--keyring-account 账户名`。账户名不是密钥。
+
+以下用 Anthropic 举例。把 `MODEL_ID` 换成你有权使用的模型 ID：
+
+```sh
+./target/debug/thalion test-connection --provider anthropic --model MODEL_ID
+./target/debug/thalion chat --provider anthropic --model MODEL_ID --workspace "./trial"
 ```
+
+连接测试会列出工具调用、流式输出、长上下文和提示缓存四项自检结果。要用 Gemini，把两条命令中的 `anthropic` 换为 `gemini`；要用自己信任的中转站，改为 `--provider relay` 并加 `--base-url` 和该站的 HTTPS 基础地址。官方服务不接受自定义地址。**模型连接和工具联网是两回事**：聊天内容和用于回答的工具结果会发给选定的模型服务；拒绝工具联网并不会让对话离线。
+
+**3. 试一次整理，再撤销。** 在对话中输入“把当前文件夹里的文件按扩展名分类”。先核对确认提示中的路径。要批准，可在中文界面输入 `是`，或在英文界面输入 `yes`；不想执行时，输入 `否` 或 `no`。只有确认内置文件工具已落地可撤销改动时才会出现提示，包括任务只完成一部分的情况。只拒绝或已确认没有文件改动时不会出现提示。
+
+在下一个消息提示符按 Ctrl-D 退出对话。把 `TASK_ID` 换成撤销提示里的任务编号，用原来的工作区和泰然数据目录运行：
+
+```sh
+./target/debug/thalion undo TASK_ID --workspace "./trial"
+```
+
+查看已恢复数和冲突数；有冲突的文件不会被覆盖，请自行核对。撤销只针对记录下来的内置文件操作，不会回滚外部命令或服务。
+
+**继续上次对话。** 用相同的工作区、模型服务地址、钥匙串账户、模型和泰然数据目录重新启动：
+
+```sh
+./target/debug/thalion chat --resume --provider anthropic --model MODEL_ID --workspace "./trial"
+```
+
+看到提示后输入一条新消息。泰然只恢复能核实的近期已完成对话文本，不会重跑工具或沿用上次的批准。如果找不到匹配记录，去掉 `--resume` 可开始新对话。需要切换界面语言时，加 `--locale zh-CN` 或 `--locale en`。
 
 ## 参与贡献
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
