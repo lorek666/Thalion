@@ -73,12 +73,17 @@ impl FileCheckpointStore {
             }
             let updated =
                 super::modified_time(&dir.symlink_metadata("journal.jsonl")?).unwrap_or(now);
+            self.verify_index(&task, &journal)?;
             candidates.push((updated, task, size));
         }
         candidates.sort_unstable();
         for (updated, task, size) in candidates {
             if total > MAX_BYTES || now.duration_since(updated).is_ok_and(|age| age >= MAX_AGE) {
-                self.root.remove_dir_all(task)?;
+                self.root.remove_dir_all(&task)?;
+                sync_directory(&self.root)?;
+                self.checkpoint_index()?
+                    .delete_task_checkpoints(&task)
+                    .map_err(io::Error::other)?;
                 total = total.saturating_sub(size);
             }
         }
@@ -114,6 +119,8 @@ mod tests {
         let _store = FileCheckpointStore::open(home.path(), second.path()).unwrap();
         assert!(!task.exists());
         assert_eq!(fs::read(&path).unwrap(), b"old");
+        let index = thalion_core::store::Store::open_at(home.path()).unwrap();
+        assert!(index.task_checkpoints("old").unwrap().is_empty());
     }
 
     #[test]

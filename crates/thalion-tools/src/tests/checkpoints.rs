@@ -1,3 +1,4 @@
+mod indexed_completion;
 mod undo_interrupted;
 
 use super::*;
@@ -43,6 +44,218 @@ impl Fixture {
         assert!(!output.is_error, "{output:?}");
         output
     }
+}
+
+#[tokio::test]
+async fn a_completed_file_undo_has_a_durable_index_and_journal_time() {
+    let fixture = Fixture::new();
+    let path = fixture.workspace.path().join("checkpoint.txt");
+    fs::write(&path, "before").unwrap();
+    fixture
+        .run(
+            "read-checkpoint",
+            "read_file",
+            json!({"path":"checkpoint.txt"}),
+        )
+        .await;
+    fixture
+        .run(
+            "edit-checkpoint",
+            "edit_file",
+            json!({
+                "path":"checkpoint.txt", "old_string":"before", "new_string":"after"
+            }),
+        )
+        .await;
+    assert!(
+        fixture
+            .home
+            .path()
+            .join(thalion_core::store::DATABASE_FILE)
+            .is_file(),
+        "taking a checkpoint must register a durable SQLite index"
+    );
+    let index = thalion_core::store::Store::open_at(fixture.home.path()).unwrap();
+    let before = index.task_checkpoints("task").unwrap();
+    assert_eq!(before.len(), 1);
+    let row = &before[0];
+    assert_eq!(
+        row.path,
+        fixture
+            .ctx
+            .workspace
+            .join("checkpoint.txt")
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(row.op, "modify");
+    assert!(row.existed_before);
+    assert_eq!(
+        fs::read_to_string(fixture.home.path().join(row.backup_path.as_ref().unwrap())).unwrap(),
+        "before"
+    );
+    assert!(!row.created_at.is_empty());
+    assert!(row.restored_at.is_none());
+    assert_eq!(fixture.store.undo_task("task").unwrap().files_restored, 1);
+    let completed = index.task_checkpoints("task").unwrap();
+    let timestamp = completed[0].restored_at.as_deref().unwrap();
+    assert_eq!(completed[0].id, row.id);
+    assert_eq!(completed[0].created_at, row.created_at);
+    assert_eq!(fixture.store.undo_task("task").unwrap().files_restored, 0);
+    assert_eq!(index.task_checkpoints("task").unwrap(), completed);
+    let text =
+        fs::read_to_string(fixture.home.path().join("checkpoints/task/journal.jsonl")).unwrap();
+    assert!(
+        text.lines().any(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            record["type"] == "undo_completed"
+                && record["indexed"]["restored_at"] == timestamp
+                && record["indexed"]["checkpoint_ids"] == json!([row.id])
+        }),
+        "the index must match the authoritative undo completion"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "before");
+}
+
+#[tokio::test]
+async fn a_mismatched_checkpoint_index_stops_undo_and_restart_without_replaying() {
+    let fixture = Fixture::new();
+    let note = fixture.ctx.workspace.join("new.txt");
+    fixture
+        .run(
+            "write-mismatch",
+            "write_file",
+            json!({"path":"new.txt","content":"keep me"}),
+        )
+        .await;
+    let index = thalion_core::store::Store::open_at(fixture.home.path()).unwrap();
+    let before = index.task_checkpoints("task").unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].op, "create");
+    assert!(before[0].backup_path.is_none());
+    assert!(!before[0].existed_before);
+    let journal = fixture.home.path().join("checkpoints/task/journal.jsonl");
+    let before_journal = fs::read(&journal).unwrap();
+    index.delete_task_checkpoints("task").unwrap();
+
+    let error = fixture.store.undo_task("task").unwrap_err();
+    assert!(
+        matches!(error, CheckpointError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData)
+    );
+    assert_eq!(fs::read_to_string(&note).unwrap(), "keep me");
+    assert_eq!(fs::read(&journal).unwrap(), before_journal);
+
+    let Fixture {
+        ctx,
+        store,
+        workspace: _workspace,
+        home,
+        ..
+    } = fixture;
+    let root = ctx.workspace.clone();
+    drop(ctx);
+    drop(store);
+    let error = FileCheckpointStore::open(home.path(), &root)
+        .err()
+        .expect("missing index is detected on restart");
+    assert!(
+        matches!(error, CheckpointError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData)
+    );
+    assert_eq!(fs::read_to_string(&note).unwrap(), "keep me");
+    assert_eq!(fs::read(&journal).unwrap(), before_journal);
+}
+
+#[tokio::test]
+async fn a_stale_sqlite_undo_completion_never_replays_the_durable_file_change() {
+    let fixture = Fixture::new();
+    let note = fixture.ctx.workspace.join("new.txt");
+    fixture
+        .run(
+            "write-complete",
+            "write_file",
+            json!({"path":"new.txt","content":"temporary"}),
+        )
+        .await;
+    assert_eq!(fixture.store.undo_task("task").unwrap().files_restored, 1);
+    assert!(!note.exists());
+    let journal = fixture.home.path().join("checkpoints/task/journal.jsonl");
+    let original_log = fs::read(&journal).unwrap();
+    let index = thalion_core::store::Store::open_at(fixture.home.path()).unwrap();
+    let mut rows = index.task_checkpoints("task").unwrap();
+    assert!(rows[0].restored_at.is_some());
+    // Model the crash after the journal was fsynced, but before the SQL update.
+    index.delete_task_checkpoints("task").unwrap();
+    rows[0].restored_at = None;
+    index.insert_checkpoint(&rows[0]).unwrap();
+    fs::write(&note, "user replacement").unwrap();
+
+    let Fixture {
+        ctx,
+        store,
+        workspace: _workspace,
+        home,
+        ..
+    } = fixture;
+    let root = ctx.workspace.clone();
+    drop(ctx);
+    drop(store);
+    let error = FileCheckpointStore::open(home.path(), &root)
+        .err()
+        .expect("unindexed completion is detected");
+    assert!(
+        matches!(error, CheckpointError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData)
+    );
+    assert_eq!(fs::read_to_string(&note).unwrap(), "user replacement");
+    assert_eq!(fs::read(journal).unwrap(), original_log);
+    assert_eq!(index.task_checkpoints("task").unwrap(), rows);
+}
+
+#[tokio::test]
+async fn legacy_journals_undo_without_inventing_historical_timestamps() {
+    let fixture = Fixture::new();
+    let note = fixture.ctx.workspace.join("old.txt");
+    fixture
+        .run(
+            "write-legacy",
+            "write_file",
+            json!({"path":"old.txt","content":"created"}),
+        )
+        .await;
+    let Fixture {
+        ctx,
+        store,
+        workspace: _workspace,
+        home,
+        ..
+    } = fixture;
+    let root = ctx.workspace.clone();
+    drop(ctx);
+    drop(store);
+
+    let journal = home.path().join("checkpoints/task/journal.jsonl");
+    let frames = fs::read_to_string(&journal).unwrap();
+    let legacy = frames
+        .lines()
+        .map(|line| {
+            let mut frame: Value = serde_json::from_str(line).unwrap();
+            if frame["type"] == "checkpoint" {
+                frame["backup"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("created_at");
+            }
+            frame.to_string() + "\n"
+        })
+        .collect::<String>();
+    fs::write(&journal, legacy).unwrap();
+    let index = thalion_core::store::Store::open_at(home.path()).unwrap();
+    index.delete_task_checkpoints("task").unwrap();
+
+    let store = FileCheckpointStore::open(home.path(), &root).unwrap();
+    assert_eq!(store.undo_task("task").unwrap().files_restored, 1);
+    assert!(!note.exists());
+    assert!(index.task_checkpoints("task").unwrap().is_empty());
+    assert!(!fs::read_to_string(journal).unwrap().contains("restored_at"));
 }
 
 #[tokio::test]

@@ -2,6 +2,19 @@ use std::path::PathBuf;
 
 use super::*;
 
+fn index_before_undo_completion(home: &std::path::Path) {
+    let index = thalion_core::store::Store::open_at(home).unwrap();
+    let mut rows = index.task_checkpoints("task").unwrap();
+    // The fixture truncates the completed journal after giving the real undo
+    // code a chance to publish. Recreate the index as it was at that same
+    // point, before the completion frame or the index update became durable.
+    index.delete_task_checkpoints("task").unwrap();
+    for row in &mut rows {
+        row.restored_at = None;
+        index.insert_checkpoint(row).unwrap();
+    }
+}
+
 async fn write_note(fixture: &Fixture, id: &str, content: &str) {
     fixture
         .run("read", "read_file", json!({"path":"note"}))
@@ -80,6 +93,7 @@ async fn recovering_a_published_undo_requires_its_original_file_identity() {
             "undo_completed"
         );
         fs::write(journal, format!("{prefix}\n")).unwrap();
+        index_before_undo_completion(home.path());
         if replace {
             fs::rename(&note, workspace.path().join("published-entry")).unwrap();
             fs::write(&note, "first").unwrap();
@@ -164,6 +178,7 @@ async fn check_retained_undo_entry(moving: bool) {
             .expect("undo must persist the chosen staging entry"),
     );
     fs::write(&journal, format!("{prefix}\n")).unwrap();
+    index_before_undo_completion(home.path());
     fs::create_dir(entry.parent().unwrap()).unwrap();
     fs::rename(&retained, &entry).unwrap();
     if moving {
@@ -250,6 +265,7 @@ async fn interrupted_undo_copy_preserves_its_stage_until_the_user_moves_it() {
         assert!(!proof["expected"].is_null());
         let end = if copied { *proof_end } else { *intent_end };
         fs::write(&journal, format!("{}\n", lines[..=end].join("\n"))).unwrap();
+        index_before_undo_completion(home.path());
         // Recreate a stop during copying, or after the identity was recorded but
         // before publication. Keep the actual edited inode at the public name.
         fs::rename(&note, &stage).unwrap();
