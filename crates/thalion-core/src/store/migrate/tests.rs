@@ -1,7 +1,7 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, types::Value};
 use tempfile::tempdir;
 
-use super::{LATEST_VERSION, MIGRATIONS, migrate_to};
+use super::{LATEST_VERSION, MIGRATIONS, migrate, migrate_to};
 use crate::store::{DATABASE_FILE, Store, StoreError};
 
 fn version(conn: &Connection) -> u32 {
@@ -76,7 +76,96 @@ fn the_initial_migration_has_no_tasks_and_the_second_adds_it() {
     assert!(!table_exists(&conn, "tasks"));
     migrate_to(&mut conn, 2).expect("migrate v2");
     assert!(table_exists(&conn, "tasks"));
-    assert_eq!(version(&conn), LATEST_VERSION);
+    assert_eq!(version(&conn), 2);
+}
+
+fn seed_v2_tool_calls(conn: &mut Connection) {
+    migrate_to(conn, 2).expect("open the v2 schema");
+    conn.execute_batch(
+        r#"
+        INSERT INTO tool_calls
+          (rowid, id, session_id, task_id, tool, args_json, provider_state_json,
+           decision, status, result_kind, artifact_path, started_at, finished_at, error)
+        VALUES
+          (41, 'shared-call', 'session-a', 'task-a', 'read_file', '{"path":"first.txt"}',
+           '{"thoughtSignature":"fixture"}', 'allow', 'finished', 'artifact', 'artifact-a',
+           '2026-12-08T00:00:00Z', '2026-12-08T00:00:01Z', 'io_error'),
+          (11, 'earlier-call', 'session-a', 'task-earlier', 'list_dir', '{}',
+           NULL, 'deny', 'denied', NULL, NULL, NULL, NULL, NULL);
+        "#,
+    )
+    .expect("seed legacy rows with gaps in their row IDs");
+}
+
+fn tool_call_rows(conn: &Connection) -> Vec<Vec<Value>> {
+    let mut statement = conn
+        .prepare("SELECT rowid, * FROM tool_calls ORDER BY rowid")
+        .expect("prepare tool calls");
+    let column_count = statement.column_count();
+    statement
+        .query_map([], |row| {
+            (0..column_count).map(|column| row.get(column)).collect()
+        })
+        .expect("query tool calls")
+        .map(|row| row.expect("read tool call"))
+        .collect()
+}
+
+fn tool_call_schema(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'",
+        [],
+        |row| row.get(0),
+    )
+    .expect("tool_calls schema")
+}
+
+#[test]
+fn migrating_v2_preserves_tool_call_rows_and_scopes_new_ids_by_session() {
+    let home = tempdir().expect("temporary directory");
+    let mut conn = Connection::open(home.path().join(DATABASE_FILE)).expect("open");
+    seed_v2_tool_calls(&mut conn);
+    let original = tool_call_rows(&conn);
+
+    migrate(&mut conn).expect("migrate the v2 database");
+    assert_eq!(tool_call_rows(&conn), original);
+    let insert =
+        "INSERT INTO tool_calls (id, session_id, task_id, tool, args_json, decision, status)
+                  VALUES ('shared-call', ?1, 'task-b', 'read_file', '{}', 'allow', 'finished')";
+    conn.execute(insert, ["session-b"])
+        .expect("a different session may reuse the original provider ID");
+    assert!(matches!(
+        conn.execute(insert, ["session-a"]),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation
+    ));
+}
+
+#[test]
+fn a_failed_v3_version_record_rolls_back_the_tool_call_migration() {
+    let home = tempdir().expect("temporary directory");
+    let mut conn = Connection::open(home.path().join(DATABASE_FILE)).expect("open");
+    seed_v2_tool_calls(&mut conn);
+    let original = tool_call_rows(&conn);
+    let original_schema = tool_call_schema(&conn);
+    conn.execute_batch(
+        "CREATE TRIGGER stop_v3 BEFORE INSERT ON schema_migrations
+         WHEN NEW.version = 3 BEGIN SELECT RAISE(ABORT, 'injected v3 version failure'); END;",
+    )
+    .expect("install the fixture-only migration fault");
+
+    let error = migrate_to(&mut conn, 3).expect_err("migration fault");
+    assert!(error.to_string().contains("injected v3 version failure"));
+    assert_eq!(version(&conn), 2);
+    assert_eq!(tool_call_schema(&conn), original_schema);
+    assert_eq!(tool_call_rows(&conn), original);
+    assert!(!table_exists(&conn, "tool_calls_v3"));
+
+    conn.execute_batch("DROP TRIGGER stop_v3")
+        .expect("clear the fixture-only migration fault");
+    migrate_to(&mut conn, 3).expect("retry v3");
+    assert_eq!(version(&conn), 3);
+    assert_eq!(tool_call_rows(&conn), original);
 }
 
 #[test]
@@ -141,7 +230,7 @@ fn schema_migrations_are_recorded_once_and_in_order() {
         assert!(!applied_at.is_empty());
         versions.push(version);
     }
-    assert_eq!(versions, vec![1, 2]);
+    assert_eq!(versions, vec![1, 2, 3]);
     assert!(store.path().ends_with(DATABASE_FILE));
 }
 
@@ -313,6 +402,22 @@ fn schema_matches_the_contract() {
             "columns for {table}"
         );
     }
+
+    let key: Vec<(String, bool)> = store
+        .conn
+        .prepare(
+            r#"SELECT name, "notnull" FROM pragma_table_info('tool_calls')
+                    WHERE pk > 0 ORDER BY pk"#,
+        )
+        .expect("prepare tool_calls primary key")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query tool_calls primary key")
+        .map(|row| row.expect("read key column"))
+        .collect();
+    assert_eq!(
+        key,
+        vec![("session_id".to_owned(), true), ("id".to_owned(), true)]
+    );
 
     let tasks_sql: String = store
         .conn

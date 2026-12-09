@@ -4,7 +4,10 @@
 //! [`AsyncStore`], which runs every operation on tokio's blocking pool.
 
 mod events;
+mod messages;
 mod migrate;
+mod resume;
+mod tool_calls;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -25,6 +28,9 @@ use time::format_description::well_known::Rfc3339;
 use crate::event::Event;
 
 pub use events::{event_json_line, events_to_jsonl, redact_args};
+pub use messages::{AppendedMessage, NewMessage, StoredMessage};
+pub use resume::{ResumeReport, UNKNOWN_TOOL_RESULT_CONTENT};
+pub use tool_calls::ToolCallRecord;
 
 /// The database file below `THALION_HOME` (or `~/.thalion`).
 pub const DATABASE_FILE: &str = "thalion.db";
@@ -56,6 +62,38 @@ pub enum StoreError {
     InvalidTaskSteps(i64),
     #[error("the session sequence number overflowed")]
     SequenceOverflow,
+    #[error("message `{0}` has an invalid role `{1}`")]
+    InvalidMessageRole(String, String),
+    #[error("the event does not match the stored message role")]
+    MessageEventMismatch,
+    #[error("message `{id}` stores role `{stored}` but its content declares `{content}`")]
+    MessageRoleMismatch {
+        id: String,
+        stored: String,
+        content: String,
+    },
+    #[error("event session `{actual}` does not match `{expected}`")]
+    EventSessionMismatch { expected: String, actual: String },
+    #[error("tool call `{0}` appears more than once")]
+    DuplicateToolCall(String),
+    #[error("tool call `{0}` is not present in any assistant message")]
+    ToolCallWithoutMessage(String),
+    #[error("tool call `{0}` has no task ID")]
+    ToolCallTaskMissing(String),
+    #[error("tool call `{0}` has conflicting task IDs")]
+    ToolCallTaskMismatch(String),
+    #[error("tool call `{0}` message and event tool names disagree")]
+    ToolNameMismatch(String),
+    #[error("tool call `{0}` has no recorded artifact")]
+    ArtifactMissing(String),
+    #[error("tool result references unknown tool call `{0}`")]
+    OrphanToolResult(String),
+    #[error("tool call `{0}` has more than one result")]
+    DuplicateToolResult(String),
+    #[error("tool result for `{0}` appears before its call")]
+    ToolResultBeforeCall(String),
+    #[error("tool call `{0}` projection changed after it was stored")]
+    ToolCallChanged(String),
     #[error("the blocking store worker stopped")]
     WorkerStopped,
 }
@@ -433,5 +471,77 @@ impl AsyncStore {
     /// Read a session's stored JSONL, one event per line.
     pub async fn events_jsonl(&self, session_id: String) -> Result<String, StoreError> {
         self.run(move |store| store.events_jsonl(&session_id)).await
+    }
+
+    /// Append one conversation message on the blocking pool.
+    pub async fn append_message(
+        &self,
+        session_id: String,
+        message: messages::NewMessage,
+    ) -> Result<messages::AppendedMessage, StoreError> {
+        self.run(move |store| store.append_message(&session_id, message))
+            .await
+    }
+
+    /// Append conversation messages in one transaction on the blocking pool.
+    pub async fn append_messages(
+        &self,
+        session_id: String,
+        messages: Vec<messages::NewMessage>,
+    ) -> Result<Vec<messages::AppendedMessage>, StoreError> {
+        self.run(move |store| store.append_messages(&session_id, messages))
+            .await
+    }
+
+    /// Read a session's history on the blocking pool.
+    pub async fn session_messages(
+        &self,
+        session_id: String,
+    ) -> Result<Vec<messages::StoredMessage>, StoreError> {
+        self.run(move |store| store.session_messages(&session_id))
+            .await
+    }
+
+    /// Read one message on the blocking pool.
+    pub async fn message(&self, id: String) -> Result<Option<messages::StoredMessage>, StoreError> {
+        self.run(move |store| store.message(&id)).await
+    }
+
+    /// Write terminal tool-call projections on the blocking pool.
+    pub async fn sync_tool_calls(
+        &self,
+        session_id: String,
+    ) -> Result<Vec<tool_calls::ToolCallRecord>, StoreError> {
+        self.run(move |store| store.sync_tool_calls(&session_id))
+            .await
+    }
+
+    /// Read a session's tool calls on the blocking pool.
+    pub async fn session_tool_calls(
+        &self,
+        session_id: String,
+    ) -> Result<Vec<tool_calls::ToolCallRecord>, StoreError> {
+        self.run(move |store| store.session_tool_calls(&session_id))
+            .await
+    }
+
+    /// Read a tool call by its original provider ID within a session.
+    pub async fn tool_call(
+        &self,
+        session_id: String,
+        id: String,
+    ) -> Result<Option<tool_calls::ToolCallRecord>, StoreError> {
+        self.run(move |store| store.tool_call(&session_id, &id))
+            .await
+    }
+
+    /// Resume a session and repair dangling tool calls on the blocking pool.
+    pub async fn resume_session(
+        &self,
+        session_id: String,
+        now: OffsetDateTime,
+    ) -> Result<resume::ResumeReport, StoreError> {
+        self.run(move |store| store.resume_session(&session_id, now))
+            .await
     }
 }

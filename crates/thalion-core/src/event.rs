@@ -5,7 +5,8 @@
 //! not apply is left out rather than written as `null`.
 
 use serde::{Deserialize, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use time::OffsetDateTime;
 use ulid::Ulid;
@@ -46,7 +47,7 @@ pub enum Event {
     /// Streamed to the interface only; never stored.
     AssistantDelta(AssistantDelta),
     AssistantMessage(AssistantMessage),
-    /// The model proposed a call. `args` are exactly what the model sent.
+    /// The model proposed a call. File bodies stay in the private messages.
     ToolProposed(ToolProposed),
     /// A call that was refused never reaches [`Event::ToolStarted`].
     PermissionDecided(PermissionDecided),
@@ -63,54 +64,73 @@ pub enum Event {
     Error(ErrorEvent),
 }
 
-/// Remove a complete tool-argument subtree from opaque provider state.
-///
-/// The event retains provider metadata such as a replay signature while the
-/// assistant message remains the source of the complete raw provider part.
-pub(crate) fn project_provider_state(state: &Value, args: &Value) -> Option<Value> {
-    let can_match_args = args.is_object() || args.is_array();
-    project_matching_args(state, args, can_match_args)
-}
-
-fn project_matching_args(value: &Value, args: &Value, can_match_args: bool) -> Option<Value> {
-    if can_match_args && value == args {
-        return None;
-    }
-    match value {
-        Value::Array(values) => Some(Value::Array(
-            values
-                .iter()
-                .map(|value| {
-                    project_matching_args(value, args, can_match_args).unwrap_or(Value::Null)
-                })
-                .collect(),
-        )),
-        Value::Object(values) => {
-            let is_named_argument_object =
-                values.get("name").is_some_and(Value::is_string) && values.get("args").is_some();
-            Some(Value::Object(
-                values
-                    .iter()
-                    .filter_map(|(key, value)| {
-                        if is_named_argument_object && key == "args" {
-                            return None;
-                        }
-                        project_matching_args(value, args, can_match_args)
-                            .map(|projected| (key.clone(), projected))
-                    })
-                    .collect(),
-            ))
+/// Keep only supported replay metadata in diagnostics; the original Part stays
+/// in the private assistant message. Tool arguments and provider extensions
+/// (including streamed argument fragments) are not diagnostic metadata.
+pub(crate) fn project_provider_state(state: &Value) -> Option<Value> {
+    let state = state.as_object()?;
+    let mut projected = Map::new();
+    copy_string_metadata(
+        state,
+        &mut projected,
+        &["thoughtSignature", "thought_signature"],
+    );
+    if let Some(call) = state.get("functionCall").and_then(Value::as_object) {
+        let mut discriminator = Map::new();
+        copy_string_metadata(call, &mut discriminator, &["name", "id"]);
+        if !discriminator.is_empty() {
+            projected.insert("functionCall".to_owned(), Value::Object(discriminator));
         }
-        _ => Some(value.clone()),
+    }
+    (!projected.is_empty()).then_some(Value::Object(projected))
+}
+
+fn copy_string_metadata(
+    source: &Map<String, Value>,
+    target: &mut Map<String, Value>,
+    keys: &[&str],
+) {
+    for &key in keys {
+        if let Some(Value::String(value)) = source.get(key)
+            && !value.is_empty()
+        {
+            target.insert(key.to_owned(), Value::String(value.clone()));
+        }
     }
 }
 
-/// Apply the event-only provider-state projection in place.
-pub(crate) fn project_tool_proposed_state(event: &mut Event) {
-    if let Event::ToolProposed(proposed) = event
-        && let Some(state) = &proposed.provider_state
-    {
-        proposed.provider_state = project_provider_state(state, &proposed.args);
+/// Omit the documented file-body fields from persisted or exported arguments.
+pub(crate) fn project_tool_arguments<'a>(tool: &str, args: &'a Value) -> Cow<'a, Value> {
+    let body_fields: &[&str] = match tool {
+        "write_file" => &["content"],
+        "edit_file" => &["old_string", "new_string"],
+        _ => return Cow::Borrowed(args),
+    };
+    let Some(fields) = args.as_object() else {
+        return Cow::Owned(Value::Null);
+    };
+    if !body_fields.iter().any(|key| fields.contains_key(*key)) {
+        return Cow::Borrowed(args);
+    }
+    Cow::Owned(Value::Object(
+        fields
+            .iter()
+            .filter(|(key, _)| !body_fields.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    ))
+}
+
+/// Apply the private-message boundary to a tool proposal in place.
+pub(crate) fn project_tool_proposed(event: &mut Event) {
+    if let Event::ToolProposed(proposed) = event {
+        proposed.provider_state = proposed
+            .provider_state
+            .as_ref()
+            .and_then(project_provider_state);
+        if let Cow::Owned(args) = project_tool_arguments(&proposed.tool, &proposed.args) {
+            proposed.args = args;
+        }
     }
 }
 
@@ -257,15 +277,16 @@ impl Serialize for ToolProposed {
             meta: &'a EventMeta,
         }
 
+        let args = project_tool_arguments(&self.tool, &self.args);
         ProjectedToolProposed {
             tool_call_id: &self.tool_call_id,
             tool: &self.tool,
             step: self.step,
-            args: &self.args,
+            args: args.as_ref(),
             provider_state: self
                 .provider_state
                 .as_ref()
-                .and_then(|state| project_provider_state(state, &self.args)),
+                .and_then(project_provider_state),
             meta: &self.meta,
         }
         .serialize(serializer)

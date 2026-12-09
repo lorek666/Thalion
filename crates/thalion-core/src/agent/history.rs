@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use time::OffsetDateTime;
 use ulid::Ulid;
 
-use crate::event::{EVENT_VERSION, Event, EventMeta, project_tool_proposed_state};
+use crate::event::{EVENT_VERSION, Event, EventMeta, project_tool_proposed};
 use crate::session::Message;
 use crate::tool::ToolCtx;
 
@@ -88,7 +88,7 @@ impl ToolEventSink {
             if let Event::SessionStarted(start) = &mut event {
                 start.meta.task_id = None;
             }
-            project_tool_proposed_state(&mut event);
+            project_tool_proposed(&mut event);
             event.set_payload_version();
             if !matches!(event, Event::AssistantDelta(_)) {
                 journal.events.push(event.clone());
