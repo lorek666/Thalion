@@ -85,3 +85,5 @@ jobs:
       - run: cargo run -p thalion-cli --locked -- eval run evals/tasks --min-pass 0.9
         env:
           EVAL_PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+      - name: Check offline compaction and greeting budgets
+        run: python evals/run_regression.py --binary target/debug/thalion --output "${{ runner.temp }}/thalion-eval-${{ github.run_attempt }}"
