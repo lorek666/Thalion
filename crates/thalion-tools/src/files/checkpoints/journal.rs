@@ -95,6 +95,14 @@ pub(super) struct Backup {
     pub path: NativePath,
     pub op: CheckpointOp,
     pub before: Option<Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct IndexedRestore {
+    pub checkpoint_ids: Vec<String>,
+    pub restored_at: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +152,8 @@ pub(super) enum Record {
         tool_call_id: String,
         index: usize,
         restored: Option<Stamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        indexed: Option<IndexedRestore>,
     },
 }
 
@@ -179,7 +189,10 @@ pub(super) fn read(dir: &Dir) -> io::Result<(Vec<Record>, u64)> {
         .map_or(0, |index| index + 1);
     let records = bytes[..end]
         .split_inclusive(|byte| *byte == b'\n')
-        .map(|line| serde_json::from_slice(line).map_err(io::Error::other))
+        .map(|line| {
+            serde_json::from_slice(line)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        })
         .collect::<io::Result<_>>()?;
     Ok((records, end as u64))
 }
@@ -205,6 +218,11 @@ pub(super) fn append(dir: &Dir, end: &mut u64, record: &Record) -> io::Result<()
     Ok(())
 }
 
+pub(super) struct CompletedUndo {
+    pub restored: Option<Stamp>,
+    pub indexed: Option<IndexedRestore>,
+}
+
 pub(super) struct Call {
     pub id: String,
     pub tool: String,
@@ -212,11 +230,12 @@ pub(super) struct Call {
     pub backups: Vec<String>,
     pub effect: Option<(EffectState, Vec<Target>)>,
     pub undo_started: BTreeMap<usize, UndoAttempt>,
-    pub undone: BTreeMap<usize, Option<Stamp>>,
+    pub undone: BTreeMap<usize, CompletedUndo>,
 }
 
 pub(super) struct Journal {
     pub backups: BTreeMap<String, Backup>,
+    pub indexed_restores: BTreeMap<String, String>,
     pub calls: Vec<Call>,
     pub end: u64,
 }
@@ -225,6 +244,7 @@ impl Journal {
     pub fn parse(records: Vec<Record>, end: u64) -> io::Result<Self> {
         let mut journal = Self {
             backups: BTreeMap::new(),
+            indexed_restores: BTreeMap::new(),
             calls: Vec::new(),
             end,
         };
@@ -298,15 +318,20 @@ impl Journal {
                     call.undo_started.insert(index, attempt);
                 }
                 Record::UndoCompleted {
-                    index, restored, ..
+                    index,
+                    restored,
+                    indexed,
+                    ..
                 } if call.undo_started.contains_key(&index)
                     && !call.undone.contains_key(&index) =>
                 {
-                    call.undone.insert(index, restored);
+                    call.undone
+                        .insert(index, CompletedUndo { restored, indexed });
                 }
                 _ => return Err(invalid("inconsistent journal record")),
             }
         }
+        journal.indexed_restores = super::restore::index_completed_actions(&journal)?;
         Ok(journal)
     }
 }

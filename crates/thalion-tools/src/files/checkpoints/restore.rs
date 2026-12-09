@@ -3,9 +3,13 @@ use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 
 use cap_std::fs::{Dir, Permissions};
+use thalion_core::store::CheckpointRecord;
 use thalion_core::tool::{CheckpointError, CheckpointOp, EffectState, UndoReport, new_tool_id};
 
-use super::journal::{Backup, Call, NativePath, Record, Target, UndoAttempt, append};
+use super::index::{checkpoint_timestamp, compare_index};
+use super::journal::{
+    Backup, Call, IndexedRestore, Journal, NativePath, Record, Target, UndoAttempt, append,
+};
 use super::{
     FileCheckpointStore, RecoveryReport, Stamp, denied, inspect_file, invalid, sync_directory,
     valid_id,
@@ -28,9 +32,20 @@ fn read_path(target: &Target) -> PathBuf {
 impl FileCheckpointStore {
     pub(super) fn recover(&self) -> Result<Vec<RecoveryReport>, CheckpointError> {
         let mut reports = Vec::new();
-        for task_id in self.task_ids()? {
+        let task_ids = self.task_ids()?;
+        self.verify_index_tasks(&task_ids)?;
+        for task_id in task_ids {
             let dir = self.task_dir(&task_id, false)?;
             let (records, _) = super::journal::read(&dir)?;
+            if records.is_empty()
+                && !self
+                    .checkpoint_index()?
+                    .task_checkpoints(&task_id)
+                    .map_err(io::Error::other)?
+                    .is_empty()
+            {
+                return Err(invalid("checkpoint index names a task with no journal").into());
+            }
             let previously_recovered = records
                 .iter()
                 .filter_map(|record| match record {
@@ -46,6 +61,7 @@ impl FileCheckpointStore {
             let Some(mut journal) = self.load(&dir, false)? else {
                 continue;
             };
+            self.verify_index(&task_id, &journal)?;
             for call in &journal.calls {
                 if let Some((_, targets)) = &call.effect
                     && call.undo_started.len() > call.undone.len()
@@ -132,7 +148,7 @@ impl FileCheckpointStore {
                 let Some(destination) = targets.get(index + 1) else {
                     return (EffectState::Unknown, Vec::new());
                 };
-                let Some(proof) = move_source_stamp(call, backups, source) else {
+                let Some((_, proof)) = move_source_proof(call, backups, source) else {
                     return (EffectState::Unknown, Vec::new());
                 };
                 before &= source.observed.as_ref() == Some(proof);
@@ -215,8 +231,18 @@ impl FileCheckpointStore {
             .state
             .lock()
             .map_err(|_| io::Error::other("checkpoint store lock was poisoned"))?;
-        let dir = self.task_dir(task, false)?;
+        let rows = self
+            .checkpoint_index()?
+            .task_checkpoints(task)
+            .map_err(io::Error::other)?;
+        let dir = match self.task_dir(task, false) {
+            Err(CheckpointError::UnknownTask { .. }) if !rows.is_empty() => {
+                return Err(invalid("checkpoint index names a task with no journal").into());
+            }
+            result => result?,
+        };
         let mut journal = self.bound(&dir, false)?;
+        compare_index(task, &journal, &rows)?;
         let mut restored = BTreeSet::new();
         let mut conflicts = BTreeSet::new();
         let mut known = BTreeMap::new();
@@ -251,10 +277,13 @@ impl FileCheckpointStore {
                 let path = action.primary();
                 let previous = call.undo_started.get(&index);
                 let prepared = previous.and_then(|attempt| attempt.expected.as_ref());
-                if let Some(state) = call.undone.get(&index) {
+                if let Some(completed) = call.undone.get(&index) {
                     // Legacy completions sampled the public path after publication.
                     action.remember(
-                        state.as_ref().filter(|stamp| Some(*stamp) == prepared),
+                        completed
+                            .restored
+                            .as_ref()
+                            .filter(|stamp| Some(*stamp) == prepared),
                         &mut known,
                     );
                     action.follow_source(&mut selected);
@@ -298,6 +327,16 @@ impl FileCheckpointStore {
                             Outcome::AlreadyRestored(stamp) => Some(stamp),
                             Outcome::Kept => None,
                         };
+                        let checkpoint_ids: Vec<_> =
+                            action.indexed_checkpoint_ids().map(str::to_owned).collect();
+                        let indexed = if checkpoint_ids.is_empty() {
+                            None
+                        } else {
+                            Some(IndexedRestore {
+                                checkpoint_ids,
+                                restored_at: checkpoint_timestamp()?,
+                            })
+                        };
                         append(
                             &dir,
                             &mut journal.end,
@@ -305,8 +344,12 @@ impl FileCheckpointStore {
                                 tool_call_id: call.id.clone(),
                                 index,
                                 restored: state.clone(),
+                                indexed: indexed.clone(),
                             },
                         )?;
+                        if let Some(indexed) = indexed {
+                            self.write_restore_index(task, &indexed)?;
+                        }
                         action.remember(state.as_ref(), &mut known);
                         action.follow_source(&mut selected);
                         if changed && !matches!(action, Action::Directory { .. }) {
@@ -417,6 +460,7 @@ impl FileCheckpointStore {
                 source,
                 current,
                 after,
+                ..
             } => {
                 let moved = self.observe(current)?;
                 let original = self.observe(source)?;
@@ -451,7 +495,7 @@ impl FileCheckpointStore {
                 }
                 Ok(Outcome::Restored(Some(moved)))
             }
-            Action::Directory { path, stamp } => {
+            Action::Directory { path, stamp, .. } => {
                 let current = self.observe(path)?;
                 if current == Stamp::Missing {
                     start(Some(&Stamp::Missing), None)?;
@@ -586,15 +630,38 @@ enum Action<'a> {
     Move {
         source: PathBuf,
         current: PathBuf,
+        backup: Option<&'a Backup>,
+        destination_backup: Option<&'a Backup>,
         after: Option<Stamp>,
     },
     Directory {
         path: PathBuf,
         stamp: Option<Stamp>,
+        backup: Option<&'a Backup>,
     },
 }
 
 impl Action<'_> {
+    fn indexed_checkpoint_ids(&self) -> impl Iterator<Item = &str> {
+        self.checkpoint_backups()
+            .into_iter()
+            .flatten()
+            .filter(|backup| backup.created_at.is_some())
+            .map(|backup| backup.id.as_str())
+    }
+
+    fn checkpoint_backups(&self) -> [Option<&Backup>; 2] {
+        match self {
+            Self::File { backup, .. } => [Some(*backup), None],
+            Self::Move {
+                backup,
+                destination_backup,
+                ..
+            } => [*backup, *destination_backup],
+            Self::Directory { backup, .. } => [*backup, None],
+        }
+    }
+
     fn primary(&self) -> &Path {
         match self {
             Self::File { path, .. } | Self::Directory { path, .. } => path,
@@ -645,20 +712,95 @@ impl Action<'_> {
     }
 }
 
-// Same-volume publication links the exact file that was checkpointed. The
-// content hash and the destination's current inode alone cannot establish that.
-fn move_source_stamp<'a>(
+fn creation_checkpoint<'a>(
     call: &Call,
     backups: &'a BTreeMap<String, Backup>,
-    source: &Target,
-) -> Option<&'a Stamp> {
+    path: &NativePath,
+) -> Option<&'a Backup> {
     call.backups
         .iter()
         .filter_map(|id| backups.get(id))
-        .find(|backup| backup.op == CheckpointOp::Move && backup.path == source.path)?
+        .find(|backup| backup.op == CheckpointOp::Create && &backup.path == path)
+}
+
+// Same-volume publication links the exact file that was checkpointed. The
+// content hash and the destination's current inode alone cannot establish that.
+fn move_source_proof<'a>(
+    call: &Call,
+    backups: &'a BTreeMap<String, Backup>,
+    source: &Target,
+) -> Option<(&'a Backup, &'a Stamp)> {
+    let backup = call
+        .backups
+        .iter()
+        .filter_map(|id| backups.get(id))
+        .find(|backup| backup.op == CheckpointOp::Move && backup.path == source.path)?;
+    let stamp = backup
         .before
         .as_ref()
-        .filter(|stamp| stamp.hash().is_some() && stamp.matches_hash(&source.before_sha256))
+        .filter(|stamp| stamp.hash().is_some() && stamp.matches_hash(&source.before_sha256))?;
+    Some((backup, stamp))
+}
+
+// Derive the expected checkpoint set from the same completed action used for
+// undo. A previous binary can append a valid legacy completion to a new
+// journal; agreement with the remaining NULL SQL timestamps is not enough.
+pub(super) fn index_completed_actions(journal: &Journal) -> io::Result<BTreeMap<String, String>> {
+    let mut restored = BTreeMap::new();
+    for call in &journal.calls {
+        if call.undone.is_empty()
+            || (!call
+                .undone
+                .values()
+                .any(|completion| completion.indexed.is_some())
+                && !call.backups.iter().any(|id| {
+                    journal
+                        .backups
+                        .get(id)
+                        .is_some_and(|backup| backup.created_at.is_some())
+                }))
+        {
+            continue; // A genuine M0 completion needs no index metadata.
+        }
+        let Some((EffectState::Applied | EffectState::Partial, effect)) = &call.effect else {
+            return Err(invalid("indexed undo lacks a completed journal action"));
+        };
+        let actions: BTreeMap<_, _> = actions(call, effect, &journal.backups)?
+            .into_iter()
+            .collect();
+        for (index, completion) in &call.undone {
+            let action = actions
+                .get(index)
+                .ok_or_else(|| invalid("indexed undo names an unknown journal action"))?;
+            let expected: BTreeSet<_> = action.indexed_checkpoint_ids().collect();
+            if expected.is_empty() && completion.indexed.is_none() {
+                continue;
+            }
+            let metadata = completion
+                .indexed
+                .as_ref()
+                .ok_or_else(|| invalid("timestamped checkpoint has no indexed undo completion"))?;
+            let ids: BTreeSet<_> = metadata.checkpoint_ids.iter().map(String::as_str).collect();
+            if ids.is_empty()
+                || ids.len() != metadata.checkpoint_ids.len()
+                || ids != expected
+                || !CheckpointRecord::is_utc_timestamp(&metadata.restored_at)
+            {
+                return Err(invalid(
+                    "undo completion does not match its indexed checkpoints",
+                ));
+            }
+            for id in ids {
+                if restored
+                    .insert(id.to_owned(), metadata.restored_at.clone())
+                    .is_some()
+                {
+                    return Err(invalid("duplicate indexed undo completion"));
+                }
+            }
+        }
+    }
+    Ok(restored)
 }
 
 fn actions<'a>(
@@ -682,6 +824,7 @@ fn actions<'a>(
                     index,
                     Action::Directory {
                         path: read_path(target),
+                        backup: creation_checkpoint(call, backups, &target.path),
                         stamp: actual
                             .observed
                             .clone()
@@ -726,13 +869,16 @@ fn actions<'a>(
                 (None, None) => (staging_result, None),
                 (None, Some(_)) => continue,
             };
-            let proof = move_source_stamp(call, backups, source);
-            let after = after.filter(|observed| Some(observed) == proof);
+            let proof = move_source_proof(call, backups, source);
+            let after = after.filter(|observed| Some(observed) == proof.map(|(_, stamp)| stamp));
             actions.push((
                 index,
                 Action::Move {
                     source: read_path(source),
                     current: read_path(actual),
+                    backup: proof.map(|(backup, _)| backup),
+                    destination_backup: published
+                        .and_then(|_| creation_checkpoint(call, backups, &destination.path)),
                     after,
                 },
             ));

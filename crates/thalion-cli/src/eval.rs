@@ -350,6 +350,67 @@ async fn run_one(
     let mut log = checked.stdout;
     log.extend_from_slice(&checked.stderr);
     fs::write(output.join("check.log"), log)?;
+    if task.id == "f01-sort-by-ext"
+        && checked.status.success()
+        && result.outcome == TaskOutcome::Completed
+    {
+        // The existing checker still sees the sorted tree. Separately undo
+        // through the same path as thalion undo, then check the original bytes.
+        let undo = store
+            .undo_task(&ctx.task_id)
+            .context("Eval sort undo failed")?;
+        let setup = task
+            .setup
+            .as_ref()
+            .context("Eval sort fixture is missing")?;
+        anyhow::ensure!(
+            undo.conflicts.is_empty() && undo.files_restored as usize == setup.files.len(),
+            "Eval sort undo did not restore every file"
+        );
+        for (relative, text) in &setup.files {
+            anyhow::ensure!(
+                fs::read(workspace.join(relative))? == text.as_bytes(),
+                "Eval sort undo did not preserve the original bytes"
+            );
+        }
+        anyhow::ensure!(
+            fs::read_dir(&workspace)?.count() == setup.files.len(),
+            "Eval sort undo left extra files or directories"
+        );
+        let index = thalion_core::store::Store::open_at(&runtime)?;
+        let rows = index.task_checkpoints(&ctx.task_id)?;
+        let mut expected = std::collections::BTreeSet::new();
+        for relative in setup.files.keys() {
+            let directory = workspace.join(
+                relative
+                    .extension()
+                    .context("Eval sort file has no extension")?,
+            );
+            expected.insert((workspace.join(relative), "move"));
+            expected.insert((
+                directory.join(relative.file_name().context("Eval sort file has no name")?),
+                "create",
+            ));
+            expected.insert((directory, "create"));
+        }
+        let indexed: std::collections::BTreeSet<_> = rows
+            .iter()
+            .map(|row| (PathBuf::from(&row.path), row.op.as_str()))
+            .collect();
+        anyhow::ensure!(
+            indexed == expected
+                && rows.len() == expected.len()
+                && rows.iter().all(|row| row.restored_at.is_some()),
+            "Eval sort undo did not complete the indexed moves and new paths"
+        );
+        append_undo_event(
+            &output,
+            &history,
+            &ctx.task_id,
+            undo.files_restored,
+            undo.conflicts.len(),
+        )?;
+    }
     let expected_outcome = if task.id == "r02-stop-after-one-step" {
         TaskOutcome::LimitReached
     } else {

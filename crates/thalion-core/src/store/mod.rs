@@ -3,6 +3,7 @@
 //! [`Store`] is synchronous. Use it on a blocking thread, or use
 //! [`AsyncStore`], which runs every operation on tokio's blocking pool.
 
+mod checkpoints;
 mod events;
 mod messages;
 mod migrate;
@@ -27,6 +28,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::event::Event;
 
+pub use checkpoints::CheckpointRecord;
 pub use events::{event_json_line, events_to_jsonl, redact_args};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
 pub use resume::{ResumeReport, UNKNOWN_TOOL_RESULT_CONTENT};

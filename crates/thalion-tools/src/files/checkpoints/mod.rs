@@ -9,6 +9,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, DirBuilder, Metadata};
 use serde::{Deserialize, Serialize};
 use thalion_core::permission::{is_sensitive_path, normalize_path};
+use thalion_core::store::Store;
 use thalion_core::tool::{
     CheckpointError, CheckpointOp, CheckpointStore, Effect, EffectState, FileSnapshot, Intent,
     UndoReport, new_tool_id, snapshot_reader,
@@ -17,6 +18,7 @@ use thalion_core::tool::{
 use super::{WorkspaceFs, modified_time};
 use journal::{Backup, Journal, NativePath, Record, Target, append, private_file};
 
+mod index;
 mod journal;
 mod restore;
 mod retention;
@@ -47,6 +49,7 @@ pub struct FileCheckpointStore {
     root: Dir,
     _lock: fs::File,
     state: Mutex<()>,
+    index: Mutex<Store>,
     recovered: Vec<RecoveryReport>,
 }
 
@@ -235,6 +238,7 @@ impl FileCheckpointStore {
             root,
             _lock: lock,
             state: Mutex::new(()),
+            index: Mutex::new(Store::open_at(&canonical_home).map_err(io::Error::other)?),
             recovered: Vec::new(),
         };
         store.recovered = store.recover()?;
@@ -393,6 +397,7 @@ impl CheckpointStore for FileCheckpointStore {
         self.check_path(path)?;
         let dir = self.task_dir(task_id, true)?;
         let mut journal = self.bound(&dir, true)?;
+        self.verify_index(task_id, &journal)?;
         let id = new_tool_id();
         let before = match op {
             CheckpointOp::Create => {
@@ -423,18 +428,19 @@ impl CheckpointStore for FileCheckpointStore {
                 }
             }
         };
-        append(
-            &dir,
-            &mut journal.end,
-            &Record::Checkpoint {
-                backup: Backup {
-                    id: id.clone(),
-                    path: path.into(),
-                    op,
-                    before,
-                },
-            },
-        )?;
+        let backup = Backup {
+            id: id.clone(),
+            path: path.into(),
+            op,
+            before,
+            created_at: Some(index::checkpoint_timestamp()?),
+        };
+        let row = index::record_for(task_id, &backup, None)?
+            .ok_or_else(|| invalid("new checkpoint is missing its creation time"))?;
+        append(&dir, &mut journal.end, &Record::Checkpoint { backup })?;
+        self.checkpoint_index()?
+            .insert_checkpoint(&row)
+            .map_err(io::Error::other)?;
         Ok(id)
     }
 
