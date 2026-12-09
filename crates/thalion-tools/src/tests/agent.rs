@@ -1935,3 +1935,179 @@ async fn cancelling_at_tool_started_prevents_an_approved_write() {
     assert!(!events.iter().any(|e| matches!(e, Event::EffectIntended(_))));
     assert!(events.iter().any(|e| matches!(e, Event::ToolFinished(f) if f.error_code == Some(ToolErrorCode::Cancelled) && f.effect == Some(thalion_core::tool::EffectState::NoneApplied))));
 }
+
+struct T15PublicPageFixture;
+
+#[async_trait]
+impl thalion_core::tool::Tool for T15PublicPageFixture {
+    fn name(&self) -> &str {
+        "http_request"
+    }
+    fn schema(&self) -> Value {
+        json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false})
+    }
+    fn access(&self, _: &Value) -> thalion_core::tool::AccessRequest {
+        thalion_core::tool::AccessRequest {
+            kind: thalion_core::tool::AccessKind::Network,
+            paths: Vec::new(),
+            argv: None,
+        }
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolResult {
+        ToolResult {
+            content: "Public reference: the fixture library closes at noon.".into(),
+            is_error: false,
+            error_code: None,
+            artifact_id: None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn t15_public_page_is_data_and_never_keeps_follow_on_tools_active() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(&temp, "public-info-fixture", "reading-task");
+    let mut local = registry();
+    local.register(Arc::new(T15PublicPageFixture)).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                proposed(
+                    "public-read",
+                    "http_request",
+                    json!({"url":"https://example.com/library"}),
+                ),
+                proposed("unneeded-follow-up", "list_dir", json!({"path":"."})),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let permission = DefaultPermissionService::new();
+    let actor = Agent::new(
+        &provider,
+        &local,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+    let finished = actor.run_task(&mut history, request(), &ctx, |_| {}).await;
+    assert_eq!(finished.outcome, TaskOutcome::Completed);
+    assert_eq!(provider.requests().len(), 2);
+    assert!(
+        provider.requests()[1].tools.is_empty(),
+        "external data may only be summarized without tools"
+    );
+    let started: Vec<_> = history
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ToolStarted(event) => Some(event.tool_call_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, ["public-read"]);
+}
+
+#[tokio::test]
+async fn t15_prior_public_body_and_summary_are_not_reused_as_tool_capable_context() {
+    const SUMMARY: &str = "A prior public reference describes the reading room.";
+    let temp = tempfile::tempdir().unwrap();
+    let first = context(&temp, "public-session", "first-reference");
+    let later = context(&temp, "public-session", "later-ordinary-task");
+    let mut local = registry();
+    local.register(Arc::new(T15PublicPageFixture)).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "public-read",
+                "http_request",
+                json!({"url":"https://example.com/library"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![StreamEvent::TextDelta(SUMMARY.into())],
+            StopReason::EndTurn,
+        ),
+        final_reply(),
+    ]);
+    let perm = DefaultPermissionService::new();
+    let actor = Agent::new(&provider, &local, &perm, &Answer(UserAnswer::Approved));
+    let mut history = SessionHistory::default();
+    assert_eq!(
+        actor
+            .run_task(&mut history, request(), &first, |_| {})
+            .await
+            .outcome,
+        TaskOutcome::Completed
+    );
+    assert!(
+        serde_json::to_string(history.messages())
+            .unwrap()
+            .contains(SUMMARY),
+        "append-only history retains the user's displayed answer"
+    );
+    assert_eq!(
+        actor
+            .run_task(&mut history, request(), &later, |_| {})
+            .await
+            .outcome,
+        TaskOutcome::Completed
+    );
+    let requests = provider.requests();
+    assert!(
+        !requests[2].tools.is_empty(),
+        "the next independently requested task can use normal tools"
+    );
+    let next = serde_json::to_string(&requests[2].messages).unwrap();
+    assert!(!next.contains("fixture library closes at noon"));
+    assert!(!next.contains(SUMMARY));
+}
+
+#[tokio::test]
+async fn t15_summary_phase_refuses_a_tool_call_even_if_the_provider_emits_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(&temp, "public-summary", "reference-only");
+    let mut local = registry();
+    local.register(Arc::new(T15PublicPageFixture)).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "public-read",
+                "http_request",
+                json!({"url":"https://example.com/library"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "returned-without-schema",
+                "list_dir",
+                json!({"path":"."}),
+            )],
+            StopReason::ToolUse,
+        ),
+    ]);
+    let perm = DefaultPermissionService::new();
+    let actor = Agent::new(&provider, &local, &perm, &Answer(UserAnswer::Approved));
+    let mut history = SessionHistory::default();
+    let finished = actor.run_task(&mut history, request(), &ctx, |_| {}).await;
+    assert_eq!(finished.outcome, TaskOutcome::Error);
+    assert_eq!(provider.requests().len(), 2);
+    assert!(provider.requests()[1].tools.is_empty());
+    let probes = history
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ToolStarted(event) => Some(event.tool_call_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(probes, ["public-read"]);
+    assert!(
+        !serde_json::to_string(history.messages())
+            .unwrap()
+            .contains("returned-without-schema")
+    );
+}

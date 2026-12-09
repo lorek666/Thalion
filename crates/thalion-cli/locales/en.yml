@@ -23,6 +23,7 @@ cli:
     failed: "The task failed"
     task_result: "Task %{task}: %{result}. Undo file changes with `thalion undo %{task}`."
   confirm:
+    public_https_destination: "Public HTTPS destination: %{destination}"
     normal: "Thalion wants to use %{tool}. Allow this operation?"
     dangerous: "Thalion wants to run a dangerous operation with %{tool}. Allow it once?"
     command_detail: "Command details: %{argv}"

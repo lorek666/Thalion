@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use ulid::Ulid;
 
+/// Stable name of the permission-gated public HTTPS reference reader.
+pub const PUBLIC_HTTPS_TOOL: &str = "http_request";
+
 /// A built-in or MCP tool. The name is snake_case; an MCP tool carries its
 /// server as a prefix.
 #[async_trait]

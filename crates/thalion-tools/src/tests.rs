@@ -288,7 +288,7 @@ impl Tool for LargeAsyncTool {
     }
 }
 
-fn context(workspace: &TempDir, session_id: &str, task_id: &str) -> ToolCtx {
+pub(crate) fn context(workspace: &TempDir, session_id: &str, task_id: &str) -> ToolCtx {
     ToolCtx {
         session_id: session_id.to_owned(),
         task_id: task_id.to_owned(),
@@ -304,7 +304,7 @@ fn context(workspace: &TempDir, session_id: &str, task_id: &str) -> ToolCtx {
     }
 }
 
-fn call(id: &str, name: &str, args: Value) -> ToolCall {
+pub(crate) fn call(id: &str, name: &str, args: Value) -> ToolCall {
     ToolCall {
         id: id.to_owned(),
         name: name.to_owned(),

@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 use ulid::Ulid;
 
 use crate::event::{EVENT_VERSION, Event, EventMeta, project_tool_proposed};
-use crate::session::Message;
+use crate::session::{Message, Part};
 use crate::telemetry::TaskTelemetry;
 use crate::tool::ToolCtx;
 
@@ -14,6 +14,7 @@ pub struct SessionHistory {
     pub(super) messages: Vec<Message>,
     journal: Arc<Mutex<Journal>>,
     pub(super) telemetry: TaskTelemetry,
+    public_outputs: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -34,9 +35,37 @@ pub struct ToolEventSink {
 }
 
 impl SessionHistory {
-    /// Conversation as it will be sent to the provider.
+    /// The append-only conversation displayed to the user.
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    pub(super) fn push_observation(&mut self, message: Message, public_data: bool) {
+        if public_data {
+            self.public_outputs.push(self.messages.len());
+        }
+        self.messages.push(message);
+    }
+
+    pub(super) fn messages_for_request(&self, task_start: usize) -> Vec<Message> {
+        let mut messages = self.messages.clone();
+        // Keep public bodies and their derived summaries in display history,
+        // but not in a later task's tool-capable model context.
+        for &index in self
+            .public_outputs
+            .iter()
+            .take_while(|&&index| index < task_start)
+        {
+            for part in &mut messages[index].parts {
+                match part {
+                    Part::Text(text) | Part::ToolResult { content: text, .. } => {
+                        *text = "Earlier untrusted public reference omitted.".into();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        messages
     }
 
     /// Snapshot of stored events in session order, excluding live text deltas.
