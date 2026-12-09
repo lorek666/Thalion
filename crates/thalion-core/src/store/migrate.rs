@@ -12,7 +12,7 @@ pub(crate) struct Migration {
 }
 
 /// The current schema version. Migrations only move forward.
-pub const LATEST_VERSION: u32 = 3;
+pub const LATEST_VERSION: u32 = 4;
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -26,6 +26,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 3,
         sql: V3_SQL,
+    },
+    Migration {
+        version: 4,
+        sql: V4_SQL,
     },
 ];
 
@@ -152,6 +156,17 @@ FROM tool_calls;
 
 DROP TABLE tool_calls;
 ALTER TABLE tool_calls_v3 RENAME TO tool_calls;
+"#;
+
+// Only measurements for the capability cache, not provider response or credentials.
+const V4_SQL: &str = r#"
+CREATE TABLE provider_self_checks (
+  endpoint_key TEXT NOT NULL, model_key TEXT NOT NULL, checked_at TEXT NOT NULL,
+  tools INTEGER NOT NULL CHECK (tools IN (0, 1)),
+  streaming INTEGER NOT NULL CHECK (streaming IN (0, 1)),
+  long_context INTEGER NOT NULL CHECK (long_context IN (0, 1)),
+  prompt_cache INTEGER NOT NULL CHECK (prompt_cache IN (0, 1)),
+  PRIMARY KEY (endpoint_key, model_key));
 "#;
 
 #[cfg(test)]

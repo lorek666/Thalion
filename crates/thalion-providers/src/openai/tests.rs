@@ -1257,21 +1257,23 @@ fn capability_sources_follow_override_then_self_check_then_builtin_then_default(
     assert!(builtin.tools);
     assert!(builtin.image_input);
 
-    provider.set_user_override(
-        "gpt-4o-mini",
-        ModelCapabilities {
-            context_window: 9_999,
-            max_output: 1_234,
-            tools: false,
-            streaming: false,
-            thinking: false,
-            image_input: false,
-            pdf_input: false,
-            prompt_cache: false,
-            price_step: None,
-            source: thalion_core::provider::CapabilitySource::Builtin,
-        },
-    );
+    provider
+        .set_user_override(
+            "gpt-4o-mini",
+            ModelCapabilities {
+                context_window: 9_999,
+                max_output: 1_234,
+                tools: false,
+                streaming: false,
+                thinking: false,
+                image_input: false,
+                pdf_input: false,
+                prompt_cache: false,
+                price_step: None,
+                source: thalion_core::provider::CapabilitySource::Builtin,
+            },
+        )
+        .expect("set override");
     let overridden = provider.capabilities("gpt-4o-mini");
     assert_eq!(overridden.context_window, 9_999);
     assert_eq!(overridden.max_output, 1_234);
@@ -1374,17 +1376,27 @@ fn clearing_a_user_override_falls_back_to_the_built_in_entry() {
         MockServer::start(|_request| Ok(ProviderResponse::mock_json(200, json!({"data": []}))));
     let provider = provider(&server, TEST_KEY, Duration::from_secs(1));
 
-    provider.set_user_override("gpt-4o-mini", override_entry(9_999));
+    provider
+        .set_user_override("gpt-4o-mini", override_entry(9_999))
+        .expect("set override");
     assert_eq!(provider.capabilities("gpt-4o-mini").context_window, 9_999);
 
-    assert!(provider.clear_user_override("gpt-4o-mini"));
+    assert!(
+        provider
+            .clear_user_override("gpt-4o-mini")
+            .expect("clear override")
+    );
     let after_clearing = provider.capabilities("gpt-4o-mini");
     assert_eq!(
         after_clearing.source,
         thalion_core::provider::CapabilitySource::Builtin
     );
     assert_ne!(after_clearing.context_window, 9_999);
-    assert!(!provider.clear_user_override("gpt-4o-mini"));
+    assert!(
+        !provider
+            .clear_user_override("gpt-4o-mini")
+            .expect("clear override")
+    );
 }
 
 #[test]
@@ -1394,7 +1406,9 @@ fn capability_state_is_not_shared_between_endpoints() {
     let first = provider(&relay(), TEST_KEY, Duration::from_secs(1));
     let second = provider(&relay(), TEST_KEY, Duration::from_secs(1));
 
-    first.set_user_override("gpt-4o-mini", override_entry(9_999));
+    first
+        .set_user_override("gpt-4o-mini", override_entry(9_999))
+        .expect("set override");
     assert_eq!(first.capabilities("gpt-4o-mini").context_window, 9_999);
     assert_eq!(
         second.capabilities("gpt-4o-mini").source,
@@ -1499,3 +1513,387 @@ async fn premature_sse_eof_cannot_complete_a_partial_reply() {
 
 mod response_boundaries;
 mod retry_transport;
+
+fn t13_provider(
+    server: &MockServer,
+    home: &std::path::Path,
+    now: time::OffsetDateTime,
+    base_url: &str,
+) -> OpenAiCompatibleProvider {
+    let source = StaticKeySource::new(TEST_KEY);
+    OpenAiCompatibleProvider::connect_with_source_and_transport(
+        config(base_url, Duration::from_secs(2)),
+        &source,
+        server.transport(),
+    )
+    .expect("open provider with a fake credential")
+    .with_capability_home(home, move || now)
+    .expect("open the isolated capability files")
+}
+
+fn t13_probe_server() -> MockServer {
+    MockServer::start(|request| {
+        if request.method == "GET" {
+            return Ok(ProviderResponse::mock_json(
+                200,
+                json!({"data": [{"id": "grok-4.5"}, {"id": "other-model"}]}),
+            ));
+        }
+        Ok(ProviderResponse::mock_json(
+            400,
+            json!({"error": {"message": "synthetic unsupported capability"}}),
+        ))
+    })
+}
+
+#[tokio::test]
+async fn t13_fresh_connection_check_does_not_repeat_probes_after_restart() {
+    let server = t13_probe_server();
+    let home = tempfile::tempdir().expect("synthetic home");
+    let t0 = time::macros::datetime!(2026-12-01 00:00:00 UTC);
+    let first = t13_provider(&server, home.path(), t0, "http://mock.invalid");
+    first.test_connection().await.expect("list models");
+    let first_report = first.self_check("grok-4.5").await;
+    let previous_probes = server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .count();
+    assert!(previous_probes >= 4, "cold check performs actual probes");
+    drop(first);
+
+    let reopened = t13_provider(
+        &server,
+        home.path(),
+        t0 + time::Duration::days(7) - time::Duration::nanoseconds(1),
+        "http://mock.invalid/v1/",
+    );
+    reopened.test_connection().await.expect("verify connection");
+    let cached_report = reopened.self_check("grok-4.5").await;
+    assert_eq!(first_report, cached_report);
+    let actual = server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .count();
+    assert_eq!(actual, previous_probes, "cache hit must not send probes");
+    assert_eq!(reopened.capabilities("grok-4.5").price_step, Some(200_000));
+}
+
+#[test]
+fn t13_user_override_survives_a_new_provider_instance() {
+    let server = t13_probe_server();
+    let home = tempfile::tempdir().expect("synthetic home");
+    let t0 = time::macros::datetime!(2026-12-01 00:00:00 UTC);
+    let first = t13_provider(&server, home.path(), t0, "http://mock.invalid");
+    first
+        .set_user_override("grok-4.5", override_entry(73_001))
+        .expect("set override");
+    assert_eq!(first.capabilities("grok-4.5").context_window, 73_001);
+    drop(first);
+
+    let reopened = t13_provider(&server, home.path(), t0, "http://mock.invalid/v1/");
+    let result = reopened.capabilities("grok-4.5");
+    assert_eq!(
+        result.context_window, 73_001,
+        "must read the durable override"
+    );
+    assert_eq!(
+        result.source,
+        thalion_core::provider::CapabilitySource::UserOverride
+    );
+}
+
+fn t13_probe_count(server: &MockServer) -> usize {
+    server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .count()
+}
+
+#[tokio::test]
+async fn t13_full_seven_days_refresh_and_endpoint_model_keys_stay_separate() {
+    let server = t13_probe_server();
+    let home = tempfile::tempdir().unwrap();
+    let t0 = time::macros::datetime!(2026-12-01 01:02:03.123456789 UTC);
+    let first = t13_provider(&server, home.path(), t0, "http://mock.invalid/relay-a");
+    first.self_check("grok-4.5").await;
+    assert_eq!(t13_probe_count(&server), 4);
+    assert_eq!(first.capabilities("grok-4.5").context_window, 32_000);
+
+    let earlier = t13_provider(
+        &server,
+        home.path(),
+        t0 - time::Duration::nanoseconds(1),
+        "http://mock.invalid/relay-a/v1",
+    );
+    assert_eq!(
+        earlier.capabilities("grok-4.5").context_window,
+        500_000,
+        "a timestamp in the future must not be used"
+    );
+    let exact = t13_provider(
+        &server,
+        home.path(),
+        t0 + time::Duration::days(7),
+        "http://mock.invalid/relay-a/v1",
+    );
+    let equivalent_name = exact.capabilities("GROK-4.5");
+    assert_eq!(
+        equivalent_name.context_window, 500_000,
+        "builtins ignore case, but runtime cache model keys are exact"
+    );
+    assert_eq!(exact.capabilities("grok-4.5").context_window, 500_000);
+    exact.self_check("grok-4.5").await;
+    assert_eq!(
+        t13_probe_count(&server),
+        8,
+        "refresh at the full seven-day boundary"
+    );
+    assert_eq!(exact.capabilities("grok-4.5").price_step, Some(200_000));
+
+    exact.self_check("other-model").await;
+    assert_eq!(
+        t13_probe_count(&server),
+        12,
+        "different model is a cache miss"
+    );
+    let other = t13_provider(
+        &server,
+        home.path(),
+        t0 + time::Duration::days(7),
+        "http://mock.invalid/relay-b",
+    );
+    assert_eq!(other.capabilities("other-model").context_window, 128_000);
+    other.self_check("grok-4.5").await;
+    assert_eq!(
+        t13_probe_count(&server),
+        16,
+        "different endpoint path is a cache miss"
+    );
+}
+
+#[tokio::test]
+async fn t13_explicit_retest_updates_measured_fields_under_the_durable_override() {
+    let compatible = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = MockServer::start({
+        let compatible = Arc::clone(&compatible);
+        move |request| {
+            if compatible.load(Ordering::SeqCst)
+                && request
+                    .body_json()
+                    .to_string()
+                    .contains("Reply with two short lines.")
+            {
+                let body = [
+                    data(json!({"choices":[{"delta":{"content":"one"}}]})),
+                    data(json!({"choices":[{"delta":{"content":"two"}}]})),
+                    data(json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
+                    done().to_owned(),
+                ]
+                .concat();
+                return Ok(sse(body));
+            }
+            Ok(ProviderResponse::mock_json(
+                400,
+                json!({"error":{"message":"unsupported"}}),
+            ))
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    let t0 = time::macros::datetime!(2026-12-01 00:00:00 UTC);
+    let address = "http://mock.invalid";
+    let first = t13_provider(&server, home.path(), t0, address);
+    let (old, saved) = first
+        .check_connection_model("grok-4.5", false)
+        .await
+        .unwrap();
+    assert!(saved);
+    assert!(!old.items.iter().any(|item| item.passed));
+    first
+        .set_user_override("grok-4.5", override_entry(94_876))
+        .unwrap();
+    drop(first);
+
+    compatible.store(true, Ordering::SeqCst);
+    let reopened = t13_provider(&server, home.path(), t0 + time::Duration::days(1), address);
+    assert_eq!(
+        reopened
+            .check_connection_model("grok-4.5", false)
+            .await
+            .unwrap()
+            .0,
+        old
+    );
+    assert_eq!(t13_probe_count(&server), 4);
+    let (new, saved) = reopened
+        .check_connection_model("grok-4.5", true)
+        .await
+        .unwrap();
+    assert!(saved);
+    assert!(
+        new.items
+            .iter()
+            .any(|item| item.kind == SelfCheckKind::Streaming && item.passed)
+    );
+    assert_eq!(t13_probe_count(&server), 8);
+    assert_eq!(reopened.capabilities("grok-4.5").context_window, 94_876);
+    assert!(!reopened.capabilities("grok-4.5").streaming);
+    assert!(reopened.clear_user_override("grok-4.5").unwrap());
+    drop(reopened);
+
+    let after = t13_provider(&server, home.path(), t0 + time::Duration::days(2), address);
+    let visible = after.capabilities("grok-4.5");
+    assert!(visible.streaming);
+    assert_eq!(visible.price_step, Some(200_000));
+    assert_eq!(visible.context_window, 32_000);
+    assert_eq!(after.self_check("grok-4.5").await, new);
+    assert_eq!(t13_probe_count(&server), 8);
+}
+
+#[tokio::test]
+async fn t13_same_key_connection_checks_share_one_cold_probe_set() {
+    let server = t13_probe_server();
+    let home = tempfile::tempdir().unwrap();
+    let t0 = time::macros::datetime!(2026-12-01 00:00:00 UTC);
+    let first = t13_provider(&server, home.path(), t0, "http://mock.invalid");
+    let second = t13_provider(&server, home.path(), t0, "http://mock.invalid/v1");
+    let (a, b) = tokio::join!(
+        first.check_connection_model("grok-4.5", false),
+        second.check_connection_model("grok-4.5", false),
+    );
+    assert_eq!(a.unwrap(), b.unwrap());
+    assert_eq!(t13_probe_count(&server), 4);
+}
+
+#[tokio::test]
+async fn t13_transient_failure_does_not_replace_old_result_or_store_secrets() {
+    const PRIVATE_ROUTE: &str = "fixture-private-relay-route-t13";
+    const PRIVATE_MODEL: &str = "fixture-private-model-t13";
+    const FAKE_RESPONSE: &str = "fixture-private-provider-response-t13";
+    let outage = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = MockServer::start({
+        let outage = Arc::clone(&outage);
+        move |_request| {
+            if outage.load(Ordering::SeqCst) {
+                return Err(ProviderError::Network(format!(
+                    "{FAKE_RESPONSE} {TEST_KEY}"
+                )));
+            }
+            Ok(ProviderResponse::mock_json(
+                400,
+                json!({"error":{"message":FAKE_RESPONSE}}),
+            ))
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    let now = time::macros::datetime!(2026-12-01 00:00:00 UTC);
+    let address = format!("http://mock.invalid/{PRIVATE_ROUTE}/v1");
+    let first = t13_provider(&server, home.path(), now, &address);
+    let (old, saved) = first
+        .check_connection_model(PRIVATE_MODEL, false)
+        .await
+        .unwrap();
+    assert!(saved);
+    first
+        .set_user_override(PRIVATE_MODEL, override_entry(73_001))
+        .unwrap();
+    assert_eq!(first.capabilities(PRIVATE_MODEL).context_window, 73_001);
+    outage.store(true, Ordering::SeqCst);
+
+    let (report, saved) = first
+        .check_connection_model(PRIVATE_MODEL, true)
+        .await
+        .unwrap();
+    assert!(!saved, "a transport failure is not a result to cache");
+    assert!(!format!("{report:?}").contains(FAKE_RESPONSE));
+    let (_, saved) = first
+        .check_connection_model("a-never-checked-model", false)
+        .await
+        .unwrap();
+    assert!(
+        !saved,
+        "a transport failure on cold check likewise must not be cached"
+    );
+    assert_eq!(
+        first.capabilities("a-never-checked-model").context_window,
+        128_000
+    );
+
+    let reopened = t13_provider(
+        &server,
+        home.path(),
+        now + time::Duration::days(1),
+        &address,
+    );
+    let probe_count = t13_probe_count(&server);
+    assert_eq!(
+        reopened
+            .check_connection_model(PRIVATE_MODEL, false)
+            .await
+            .unwrap(),
+        (old, true)
+    );
+    assert_eq!(t13_probe_count(&server), probe_count);
+    assert_eq!(reopened.capabilities(PRIVATE_MODEL).context_window, 73_001);
+    let editable = std::fs::read_to_string(home.path().join("capability-overrides.json")).unwrap();
+    assert!(editable.lines().count() > 2);
+    assert!(editable.contains("\"context_window\": 73001"));
+    for entry in std::fs::read_dir(home.path()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            for secret in [TEST_KEY, PRIVATE_ROUTE, PRIVATE_MODEL, FAKE_RESPONSE] {
+                assert!(
+                    !bytes
+                        .windows(secret.len())
+                        .any(|word| word == secret.as_bytes()),
+                    "the SQLite files and typed override must not retain private input"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn t13_cannot_send_probes_without_the_durable_check_lock() {
+    let server = t13_probe_server();
+    let home = tempfile::tempdir().unwrap();
+    let t0 = time::macros::datetime!(2026-12-01 00:00:00 UTC);
+    let first = t13_provider(&server, home.path(), t0, "http://mock.invalid");
+    std::fs::write(
+        home.path().join("capability-check-locks"),
+        "not a directory",
+    )
+    .unwrap();
+    assert!(
+        first
+            .check_connection_model("grok-4.5", false)
+            .await
+            .is_err()
+    );
+    assert!(
+        first
+            .check_connection_model("grok-4.5", true)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        t13_probe_count(&server),
+        0,
+        "neither mode may bypass the failed lock"
+    );
+}
+
+#[test]
+fn t13_private_endpoint_paths_are_absent_from_capability_provider_debug() {
+    const PRIVATE_ROUTE: &str = "fixture-private-debug-route-t13";
+    let server = t13_probe_server();
+    let home = tempfile::tempdir().unwrap();
+    let now = time::macros::datetime!(2026-12-01 00:00:00 UTC);
+    let address = format!("http://mock.invalid/{PRIVATE_ROUTE}");
+    let provider = t13_provider(&server, home.path(), now, &address);
+    assert!(!format!("{provider:?}").contains(PRIVATE_ROUTE));
+    assert!(!format!("{:?}", config(address, Duration::from_secs(2))).contains(PRIVATE_ROUTE));
+}

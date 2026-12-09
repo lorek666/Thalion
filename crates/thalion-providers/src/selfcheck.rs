@@ -1,10 +1,12 @@
 use futures::StreamExt;
 use serde_json::json;
 use thalion_core::provider::{
-    CapabilitySource, ChatRequest, ModelCapabilities, ModelInfo, Provider, SelfCheckItem,
-    SelfCheckKind, SelfCheckReport, StreamEvent, ToolSpec, Usage,
+    CapabilitySource, ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError,
+    SelfCheckItem, SelfCheckKind, SelfCheckReport, StreamEvent, ToolSpec, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
+use thalion_core::store::SelfCheckRecord;
+use time::OffsetDateTime;
 
 const LONG_CONTEXT_TARGET_TOKENS: u32 = 32_000;
 pub(crate) const LONG_CONTEXT_MARKER: &str = "THALION-LONG-CONTEXT-MARKER-7F3A";
@@ -16,34 +18,83 @@ pub(crate) const CACHE_PROBE_KEY: &str = "thalion-self-check-cache";
 const CACHE_PREFIX_LINE_COUNT: usize = 96;
 const LONG_CONTEXT_REPEATS: usize = 1_600;
 
-/// Run the provider-neutral compatibility probes and write the measured
-/// capabilities through the caller's provider-specific capability store.
-pub(crate) async fn run(
+/// Run the four probes. A transport/auth failure is not a compatibility result
+/// that can safely disable a feature for seven days.
+pub(crate) async fn measure(
+    provider: &dyn Provider,
+    model: &str,
+) -> (SelfCheckReport, Option<[bool; 4]>) {
+    let outcomes = [
+        conclusive(check_tools(provider, model).await),
+        conclusive(check_streaming(provider, model).await),
+        conclusive(check_long_context(provider, model).await),
+        conclusive(check_prompt_cache(provider, model).await),
+    ];
+    let passed = outcomes.map(|item| item.unwrap_or(false));
+    let settled = outcomes.iter().all(Option::is_some);
+    (report_from_flags(passed), settled.then_some(passed))
+}
+
+fn conclusive(result: Result<bool, ProviderError>) -> Option<bool> {
+    match result {
+        Ok(passed) => Some(passed),
+        Err(
+            ProviderError::Unsupported(_)
+            | ProviderError::ContextOverflow
+            | ProviderError::Http(400 | 422 | 501, _),
+        ) => Some(false),
+        Err(_) => None,
+    }
+}
+
+fn report_from_flags([tools, streaming, long_context, prompt_cache]: [bool; 4]) -> SelfCheckReport {
+    SelfCheckReport {
+        items: vec![
+            self_check_item(SelfCheckKind::Tools, tools),
+            self_check_item(SelfCheckKind::Streaming, streaming),
+            self_check_item(SelfCheckKind::LongContext, long_context),
+            self_check_item(SelfCheckKind::PromptCache, prompt_cache),
+        ],
+    }
+}
+
+pub(crate) fn unavailable_report() -> SelfCheckReport {
+    report_from_flags([false; 4])
+}
+
+pub(crate) fn cached_report(record: SelfCheckRecord) -> SelfCheckReport {
+    report_from_flags([
+        record.tools,
+        record.streaming,
+        record.long_context,
+        record.prompt_cache,
+    ])
+}
+
+pub(crate) fn record_at(
+    [tools, streaming, long_context, prompt_cache]: [bool; 4],
+    checked_at: OffsetDateTime,
+) -> SelfCheckRecord {
+    SelfCheckRecord {
+        checked_at,
+        tools,
+        streaming,
+        long_context,
+        prompt_cache,
+    }
+}
+
+#[cfg(test)]
+async fn run(
     provider: &dyn Provider,
     model: &str,
     baseline: ModelCapabilities,
     record: impl FnOnce(&str, ModelCapabilities),
 ) -> SelfCheckReport {
-    let items = vec![
-        self_check_item(SelfCheckKind::Tools, check_tools(provider, model).await),
-        self_check_item(
-            SelfCheckKind::Streaming,
-            check_streaming(provider, model).await,
-        ),
-        self_check_item(
-            SelfCheckKind::LongContext,
-            check_long_context(provider, model).await,
-        ),
-        self_check_item(
-            SelfCheckKind::PromptCache,
-            check_prompt_cache(provider, model).await,
-        ),
-    ];
-
-    let capabilities = apply_results(baseline, &items);
+    let (report, _) = measure(provider, model).await;
+    let capabilities = apply_results(baseline, &report.items);
     record(model, capabilities);
-
-    SelfCheckReport { items }
+    report
 }
 
 pub(crate) fn apply_results(
@@ -67,7 +118,7 @@ pub(crate) fn apply_results(
     capabilities
 }
 
-async fn check_tools(provider: &dyn Provider, model: &str) -> bool {
+async fn check_tools(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
         system: format!(
@@ -90,29 +141,26 @@ async fn check_tools(provider: &dyn Provider, model: &str) -> bool {
         cache_key: None,
     };
 
-    let Ok(mut events) = provider.stream(request).await else {
-        return false;
-    };
+    let mut events = provider.stream(request).await?;
     let mut found_call = false;
     let mut completed = false;
     while let Some(event) = events.next().await {
-        match event {
-            Ok(StreamEvent::ToolCall(call))
+        match event? {
+            StreamEvent::ToolCall(call)
                 if call.name == "echo"
                     && call.args.get("text").and_then(serde_json::Value::as_str)
                         == Some(TOOLS_MARKER) =>
             {
                 found_call = true;
             }
-            Ok(StreamEvent::Done(_)) => completed = true,
-            Err(_) => return false,
+            StreamEvent::Done(_) => completed = true,
             _ => {}
         }
     }
-    found_call && completed
+    Ok(found_call && completed)
 }
 
-async fn check_streaming(provider: &dyn Provider, model: &str) -> bool {
+async fn check_streaming(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
         system: STREAMING_PROBE_SYSTEM.to_owned(),
@@ -122,23 +170,20 @@ async fn check_streaming(provider: &dyn Provider, model: &str) -> bool {
         cache_key: None,
     };
 
-    let Ok(mut events) = provider.stream(request).await else {
-        return false;
-    };
+    let mut events = provider.stream(request).await?;
     let mut deltas = 0;
     let mut completed = false;
     while let Some(event) = events.next().await {
-        match event {
-            Ok(StreamEvent::TextDelta(_)) => deltas += 1,
-            Ok(StreamEvent::Done(_)) => completed = true,
-            Err(_) => return false,
+        match event? {
+            StreamEvent::TextDelta(_) => deltas += 1,
+            StreamEvent::Done(_) => completed = true,
             _ => {}
         }
     }
-    deltas >= 2 && completed
+    Ok(deltas >= 2 && completed)
 }
 
-async fn check_long_context(provider: &dyn Provider, model: &str) -> bool {
+async fn check_long_context(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
         system: LONG_CONTEXT_PROBE_SYSTEM.to_owned(),
@@ -151,33 +196,34 @@ async fn check_long_context(provider: &dyn Provider, model: &str) -> bool {
         cache_key: None,
     };
 
-    let Ok(mut events) = provider.stream(request).await else {
-        return false;
-    };
+    let mut events = provider.stream(request).await?;
     let mut text = String::new();
     let mut completed = false;
     while let Some(event) = events.next().await {
-        match event {
-            Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
-            Ok(StreamEvent::Done(_)) => completed = true,
-            Err(_) => return false,
+        match event? {
+            StreamEvent::TextDelta(delta) => text.push_str(&delta),
+            StreamEvent::Done(_) => completed = true,
             _ => {}
         }
     }
-    text.trim() == LONG_CONTEXT_MARKER && completed
+    Ok(text.trim() == LONG_CONTEXT_MARKER && completed)
 }
 
-async fn check_prompt_cache(provider: &dyn Provider, model: &str) -> bool {
+async fn check_prompt_cache(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
     let prefix = cache_prefix();
-    if sample_usage(provider, model, &prefix).await.is_none() {
-        return false;
+    if sample_usage(provider, model, &prefix).await?.is_none() {
+        return Ok(false);
     }
-    sample_usage(provider, model, &prefix)
-        .await
-        .is_some_and(|usage| usage.cached_input.is_some_and(|cached| cached > 0))
+    Ok(sample_usage(provider, model, &prefix)
+        .await?
+        .is_some_and(|usage| usage.cached_input.is_some_and(|cached| cached > 0)))
 }
 
-async fn sample_usage(provider: &dyn Provider, model: &str, prefix: &str) -> Option<Usage> {
+async fn sample_usage(
+    provider: &dyn Provider,
+    model: &str,
+    prefix: &str,
+) -> Result<Option<Usage>, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
         system: prefix.to_owned(),
@@ -186,18 +232,17 @@ async fn sample_usage(provider: &dyn Provider, model: &str, prefix: &str) -> Opt
         max_output: 8,
         cache_key: Some(CACHE_PROBE_KEY.to_owned()),
     };
-    let mut events = provider.stream(request).await.ok()?;
+    let mut events = provider.stream(request).await?;
     let mut usage = None;
     let mut completed = false;
     while let Some(event) = events.next().await {
-        match event {
-            Ok(StreamEvent::Usage(reported)) => usage = Some(reported),
-            Ok(StreamEvent::Done(_)) => completed = true,
-            Err(_) => return None,
+        match event? {
+            StreamEvent::Usage(reported) => usage = Some(reported),
+            StreamEvent::Done(_) => completed = true,
             _ => {}
         }
     }
-    completed.then_some(usage).flatten()
+    Ok(completed.then_some(usage).flatten())
 }
 
 fn user_message(text: String) -> Message {

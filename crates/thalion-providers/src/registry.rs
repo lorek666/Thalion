@@ -12,10 +12,16 @@
 //! from that repository.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::path::Path;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde::Deserialize;
-use thalion_core::provider::{CapabilitySource, ModelCapabilities};
+use thalion_core::provider::{CapabilitySource, ModelCapabilities, Provider, SelfCheckReport};
+use thalion_core::store::{CapabilityPersistence, SelfCheckRecord, StoreError};
+use time::OffsetDateTime;
+
+use crate::selfcheck;
 
 /// The snapshot the built-in table is read from. Its `repository`,
 /// `repository_head_at_fetch`, `fetched_at` and `shards` fields say where it
@@ -66,12 +72,42 @@ pub(crate) fn builtin_compatible(model: &str) -> Option<ModelCapabilities> {
 static BUILTIN: LazyLock<BuiltinTable> =
     LazyLock::new(|| BuiltinTable::parse(BUILTIN_SNAPSHOT).unwrap_or_default());
 
-/// Self-check results and user overrides of one endpoint. Each provider
-/// instance owns its own store.
+/// Self-check results and user overrides of one endpoint.
 #[derive(Default)]
 pub(crate) struct CapabilityStore {
     self_checked: RwLock<HashMap<String, ModelCapabilities>>,
     overrides: RwLock<HashMap<String, ModelCapabilities>>,
+    durable: Option<Durable>,
+}
+
+struct Durable {
+    data: CapabilityPersistence,
+    now: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
+}
+
+enum ProbeSlot {
+    Cached(SelfCheckRecord),
+    Locked(File),
+}
+
+impl Durable {
+    async fn next_probe(&self, model: &str, force: bool) -> Result<ProbeSlot, StoreError> {
+        if !force && let Some(record) = self.fresh(model)? {
+            return Ok(ProbeSlot::Cached(record));
+        }
+        let guard = self.data.lock_check(model).await?;
+        if !force && let Some(record) = self.fresh(model)? {
+            return Ok(ProbeSlot::Cached(record));
+        }
+        Ok(ProbeSlot::Locked(guard))
+    }
+
+    fn fresh(&self, model: &str) -> Result<Option<SelfCheckRecord>, StoreError> {
+        Ok(self
+            .data
+            .read_check(model)?
+            .filter(|record| record.is_fresh((self.now)())))
+    }
 }
 
 impl CapabilityStore {
@@ -79,28 +115,89 @@ impl CapabilityStore {
         Self::default()
     }
 
-    /// The capabilities of `model`: the user override, else the self-check
-    /// result, else the built-in entry, else the conservative default.
+    pub(crate) fn persisted(
+        home: &Path,
+        endpoint: &str,
+        now: impl Fn() -> OffsetDateTime + Send + Sync + 'static,
+    ) -> Result<Self, StoreError> {
+        let data = CapabilityPersistence::open(home, endpoint)?;
+        let overrides = data.load_overrides()?.into_iter().collect();
+        Ok(Self {
+            overrides: RwLock::new(overrides),
+            durable: Some(Durable {
+                data,
+                now: Box::new(now),
+            }),
+            ..Self::default()
+        })
+    }
+
+    /// The user override, else the unexpired self-check, builtin or default.
     pub(crate) fn resolve(&self, vendor: Vendor, model: &str) -> ModelCapabilities {
-        if let Some(found) = read(&self.overrides).get(model).cloned() {
-            return found;
-        }
-        if let Some(found) = read(&self.self_checked).get(model).cloned() {
-            return found;
-        }
-        builtin(vendor, model).unwrap_or_else(conservative_default)
+        self.resolve_with(
+            model,
+            builtin(vendor, model).unwrap_or_else(conservative_default),
+        )
     }
 
     /// Resolve an OpenAI-compatible relay model by name across all built-ins.
     pub(crate) fn resolve_compatible(&self, model: &str) -> ModelCapabilities {
-        let openai = self.resolve(Vendor::OpenAi, model);
-        if openai.source != CapabilitySource::Default {
-            return openai;
-        }
-        builtin_compatible(model).unwrap_or_else(conservative_default)
+        self.resolve_with(
+            model,
+            builtin(Vendor::OpenAi, model)
+                .or_else(|| builtin_compatible(model))
+                .unwrap_or_else(conservative_default),
+        )
     }
 
-    /// Keep what the self-check measured for `model`.
+    fn resolve_with(&self, model: &str, baseline: ModelCapabilities) -> ModelCapabilities {
+        let key = CapabilityPersistence::model_key(model);
+        if let Some(found) = read(&self.overrides).get(&key).cloned() {
+            return found;
+        }
+        if let Some(durable) = &self.durable {
+            if let Ok(Some(record)) = durable.fresh(model) {
+                return selfcheck::apply_results(baseline, &selfcheck::cached_report(record).items);
+            }
+        } else if let Some(found) = read(&self.self_checked).get(model).cloned() {
+            return found;
+        }
+        baseline
+    }
+
+    /// Cache hits don't probe. On a miss (or explicit retest), recheck after
+    /// taking the per-key lock so a concurrent connection need not measure twice.
+    pub(crate) async fn check(
+        &self,
+        provider: &dyn Provider,
+        model: &str,
+        baseline: ModelCapabilities,
+        force: bool,
+    ) -> (SelfCheckReport, Result<bool, StoreError>) {
+        let Some(durable) = &self.durable else {
+            let (report, _) = selfcheck::measure(provider, model).await;
+            self.record_self_check(model, selfcheck::apply_results(baseline, &report.items));
+            return (report, Ok(false));
+        };
+
+        let _guard = match durable.next_probe(model, force).await {
+            Ok(ProbeSlot::Cached(record)) => return (selfcheck::cached_report(record), Ok(true)),
+            Ok(ProbeSlot::Locked(guard)) => guard,
+            Err(error) => return (selfcheck::unavailable_report(), Err(error)),
+        };
+        let (report, settled) = selfcheck::measure(provider, model).await;
+        let persisted = settled
+            .map(|flags| {
+                durable
+                    .data
+                    .write_check(model, selfcheck::record_at(flags, (durable.now)()))
+            })
+            .transpose()
+            .map(|updated| updated.is_some());
+        (report, persisted)
+    }
+
+    /// In-memory behavior for provider tests and callers without persistence.
     pub(crate) fn record_self_check(&self, model: &str, mut capabilities: ModelCapabilities) {
         capabilities.price_step = builtin_compatible(model)
             .and_then(|builtin| builtin.price_step)
@@ -113,15 +210,35 @@ impl CapabilityStore {
         write(&self.self_checked).insert(model.to_owned(), capabilities);
     }
 
-    /// Keep what the user decided about `model`. It wins over every self-check.
-    pub(crate) fn set_override(&self, model: &str, mut capabilities: ModelCapabilities) {
+    /// Keep the user override only after a successful durable write.
+    pub(crate) fn set_override(
+        &self,
+        model: &str,
+        mut capabilities: ModelCapabilities,
+    ) -> Result<(), StoreError> {
         capabilities.source = CapabilitySource::UserOverride;
-        write(&self.overrides).insert(model.to_owned(), capabilities);
+        let mut overrides = write(&self.overrides);
+        if let Some(durable) = &self.durable {
+            durable
+                .data
+                .write_override(model, Some(capabilities.clone()))?;
+        }
+        overrides.insert(CapabilityPersistence::model_key(model), capabilities);
+        Ok(())
     }
 
-    /// Forget the user override of `model`. Returns whether there was one.
-    pub(crate) fn clear_override(&self, model: &str) -> bool {
-        write(&self.overrides).remove(model).is_some()
+    /// Remove the override on disk before changing the current view.
+    pub(crate) fn clear_override(&self, model: &str) -> Result<bool, StoreError> {
+        let mut overrides = write(&self.overrides);
+        let saved = if let Some(durable) = &self.durable {
+            durable.data.write_override(model, None)?
+        } else {
+            false
+        };
+        Ok(overrides
+            .remove(&CapabilityPersistence::model_key(model))
+            .is_some()
+            || saved)
     }
 }
 

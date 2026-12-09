@@ -1895,6 +1895,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thalion-core",
  "thiserror",
  "time",

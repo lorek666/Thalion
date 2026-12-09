@@ -300,7 +300,9 @@ async fn self_check_writeback_does_not_override_user_capabilities() {
     override_value.streaming = false;
     override_value.prompt_cache = false;
     override_value.source = CapabilitySource::UserOverride;
-    capabilities.set_override(MODEL, override_value);
+    capabilities
+        .set_override(MODEL, override_value)
+        .expect("set override");
 
     let _report = run_with_store(&provider, &capabilities).await;
 

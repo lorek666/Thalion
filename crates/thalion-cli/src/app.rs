@@ -186,17 +186,13 @@ pub fn print_connection_result(
 }
 
 pub fn default_home() -> PathBuf {
-    if let Some(home) = std::env::var_os("THALION_HOME") {
-        return PathBuf::from(home);
-    }
-    std::env::home_dir()
-        .map(|home| home.join(".thalion"))
-        .unwrap_or_else(|| PathBuf::from(".thalion"))
+    thalion_core::store::thalion_home()
 }
 
 pub async fn connection_test(
     provider: &OpenAiCompatibleProvider,
     requested_model: Option<&str>,
+    retest: bool,
     locale: &str,
 ) -> anyhow::Result<()> {
     let models = provider
@@ -210,10 +206,17 @@ pub async fn connection_test(
             .map(|model| model.id.clone())
             .ok_or_else(|| anyhow!(t!("cli.errors.no_models", locale = locale)))?,
     };
-    print_connection_result(
-        &models,
-        &provider.run_self_check(&model).await,
-        &model,
-        locale,
-    )
+    let (report, persisted) = provider
+        .check_connection_model(&model, retest)
+        .await
+        .map_err(|_| anyhow!(t!("cli.errors.capability_storage_failed", locale = locale)))?;
+    print_connection_result(&models, &report, &model, locale)?;
+    if !persisted {
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            t!("cli.connection.cache_not_updated", locale = locale)
+        )?;
+    }
+    Ok(())
 }

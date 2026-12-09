@@ -1,5 +1,6 @@
 cli:
   errors:
+    capability_storage_failed: "The local capability results could not be saved."
     base_url_required: "Set --base-url or THALION_BASE_URL."
     provider_unavailable: "Could not load the saved API key or initialize the provider."
     model_unavailable: "Could not retrieve the model list. Check the service address and connection."
@@ -26,6 +27,7 @@ cli:
   undo:
     result: "Task %{task}: restored %{restored} files, conflicts %{conflicts}."
   connection:
+    cache_not_updated: "One or more checks could not finish. The saved result was not replaced."
     success: "Connection test succeeded. Compatibility checks are listed below."
     model: "Selected model: %{model}"
     models: "Available models: %{count}"

@@ -302,14 +302,18 @@ fn self_check_preserves_builtin_price_step_and_user_override_can_replace_it() {
 
     let mut user_override = entry(64_000, 8_000);
     user_override.price_step = Some(50_000);
-    store.set_override(model, user_override.clone());
+    store
+        .set_override(model, user_override.clone())
+        .expect("set override");
     assert_eq!(
         store.resolve(Vendor::OpenAi, model).price_step,
         Some(50_000)
     );
 
     user_override.price_step = None;
-    store.set_override(model, user_override);
+    store
+        .set_override(model, user_override)
+        .expect("set override");
     assert_eq!(store.resolve(Vendor::OpenAi, model).price_step, None);
 }
 
@@ -374,7 +378,9 @@ fn resolution_prefers_override_then_self_check_then_builtin_then_default() {
     assert_eq!(after_check, checked);
 
     checked.context_window = 1_000;
-    store.set_override("gpt-4o-mini", checked.clone());
+    store
+        .set_override("gpt-4o-mini", checked.clone())
+        .expect("set override");
     let overridden = store.resolve(Vendor::OpenAi, "gpt-4o-mini");
     assert_eq!(overridden.context_window, 1_000);
     assert_eq!(overridden.source, CapabilitySource::UserOverride);
@@ -383,24 +389,28 @@ fn resolution_prefers_override_then_self_check_then_builtin_then_default() {
 #[test]
 fn clearing_an_override_falls_back_to_the_next_level() {
     let store = CapabilityStore::new();
-    assert!(!store.clear_override("gpt-4o-mini"));
+    assert!(!store.clear_override("gpt-4o-mini").expect("clear override"));
 
-    store.set_override("gpt-4o-mini", entry(1_000, 1_000));
+    store
+        .set_override("gpt-4o-mini", entry(1_000, 1_000))
+        .expect("set override");
     assert_eq!(
         store.resolve(Vendor::OpenAi, "gpt-4o-mini").source,
         CapabilitySource::UserOverride
     );
 
-    assert!(store.clear_override("gpt-4o-mini"));
+    assert!(store.clear_override("gpt-4o-mini").expect("clear override"));
     assert_eq!(
         store.resolve(Vendor::OpenAi, "gpt-4o-mini").source,
         CapabilitySource::Builtin
     );
-    assert!(!store.clear_override("gpt-4o-mini"));
+    assert!(!store.clear_override("gpt-4o-mini").expect("clear override"));
 
     store.record_self_check("gpt-4o-mini", entry(2_000, 2_000));
-    store.set_override("gpt-4o-mini", entry(1_000, 1_000));
-    assert!(store.clear_override("gpt-4o-mini"));
+    store
+        .set_override("gpt-4o-mini", entry(1_000, 1_000))
+        .expect("set override");
+    assert!(store.clear_override("gpt-4o-mini").expect("clear override"));
     assert_eq!(
         store.resolve(Vendor::OpenAi, "gpt-4o-mini").context_window,
         2_000
@@ -417,7 +427,7 @@ fn the_source_follows_where_the_value_came_from() {
         store.resolve(Vendor::OpenAi, "m").source,
         CapabilitySource::SelfCheck
     );
-    store.set_override("m", entry(1, 1));
+    store.set_override("m", entry(1, 1)).expect("set override");
     assert_eq!(
         store.resolve(Vendor::OpenAi, "m").source,
         CapabilitySource::UserOverride
@@ -430,7 +440,9 @@ fn stores_do_not_share_state() {
     let relay_b = CapabilityStore::new();
 
     relay_a.record_self_check("gpt-4o-mini", entry(32_000, 1_000));
-    relay_a.set_override("gpt-5", entry(7_000, 700));
+    relay_a
+        .set_override("gpt-5", entry(7_000, 700))
+        .expect("set override");
 
     assert_eq!(
         relay_a
@@ -550,14 +562,16 @@ fn missing_or_null_snapshot_capabilities_use_defaults_without_losing_known_value
 #[test]
 fn runtime_overrides_and_self_checks_match_only_the_exact_model_id() {
     let store = CapabilityStore::new();
-    store.set_override("gpt-4o-mini", entry(9_999, 999));
+    store
+        .set_override("gpt-4o-mini", entry(9_999, 999))
+        .expect("set override");
     store.record_self_check("gpt-5", entry(32_000, 3_200));
 
     assert_eq!(
         store.resolve(Vendor::OpenAi, "gpt-4o-mini").source,
         CapabilitySource::UserOverride
     );
-    assert!(!store.clear_override("GPT-4O-MINI"));
+    assert!(!store.clear_override("GPT-4O-MINI").expect("clear override"));
     assert_eq!(
         store.resolve(Vendor::OpenAi, "gpt-4o-mini").source,
         CapabilitySource::UserOverride,

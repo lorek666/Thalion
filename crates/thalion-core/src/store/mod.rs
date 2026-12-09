@@ -3,6 +3,7 @@
 //! [`Store`] is synchronous. Use it on a blocking thread, or use
 //! [`AsyncStore`], which runs every operation on tokio's blocking pool.
 
+mod capabilities;
 mod checkpoints;
 mod events;
 mod messages;
@@ -28,6 +29,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::event::Event;
 
+pub use capabilities::{CapabilityPersistence, SelfCheckRecord};
 pub use checkpoints::CheckpointRecord;
 pub use events::{event_json_line, events_to_jsonl, redact_args};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
@@ -96,6 +98,8 @@ pub enum StoreError {
     ToolResultBeforeCall(String),
     #[error("tool call `{0}` projection changed after it was stored")]
     ToolCallChanged(String),
+    #[error("the capability override file is invalid")]
+    InvalidCapabilityOverrides,
     #[error("the blocking store worker stopped")]
     WorkerStopped,
 }
@@ -109,10 +113,9 @@ fn resolve_home(thalion_home: Option<OsString>) -> PathBuf {
     if let Some(home) = thalion_home {
         return PathBuf::from(home);
     }
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        return PathBuf::from(home).join(".thalion");
-    }
-    PathBuf::from(".thalion")
+    std::env::home_dir()
+        .map(|home| home.join(".thalion"))
+        .unwrap_or_else(|| PathBuf::from(".thalion"))
 }
 
 /// One row of `sessions`.
@@ -194,21 +197,16 @@ impl Store {
     /// Open `home/thalion.db`. The first live connection recovers interrupted tasks.
     pub fn open_at(home: impl AsRef<Path>) -> Result<Self, StoreError> {
         let home = home.as_ref();
-        fs::create_dir_all(home)?;
         // Serialize opens, including the transition to a shared lifetime lock.
         // Both locks are released by the OS even when the process is killed.
-        let opening = open_lock_file(&home.join("thalion.db.open.lock"))?;
-        opening.lock()?;
+        let _opening = lock_database_open(home)?;
         let active = open_lock_file(&home.join("thalion.db.active.lock"))?;
         let first_connection = match active.try_lock() {
             Ok(()) => true,
             Err(fs::TryLockError::WouldBlock) => false,
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
-        let path = home.join(DATABASE_FILE);
-        let mut conn = Connection::open(&path)?;
-        configure(&conn)?;
-        migrate::migrate(&mut conn)?;
+        let (conn, path) = open_and_migrate(home)?;
         let store = Self {
             conn,
             path,
@@ -398,6 +396,21 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> 
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
     })
+}
+
+fn lock_database_open(home: &Path) -> Result<fs::File, StoreError> {
+    fs::create_dir_all(home)?;
+    let lock = open_lock_file(&home.join("thalion.db.open.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn open_and_migrate(home: &Path) -> Result<(Connection, PathBuf), StoreError> {
+    let path = home.join(DATABASE_FILE);
+    let mut conn = Connection::open(&path)?;
+    configure(&conn)?;
+    migrate::migrate(&mut conn)?;
+    Ok((conn, path))
 }
 
 fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {

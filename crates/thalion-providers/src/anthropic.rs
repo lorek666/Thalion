@@ -20,6 +20,7 @@ use thalion_core::provider::{
     StopReason, StreamEvent, ToolCall, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
+use thalion_core::store::{StoreError, thalion_home};
 use thalion_core::tool::new_tool_id;
 use time::OffsetDateTime;
 
@@ -120,7 +121,12 @@ impl fmt::Debug for AnthropicProvider {
 impl AnthropicProvider {
     /// Read the key from the OS keyring and create the provider.
     pub fn connect(config: AnthropicConfig) -> Result<Self, ProviderInitError> {
-        Self::connect_with_source(config, &KeyringSource)
+        let mut provider = Self::connect_with_source(config, &KeyringSource)?;
+        let endpoint = endpoint_url(&provider.base_url, "messages");
+        provider.capabilities =
+            CapabilityStore::persisted(&thalion_home(), endpoint.as_str(), OffsetDateTime::now_utc)
+                .map_err(|_| ProviderInitError::CapabilityStorage)?;
+        Ok(provider)
     }
 
     pub(crate) fn connect_with_source(
@@ -188,22 +194,31 @@ impl AnthropicProvider {
         self.list_models().await
     }
 
-    /// Run the shared four compatibility checks in a fixed order.
+    /// Manually rerun all four compatibility checks even when cached.
     pub async fn run_self_check(&self, model: &str) -> SelfCheckReport {
+        self.checked(model, true).await.0
+    }
+
+    async fn checked(
+        &self,
+        model: &str,
+        force: bool,
+    ) -> (SelfCheckReport, Result<bool, StoreError>) {
         let baseline = builtin(Vendor::Anthropic, model).unwrap_or_else(conservative_default);
-        crate::selfcheck::run(self, model, baseline, |model, capabilities| {
-            self.capabilities.record_self_check(model, capabilities);
-        })
-        .await
+        self.capabilities.check(self, model, baseline, force).await
     }
 
     /// A user override wins over self-check and built-in capabilities.
-    pub fn set_user_override(&self, model: impl Into<String>, capabilities: ModelCapabilities) {
-        self.capabilities.set_override(&model.into(), capabilities);
+    pub fn set_user_override(
+        &self,
+        model: impl Into<String>,
+        capabilities: ModelCapabilities,
+    ) -> Result<(), StoreError> {
+        self.capabilities.set_override(&model.into(), capabilities)
     }
 
     /// Forget the user override of `model`.
-    pub fn clear_user_override(&self, model: impl Into<String>) -> bool {
+    pub fn clear_user_override(&self, model: impl Into<String>) -> Result<bool, StoreError> {
         self.capabilities.clear_override(&model.into())
     }
 
@@ -476,7 +491,7 @@ impl Provider for AnthropicProvider {
     }
 
     async fn self_check(&self, model: &str) -> SelfCheckReport {
-        self.run_self_check(model).await
+        self.checked(model, false).await.0
     }
 
     async fn stream(
