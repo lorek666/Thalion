@@ -47,10 +47,21 @@ pub struct FileCheckpointStore {
     workspace: PathBuf,
     workspace_dir: Dir,
     root: Dir,
-    _lock: fs::File,
     state: Mutex<()>,
     index: Mutex<Store>,
     recovered: Vec<RecoveryReport>,
+    // Drop the lock after the index and the rest of this store.
+    _lock: CheckpointLock,
+}
+
+struct CheckpointLock(fs::File);
+
+impl Drop for CheckpointLock {
+    fn drop(&mut self) {
+        // Closing just this handle would leave a Unix flock held by any
+        // fork-inherited duplicate until the child closes it or execs.
+        let _ = self.0.unlock();
+    }
 }
 
 /// The outcome inferred at startup for a tool call with an interrupted journal.
@@ -231,15 +242,16 @@ impl FileCheckpointStore {
         }
         .into_std();
         lock.try_lock().map_err(io::Error::from)?;
+        let lock = CheckpointLock(lock);
         let workspace_dir = Dir::open_ambient_dir(&workspace, ambient_authority())?;
         let mut store = Self {
             workspace,
             workspace_dir,
             root,
-            _lock: lock,
             state: Mutex::new(()),
             index: Mutex::new(Store::open_at(&canonical_home).map_err(io::Error::other)?),
             recovered: Vec::new(),
+            _lock: lock,
         };
         store.recovered = store.recover()?;
         store.prune(std::time::SystemTime::now(), None)?;
@@ -615,5 +627,46 @@ impl CheckpointStore for FileCheckpointStore {
         };
         self.check_path(&path)?;
         self.undo(task_id, Some(&path))
+    }
+}
+
+#[cfg(test)]
+mod lock_lifetime_tests {
+    use super::*;
+
+    fn assert_busy(home: &Path, workspace: &Path) {
+        assert!(matches!(
+            FileCheckpointStore::open(home, workspace),
+            Err(CheckpointError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+    }
+
+    #[test]
+    fn rejected_contenders_do_not_release_the_active_store_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let owner = FileCheckpointStore::open(home.path(), workspace.path()).unwrap();
+        assert_busy(home.path(), workspace.path());
+        assert_busy(home.path(), workspace.path());
+        drop(owner);
+        assert!(FileCheckpointStore::open(home.path(), workspace.path()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_store_close_allows_reopen_with_a_surviving_duplicate() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let owner = FileCheckpointStore::open(home.path(), workspace.path()).unwrap();
+        // Model a fork-inherited descriptor without depending on process scheduling.
+        let duplicate = owner._lock.0.try_clone().unwrap();
+        drop(owner);
+
+        let next = FileCheckpointStore::open(home.path(), workspace.path())
+            .expect("a closed checkpoint store must no longer exclude the next owner");
+        drop(duplicate);
+        assert_busy(home.path(), workspace.path());
+        drop(next);
+        assert!(FileCheckpointStore::open(home.path(), workspace.path()).is_ok());
     }
 }
