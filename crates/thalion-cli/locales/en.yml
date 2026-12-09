@@ -44,6 +44,7 @@ cli:
     truncated: "The answer was cut off"
     failed: "The task failed"
     task_result: "Task %{task}: %{result}. Undo file changes with `thalion undo %{task}`."
+    task_result_no_undo: "Task %{task}: %{result}."
   confirm:
     public_https_destination: "Public HTTPS destination: %{destination}"
     normal: "Thalion wants to use %{tool}. Allow this operation?"

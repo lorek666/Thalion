@@ -1,5 +1,6 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tokio::sync::{
@@ -17,7 +18,7 @@ use thalion_core::permission::{DefaultPermissionService, Risk, UserAnswer};
 use thalion_core::provider::{CacheInputAccounting, Provider, ProviderErrorKind};
 use thalion_core::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
 use thalion_core::store::AsyncStore;
-use thalion_core::tool::CheckpointStore;
+use thalion_core::tool::{CheckpointStore, EffectState};
 use thalion_tools::ToolRegistry;
 
 use crate::{app, resume};
@@ -143,6 +144,9 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
             print_manual_compaction(outcome, locale)?;
         } else {
             let task_start = history.messages().len();
+            let can_undo_files = Arc::new(AtomicBool::new(false));
+            let observed_undo = Arc::clone(&can_undo_files);
+            let mut observer = observer;
             let (finish, telemetry) = app::run_task(
                 app::TaskRun {
                     provider,
@@ -158,7 +162,18 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
                     include_eval_args: false,
                     locale,
                 },
-                observer,
+                move |event| {
+                    // The registry emits the file result after journaling its
+                    // effect. An approval, an undo checkpoint alone, or an
+                    // unknown command effect is not evidence of an applied edit.
+                    if matches!(event, Event::ToolFinished(done)
+                        if matches!(done.effect, Some(EffectState::Applied | EffectState::Partial))
+                            && done.targets.as_ref().is_some_and(|targets| !targets.is_empty()))
+                    {
+                        observed_undo.store(true, Ordering::Relaxed);
+                    }
+                    observer(event);
+                },
             )
             .await;
             let mut display = &history.messages()[task_start..];
@@ -167,7 +182,12 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
                 display = &display[..display.len().saturating_sub(1)];
             }
             print_answer(display, &workspace, locale)?;
-            print_task_result(&finish, &task_id, locale)?;
+            print_task_result(
+                &finish,
+                &task_id,
+                can_undo_files.load(Ordering::Relaxed),
+                locale,
+            )?;
             telemetry.map_err(|_| {
                 anyhow::anyhow!(t!("cli.errors.telemetry_not_saved", locale = locale))
             })?;
@@ -371,17 +391,22 @@ fn task_result_text(outcome: &TaskOutcome, kind: Option<&TaskEndKind>, locale: &
     .to_string()
 }
 
-fn print_task_result(finish: &TaskFinished, task_id: &str, locale: &str) -> anyhow::Result<()> {
+fn print_task_result(
+    finish: &TaskFinished,
+    task_id: &str,
+    can_undo_files: bool,
+    locale: &str,
+) -> anyhow::Result<()> {
     let result = task_result_text(&finish.outcome, finish.kind.as_ref(), locale);
+    let key = if can_undo_files {
+        "cli.chat.task_result"
+    } else {
+        "cli.chat.task_result_no_undo"
+    };
     writeln!(
         io::stdout().lock(),
         "{}",
-        t!(
-            "cli.chat.task_result",
-            locale = locale,
-            result = result,
-            task = task_id
-        )
+        t!(key, locale = locale, result = result, task = task_id)
     )?;
     Ok(())
 }

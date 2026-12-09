@@ -44,6 +44,7 @@ cli:
     truncated: "答复已截断"
     failed: "任务失败"
     task_result: "任务 %{task}：%{result}。撤销文件改动可运行 `thalion undo %{task}`。"
+    task_result_no_undo: "任务 %{task}：%{result}。"
   confirm:
     public_https_destination: "公开 HTTPS 地址：%{destination}"
     normal: "泰然想使用 %{tool}，是否允许这次操作？"

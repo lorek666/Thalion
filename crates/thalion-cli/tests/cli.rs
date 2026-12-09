@@ -167,8 +167,12 @@ fn chat_refusal_approval_and_cli_undo_preserve_the_f01_files() -> Result<(), Box
     );
     let denied_text = String::from_utf8(denied.stdout)?;
     assert!(denied_text.contains("是否允许"));
-    let denied_task_id = undo_task_id(&denied_text)?.to_owned();
     assert_original_tree(&workspace)?;
+    let denied_task_id = reported_task_id(&denied_text)?;
+    assert!(
+        !denied_text.contains("`thalion undo "),
+        "denied task advertised undo: {denied_text}"
+    );
 
     let approved = run_mock_chat(&workspace, &home, "允许\n")?;
     assert!(
@@ -178,6 +182,7 @@ fn chat_refusal_approval_and_cli_undo_preserve_the_f01_files() -> Result<(), Box
     );
     let approved_text = String::from_utf8(approved.stdout)?;
     let task_id = undo_task_id(&approved_text)?;
+    assert_eq!(task_id, reported_task_id(&approved_text)?);
     assert_ne!(task_id, denied_task_id, "approval must use a new task");
     for (directory, names) in [
         ("jpg", vec!["a.jpg", "b.jpg"]),
@@ -227,15 +232,174 @@ fn chat_refusal_approval_and_cli_undo_preserve_the_f01_files() -> Result<(), Box
     Ok(())
 }
 
+#[test]
+fn approved_batch_with_no_applied_moves_keeps_task_receipt_but_does_not_offer_undo()
+-> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let files = [
+        ("IMG_20260101.jpg", b"first original".as_slice()),
+        ("IMG_20260215.jpg", b"second original".as_slice()),
+        ("2026-01-01.jpg", b"first existing".as_slice()),
+        ("2026-02-15.jpg", b"second existing".as_slice()),
+    ];
+    for (name, bytes) in files {
+        std::fs::write(dir.path().join(name), bytes)?;
+    }
+    let home = tempfile::tempdir()?;
+    let output = run_mock_task(
+        dir.path(),
+        home.path(),
+        "f02-rename-dates",
+        "en",
+        "yes
+",
+    )?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout)?;
+    assert!(
+        text.contains("Allow this operation?") && text.contains("Task "),
+        "{text}"
+    );
+    for (name, bytes) in files {
+        assert_eq!(std::fs::read(dir.path().join(name))?, bytes);
+    }
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), files.len());
+    assert!(
+        !text.contains("`thalion undo "),
+        "all-skipped batch advertised undo: {text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn partially_applied_batch_still_offers_undo_for_the_applied_moves() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let workspace = dir.path();
+    let home = tempfile::tempdir()?;
+    let files = [
+        ("a.jpg", "jpg"),
+        ("b.jpg", "jpg"),
+        ("c.pdf", "pdf"),
+        ("d.txt", "txt"),
+        ("e.txt", "txt"),
+    ];
+    for (name, _) in files {
+        std::fs::write(workspace.join(name), name.as_bytes())?;
+    }
+    std::fs::create_dir(workspace.join("jpg"))?;
+    let conflict = workspace.join("jpg/a.jpg");
+    std::fs::write(&conflict, b"unrelated existing sample")?;
+    let output = run_mock_task(
+        workspace,
+        home.path(),
+        "f01-sort-by-ext",
+        "zh-CN",
+        "允许
+",
+    )?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout)?;
+    let task = undo_task_id(&text)?;
+    assert_eq!(task, reported_task_id(&text)?);
+    assert_eq!(std::fs::read(workspace.join("a.jpg"))?, b"a.jpg");
+    for (name, directory) in files.into_iter().skip(1) {
+        assert!(!workspace.join(name).exists());
+        assert_eq!(
+            std::fs::read(workspace.join(directory).join(name))?,
+            name.as_bytes()
+        );
+    }
+    assert_eq!(std::fs::read(&conflict)?, b"unrelated existing sample");
+    let undone = run_mock_undo(workspace, home.path(), task, "en")?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert!(String::from_utf8(undone.stdout)?.contains("restored 4 files, conflicts 0."));
+    for (name, _) in files {
+        assert_eq!(std::fs::read(workspace.join(name))?, name.as_bytes());
+    }
+    assert_eq!(std::fs::read(conflict)?, b"unrelated existing sample");
+    assert!(!workspace.join("pdf").exists() && !workspace.join("txt").exists());
+    Ok(())
+}
+
+#[test]
+fn a_refused_edit_does_not_hide_undo_for_the_other_edit() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let original = "因该在接再厉。
+";
+    for (answers, edited) in [
+        (
+            "允许
+不允许
+",
+            "应该在接再厉。
+",
+        ),
+        (
+            "不允许
+允许
+",
+            "因该再接再厉。
+",
+        ),
+    ] {
+        let case = tempfile::tempdir_in(dir.path())?;
+        let home = tempfile::tempdir_in(dir.path())?;
+        let file = case.path().join("doc.md");
+        std::fs::write(&file, original)?;
+        let output = run_mock_task(case.path(), home.path(), "d01-fix-typos", "zh-CN", answers)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout)?;
+        assert_eq!(text.matches("是否允许").count(), 2, "{text}");
+        assert_eq!(std::fs::read_to_string(&file)?, edited);
+        let task = undo_task_id(&text)?;
+        assert_eq!(task, reported_task_id(&text)?);
+        let undone = run_mock_undo(case.path(), home.path(), task, "en")?;
+        assert!(
+            undone.status.success(),
+            "{}",
+            String::from_utf8_lossy(&undone.stderr)
+        );
+        assert!(String::from_utf8(undone.stdout)?.contains("restored 1 files, conflicts 0."));
+        assert_eq!(std::fs::read_to_string(&file)?, original);
+    }
+    Ok(())
+}
+
 fn run_mock_chat(
     workspace: &std::path::Path,
     home: &std::path::Path,
     answer: &str,
 ) -> io::Result<Output> {
+    run_mock_task(workspace, home, "f01-sort-by-ext", "zh-CN", answer)
+}
+
+fn run_mock_task(
+    workspace: &std::path::Path,
+    home: &std::path::Path,
+    task: &str,
+    locale: &str,
+    answer: &str,
+) -> io::Result<Output> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_thalion"))
-        .args(["chat", "--mock-task", "f01-sort-by-ext", "--workspace"])
+        .args(["chat", "--mock-task", task, "--workspace"])
         .arg(workspace)
-        .args(["--locale", "zh-CN"])
+        .args(["--locale", locale])
         .env("THALION_HOME", home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -276,6 +440,28 @@ fn assert_original_tree(workspace: &std::path::Path) -> io::Result<()> {
         assert_eq!(std::fs::read(workspace.join(name))?, name.as_bytes());
     }
     Ok(())
+}
+
+fn run_mock_undo(
+    workspace: &std::path::Path,
+    home: &std::path::Path,
+    task: &str,
+    locale: &str,
+) -> io::Result<Output> {
+    Command::new(env!("CARGO_BIN_EXE_thalion"))
+        .args(["--locale", locale, "undo", task, "--workspace"])
+        .arg(workspace)
+        .env("THALION_HOME", home)
+        .output()
+}
+
+fn reported_task_id(output: &str) -> io::Result<&str> {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("任务 ")?.split_once('：'))
+        .map(|(task, _)| task)
+        .filter(|task| task.len() == 26 && task.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "task receipt is missing"))
 }
 
 fn undo_task_id(output: &str) -> io::Result<&str> {
