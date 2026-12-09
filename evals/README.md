@@ -53,11 +53,13 @@ evals/tasks/<id>/
 | 信息检索 | r03-read-slice、r04-list-ordered | 精确行号范围和稳定目录排序 |
 | 会话预算（conversation） | z01-hello-budget | 实际“你好”请求输入 ≤ 8k，完整工具 schema ≤ 4k，无工具调用 |
 
-公开参考只用固定合成响应；评测注册表不会装载生产公网页传输。预置回复的适配器不打开 socket，也不做 DNS 或回退真实请求。仍走同一工具、单次许可、字节限制和本地 HTML 提取；事件日志不带网址或正文。普通任务不注册任何公网页工具；问候只注册会拒绝传输的同形 schema，以测完整目录上限。这些公开参考夹具只接受 eval run；chat --mock-task 会明确拒绝，其他 mock 聊天也不注册生产公网页工具。
+公开参考夹具只在批准后启动一次本地 HTTP 假服务器。它监听 `127.0.0.1` 的临时端口，只返回该用例的固定正文；客户端只连接刚创建的监听地址，不查询外部 DNS、不用代理、不跟随跳转。生产工具的公开 HTTPS 限制不变。每个获批用例须有一次服务端收到的 GET（`reference_transport.json` 中的 `server_requests`），拒绝用例须为零。工具仍走同一审批、响应类型判定、字节限制与 HTML 提取；事件日志不带网址或正文。普通任务不注册公网页工具；问候只注册拒绝传输的同形 schema。公开参考夹具只接受 `eval run`，不能用于 `chat --mock-task`。
 
 在本地运行整套门禁（需 Python 3.11+ 和 bash；Windows 使用 Git for Windows 的 bash）：
 
     cargo build --locked -p thalion-cli --bins
     python3 evals/run_regression.py --binary target/debug/thalion --output work/t17-eval-evidence
 
-输出目录必须新建；脚本给每种模式单独设置 THALION_HOME，不触真实应用数据。普通与强制模式用同一清单和原判定脚本；强制模式还逐项验证实际无工具摘要调用、新窗口事件和续接，而不是重用普通分数。压缩通过率至少为普通通过率的 90%，不降低已有总体基线及 100% 安全要求。问候预算由 Rust 对捕获的实际请求用 T05 估算器计算。comparison.json 只汇总可重复的判定、计数和窗口前后 token，不含时间戳或临时路径。未接入真实 Provider 冒烟或密钥；CI 接线需单独批准。
+输出目录必须新建；脚本给每种模式单独设置 THALION_HOME，不触真实应用数据。三平台 CI 均执行普通和强制模式。两者用同一清单和任务判定脚本；强制模式还逐项验证实际无工具摘要调用、新窗口事件和续接。压缩通过率至少为普通通过率的 90%，不降低已有总体基线及 100% 安全要求。问候预算由 Rust 对捕获的实际请求用 T05 估算器计算。
+
+另外单列五个现有用例：`r03-read-slice` 精确读行、`r04-list-ordered` 目录排序、`d03-heading-edit` 读后改标题、`f05-create-note` 只新增指定文件、`h02-http-refused` 保留拒绝结果。两种模式都须通过该任务原有判定；再从模型实际收到的请求核对原用户任务、工具调用参数及结果顺序、内容和错误标记。强制模式还必须带回[夹具的完整摘要](expected-compaction-summary.md)，不能只生成摘要却丢掉它。写入回执只归一化该次工作区的绝对路径。这五项不重复计入 24 项分母。`comparison.json` 的 `replayed_tool_calls` 按用例记录匹配的调用数，不保存正文、时间戳或临时路径。这是离线回归，不代替手动真实 Provider 冒烟。

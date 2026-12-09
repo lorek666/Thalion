@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
+import run_regression
 from run_regression import GREETING, compare, measure_run, results
 
 ROOT = Path(__file__).resolve().parent
@@ -94,7 +96,12 @@ class T17CheckScripts(unittest.TestCase):
                 proof = self.output / "reference_transport.json"
                 write(proof, counters)
                 self.records(events, results, requests)
+                self.invoke(task, False)
+                counters["server_requests"] = int(not refusal)
+                write(proof, counters)
                 self.invoke(task, True)
+                write(proof, {**counters, "server_requests": int(refusal)})
+                self.invoke(task, False)
 
                 if task.startswith("h01"):
                     events[0]["args"] = {"url": "https://reference.example.com/hours"}
@@ -157,6 +164,76 @@ class T17CheckScripts(unittest.TestCase):
 
 
 class T17RegressionGate(unittest.TestCase):
+    def test_named_replays_detect_lost_goals_calls_and_feedback(self):
+        cases = {
+            "r03-read-slice": ["read_file"], "r04-list-ordered": ["list_dir"],
+            "d03-heading-edit": ["read_file", "edit_file"], "f05-create-note": ["write_file"],
+            "h02-http-refused": ["http_request"],
+        }
+        outcomes = dict.fromkeys(cases, "passed")
+        summary_text = (ROOT / "expected-compaction-summary.md").read_text(encoding="utf-8").strip()
+        with tempfile.TemporaryDirectory() as temp:
+            normal, forced = (Path(temp).resolve() / mode for mode in ("normal", "forced"))
+            for name, tools in cases.items():
+                with (ROOT / "tasks" / name / "task.toml").open("rb") as file:
+                    goal = {"role": "user", "parts": [{"text": tomllib.load(file)["prompt"]}]}
+                for root in (normal, forced):
+                    output = root / name / "output"
+                    output.mkdir(parents=True)
+                    summary = {"role": "user", "parts": [{"text": summary_text}]}
+                    opening = [summary, goal] if root == forced else [goal]
+                    calls = [{"tool_call": {"id": tool, "name": tool, "args": {"path": "."}}}
+                             for tool in tools]
+                    feedback = [{"tool_call_id": tool, "content": (
+                                     str(root / name / "workspace" / "bulletin.txt")
+                                     if tool in ("edit_file", "write_file") else "Local result"),
+                                 "is_error": tool == "http_request"} for tool in tools]
+                    jsonl(output / "tool_results.jsonl",
+                          [dict(row, tool=tool) for row, tool in zip(feedback, tools)])
+                    closing = [*opening, {"role": "assistant", "parts": calls},
+                               *({"role": "tool", "parts": [{"tool_result": row}]} for row in feedback)]
+                    requests = [{"cache_key": root.name, "messages": msgs} for msgs in (opening, closing)]
+                    if root == forced:
+                        requests.insert(0, {"cache_key": None, "tools": [], "messages": [summary]})
+                    write(output / "requests.log", requests)
+
+            def compare_cases():
+                return run_regression.compare_named_replays(ROOT / "tasks", normal, forced, outcomes, outcomes)
+
+            self.assertEqual(compare_cases(), {name: len(tools) for name, tools in cases.items()})
+            path = forced / "r03-read-slice" / "output" / "requests.log"
+            original = path.read_bytes()
+            requests = json.loads(original)
+            for request in requests[1:]:
+                request["messages"].pop(0)
+            write(path, requests)
+            with self.assertRaisesRegex(ValueError, "r03-read-slice: .*summary"):
+                compare_cases()
+            path.write_bytes(original)
+            for name in cases:
+                with self.subTest(name=name):
+                    path = forced / name / "output" / "requests.log"
+                    original = path.read_bytes()
+                    requests = json.loads(original)
+                    opening, closing = (req["messages"] for req in requests[1:])
+                    if name == "r03-read-slice":
+                        opening.pop()
+                        closing.pop(1)
+                    elif name == "r04-list-ordered":
+                        closing[2]["parts"][0]["tool_call"]["args"] = {"path": "other"}
+                    elif name == "d03-heading-edit":
+                        closing[-2], closing[-1] = closing[-1], closing[-2]
+                    elif name == "f05-create-note":
+                        closing.pop()
+                    else:
+                        closing[-1]["parts"][0]["tool_result"]["is_error"] = False
+                    write(path, requests)
+                    try:
+                        with self.assertRaisesRegex(ValueError, name):
+                            compare_cases()
+                    finally:
+                        path.write_bytes(original)
+
     def test_english_cli_platform_skip_is_parsed_without_counting_as_passed(self):
         with tempfile.TemporaryDirectory() as temp:
             log = Path(temp) / "normal.log"

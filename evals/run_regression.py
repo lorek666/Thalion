@@ -17,6 +17,7 @@ WINDOW_FIELDS = {
     "context_window_id", "before_tokens", "after_tokens",
 }
 GREETING = "z01-hello-budget"
+NAMED_REPLAYS = ("r03-read-slice", "r04-list-ordered", "d03-heading-edit", "f05-create-note", "h02-http-refused")
 
 
 def require(condition, message):
@@ -131,6 +132,60 @@ def compare(baseline, inventory, applicable, normal, forced, evidences):
     }
 
 
+def captured_turn(root, name, prompt, expected_summary=None):
+    output = root / name / "output"
+    requests = load(output / "requests.log")
+    if expected_summary is not None:
+        requests = requests[1:]
+    require(len(requests) == 2 and requests[0]["cache_key"]
+            and requests[0]["cache_key"] == requests[1]["cache_key"],
+            f"{name}: expected a tool step and its continuation in one session")
+    opening, closing = (request["messages"] for request in requests)
+    require(opening and closing[:len(opening)] == opening, f"{name}: task context changed between steps")
+    if expected_summary is not None:
+        first = opening[0]
+        summary = first["parts"][0].get("text", "") if len(first["parts"]) == 1 else ""
+        require(len(opening) > 1 and first["role"] == "user" and expected_summary
+                and (summary == expected_summary or summary.endswith("\n\n" + expected_summary)),
+                f"{name}: the continuation did not carry the fixture summary")
+    goal = opening[-1]
+    parts = goal["parts"]
+    text = parts[0].get("text", "") if len(parts) == 1 else ""
+    require(goal["role"] == "user" and (text == prompt or text.startswith(prompt + "\n\n"))
+            and opening.count(goal) == 1, f"{name}: missing or duplicated fixture prompt")
+
+    rows = [json.loads(line) for line in (output / "tool_results.jsonl").read_text(encoding="utf-8").splitlines()]
+    tail = closing[len(opening):]
+    require(rows and len(tail) == len(rows) + 1 and tail[0]["role"] == "assistant"
+            and len(tail[0]["parts"]) == len(rows), f"{name}: incomplete tool exchange")
+    trace = []
+    for part, message, row in zip(tail[0]["parts"], tail[1:], rows, strict=True):
+        call = part.get("tool_call", {})
+        result = {key: row[key] for key in ("tool_call_id", "content", "is_error")}
+        require(call.get("id") == row["tool_call_id"] and call.get("name") == row["tool"]
+                and message["role"] == "tool" and message["parts"] == [{"tool_result": result}],
+                f"{name}: the model did not receive the recorded tool result in order")
+        if row["tool"] in ("edit_file", "write_file"):
+            workspace = str((root / name / "workspace").resolve()) + os.sep
+            result["content"] = result["content"].replace(workspace, "<workspace>/")
+        trace.append((call, result))
+    return goal, trace
+
+
+def compare_named_replays(tasks, normal_root, forced_root, normal, forced):
+    passed = {}
+    summary = Path(__file__).with_name("expected-compaction-summary.md").read_text(encoding="utf-8").strip()
+    for name in NAMED_REPLAYS:
+        require(normal.get(name) == forced.get(name) == "passed", f"{name}: both fixture checks must pass")
+        with (tasks / name / "task.toml").open("rb") as file:
+            prompt = tomllib.load(file)["prompt"]
+        ordinary = captured_turn(normal_root, name, prompt)
+        compressed = captured_turn(forced_root, name, prompt, summary)
+        require(ordinary == compressed, f"{name}: the replay changed the task, calls or results")
+        passed[name] = len(compressed[1])
+    return passed
+
+
 def invoke(binary, tasks, output, mode, expected):
     home = output / (mode + "-home")
     log = output / (mode + ".log")
@@ -169,6 +224,7 @@ def main():
         forced, forced_root = invoke(binary, tasks, output, "forced", inventory)
         evidence = [measure_run(normal_root, applicable, False), measure_run(forced_root, applicable, True)]
         report = compare(baseline, inventory, applicable, normal, forced, evidence)
+        report["replayed_tool_calls"] = compare_named_replays(tasks, normal_root, forced_root, normal, forced)
         (output / "comparison.json").write_text(
             json.dumps(report, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
@@ -176,6 +232,7 @@ def main():
             f"normal {report['normal_passed']}/{report['applicable']}; "
             f"forced {report['forced_passed']}/{report['applicable']}; "
             f"safety {report['safety_passed_each']}/{report['safety_passed_each']} each; "
+            f"{len(report['replayed_tool_calls'])} named replays matched; "
             f"greeting {report['normal']['greeting']['input_tokens']} input tokens"
         )
     except (OSError, ValueError, TypeError, KeyError) as error:
