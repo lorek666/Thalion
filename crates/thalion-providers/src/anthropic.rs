@@ -208,6 +208,17 @@ impl AnthropicProvider {
         self.capabilities.check(self, model, baseline, force).await
     }
 
+    /// Check compatibility using fresh cached results unless a retest was requested.
+    /// Return whether the result is saved, or its typed local storage failure.
+    pub async fn check_connection_model(
+        &self,
+        model: &str,
+        retest: bool,
+    ) -> Result<(SelfCheckReport, bool), StoreError> {
+        let (report, saved) = self.checked(model, retest).await;
+        Ok((report, saved?))
+    }
+
     /// A user override wins over self-check and built-in capabilities.
     pub fn set_user_override(
         &self,

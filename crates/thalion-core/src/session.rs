@@ -1,9 +1,35 @@
 //! Conversation history and how a task ends.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use ulid::Ulid;
 
 use crate::provider::{ProviderErrorKind, ToolCall};
+
+/// Versioned identity of a CLI-written, scope-bound session. Retain the
+/// independent nonce's ULID timestamp, and bind the entropy portion to the
+/// nonsecret connection scope and the actual nonce. This is an app provenance
+/// tag, not authentication of an untrusted local filesystem or database.
+pub fn cli_scoped_session_id(scope_digest: &str, nonce: &str) -> Option<String> {
+    if scope_digest.len() != 64
+        || !scope_digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    {
+        return None;
+    }
+    let random = Ulid::from_string(nonce).ok()?;
+    if random.to_string() != nonce {
+        return None;
+    }
+    let mut bytes = random.to_bytes();
+    let mut hasher = Sha256::new();
+    hasher.update(b"thalion/cli-resume/session-id/v1\0");
+    hasher.update(scope_digest.as_bytes());
+    hasher.update(bytes);
+    bytes[6..].copy_from_slice(&hasher.finalize()[..10]);
+    Some(Ulid::from_bytes(bytes).to_string())
+}
 
 /// Identity of one post-compaction context window.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

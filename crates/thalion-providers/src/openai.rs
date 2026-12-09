@@ -846,6 +846,13 @@ fn is_chat_model(id: &str) -> bool {
     !NON_CHAT_MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
+/// Validate and normalize the actual completion endpoint before initializing a client.
+/// Callers can match application state to this credential-free endpoint locally.
+pub fn relay_completion_endpoint(raw: &str) -> Result<String, ProviderInitError> {
+    let base = normalize_base_url(raw).ok_or(ProviderInitError::BadUrl)?;
+    Ok(endpoint_url(&base, "chat/completions").into())
+}
+
 pub(crate) fn normalize_base_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https") {

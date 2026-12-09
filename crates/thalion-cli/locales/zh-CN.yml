@@ -1,5 +1,17 @@
 cli:
   errors:
+    official_endpoint_fixed: "官方服务使用固定地址，请移除 --base-url。"
+    invalid_endpoint: "服务地址无效。请使用不含凭据、查询参数或片段的 HTTP(S) 基础地址。"
+    invalid_account: "请选择有效的已保存密钥账户名。"
+    keyring_platform: "此平台暂不支持读取已保存的 API Key。"
+    saved_key_required: "请把 API Key 存入系统钥匙串的 %{service} 服务，账户与 --keyring-account 一致，然后重试。"
+    rejected_key: "服务拒绝了已保存的 API Key。请在系统钥匙串更新后重试。"
+    provider_balance: "服务报告可用余额不足，请检查账户余额。"
+    provider_busy: "服务正在限制请求次数，请稍后重试。"
+    resume_model: "请用 --model 或 THALION_MODEL 指定上次对话使用的模型。未向服务查询模型列表。"
+    resume_scope: "无法验证此工作区或服务的对话范围。"
+    resume_not_proven: "没有与此工作区、服务、账户和模型匹配的已验证对话。可去掉 --resume 开始新对话。"
+    resume_not_saved: "任务已完成，但可恢复的对话文本未保存。不要仅为保存记录而重发任务。"
     telemetry_unavailable: "无法打开本地用量和运行记录。"
     telemetry_not_saved: "任务已结束，但本地用量和运行记录未保存。"
     eval_telemetry_failed: "无法验证本地运行记录的脱敏测试。"
@@ -14,6 +26,14 @@ cli:
     undo_failed: "无法撤销此任务，请检查任务编号和冲突项。"
     interrupt_unavailable: "当前系统无法安装紧急停止监听。"
   chat:
+    not_reported: "未报告"
+    usage: "模型第 %{turn} 轮 token：输入 %{input}，输出 %{output}，总计 %{total}，估算输入 %{estimate}；缓存命中 %{cache}。"
+    controls: "请输入新消息。输入 /compact 可压缩较早的上下文；启动时加 --resume 可继续已保存的对话。"
+    resumed: "已恢复保存的对话文本，未重跑之前的工具。"
+    compacted: "上下文估算：%{before} → %{after} tokens。"
+    compaction_not_beneficial: "当前没有可以缩小的上下文窗口。"
+    compaction_cancelled: "已停止压缩，保留原上下文。"
+    compaction_unavailable: "无法安全缩小上下文，已保留原上下文。"
     prompt: "你 > "
     no_answer: "任务结束，但没有收到最终答复。"
     completed: "已完成"
@@ -33,9 +53,10 @@ cli:
   undo:
     result: "任务 %{task}：已恢复 %{restored} 个文件，冲突 %{conflicts} 项。"
   connection:
+    next_chat: "四项兼容性检查均通过，可以使用此服务开始对话。"
+    next_limited: "部分能力未能验证。请检查模型，或使用 --retest 重新检测。"
     cache_not_updated: "部分自检未能完成，已保存的结果没有被替换。"
     success: "连接测试成功，兼容性自检结果如下。"
-    model: "当前模型：%{model}"
     models: "可用模型：%{count} 个"
     check:
       tools: "工具调用"

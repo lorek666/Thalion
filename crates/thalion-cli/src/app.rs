@@ -2,14 +2,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::connection::{Connection, check_error};
 use anyhow::{Context, anyhow};
 use thalion_core::agent::{Agent, Approver, SessionHistory, TaskLimits, TaskRequest};
 use thalion_core::event::TaskFinished;
 use thalion_core::permission::DefaultPermissionService;
-use thalion_core::provider::{Provider, SelfCheckKind, SelfCheckReport};
+use thalion_core::provider::{ModelInfo, Provider, ProviderError, SelfCheckKind, SelfCheckReport};
 use thalion_core::store::{AsyncStore, StoreError};
 use thalion_core::tool::{CancelToken, CheckpointStore, ReadLedger, ToolCtx, new_tool_id};
-use thalion_providers::openai::OpenAiCompatibleProvider;
 use thalion_tools::{
     FileCheckpointStore, ToolRegistry, register_command_tool, register_file_tools,
     register_http_request_tool, register_web_read_tool,
@@ -93,23 +93,13 @@ pub async fn run_task(
     )
     .run_task(
         task.history,
-        TaskRequest {
-            model: task.model.to_owned(),
-            system:
-                "You are Thalion, a helpful desktop assistant. Use tools for requested changes."
-                    .to_owned(),
-            user_message: format!(
-                "{}\n\nReply in the interface language {}.",
-                task.user_message, task.locale
-            ),
-            max_output: 4_000,
-            limits: TaskLimits {
-                max_steps: task.max_steps,
-                max_duration: std::time::Duration::from_secs(900),
-                max_tokens: 64_000,
-            },
-            include_eval_args: task.include_eval_args,
-        },
+        task_settings(
+            task.model,
+            task.user_message,
+            task.max_steps,
+            task.include_eval_args,
+            task.locale,
+        ),
         task.ctx,
         observe,
     )
@@ -124,6 +114,28 @@ pub async fn run_task(
         )
         .await;
     (finish, saved)
+}
+
+pub fn task_settings(
+    model: &str,
+    user_message: String,
+    max_steps: u32,
+    include_eval_args: bool,
+    locale: &str,
+) -> TaskRequest {
+    TaskRequest {
+        model: model.to_owned(),
+        system: "You are Thalion, a helpful desktop assistant. Use tools for requested changes."
+            .to_owned(),
+        user_message: format!("{user_message}\n\nReply in the interface language {locale}."),
+        max_output: 4_000,
+        limits: TaskLimits {
+            max_steps,
+            max_duration: std::time::Duration::from_secs(900),
+            max_tokens: 64_000,
+        },
+        include_eval_args,
+    }
 }
 
 pub fn new_task_id() -> String {
@@ -171,32 +183,33 @@ fn print_undo_result(
     Ok(())
 }
 
-pub fn print_connection_result(
-    models: &[thalion_core::provider::ModelInfo],
-    report: &SelfCheckReport,
-    model: &str,
+pub(crate) struct ConnectionResult {
+    models: usize,
+    report: SelfCheckReport,
+    persisted: bool,
+}
+
+pub(crate) fn write_connection_result(
+    mut stdout: impl Write,
+    result: &ConnectionResult,
     locale: &str,
 ) -> anyhow::Result<()> {
-    let mut stdout = io::stdout().lock();
     writeln!(stdout, "{}", t!("cli.connection.success", locale = locale))?;
-    writeln!(
-        stdout,
-        "{}",
-        t!("cli.connection.model", locale = locale, model = model)
-    )?;
-    for item in &report.items {
+    let mut supported = 0;
+    for item in &result.report.items {
         let name = match item.kind {
             SelfCheckKind::Tools => t!("cli.connection.check.tools", locale = locale),
             SelfCheckKind::Streaming => t!("cli.connection.check.streaming", locale = locale),
             SelfCheckKind::LongContext => t!("cli.connection.check.long_context", locale = locale),
             SelfCheckKind::PromptCache => t!("cli.connection.check.prompt_cache", locale = locale),
         };
-        let result = if item.passed {
+        let detected = if item.passed {
+            supported += 1;
             t!("cli.connection.check.passed", locale = locale)
         } else {
             t!("cli.connection.check.failed", locale = locale)
         };
-        writeln!(stdout, "{name}: {result}")?;
+        writeln!(stdout, "{name}: {detected}")?;
     }
     writeln!(
         stdout,
@@ -204,12 +217,25 @@ pub fn print_connection_result(
         t!(
             "cli.connection.models",
             locale = locale,
-            count = models.len()
+            count = result.models
         )
     )?;
-    for model in models.iter().take(8) {
-        writeln!(stdout, "- {}", model.id)?;
+    if !result.persisted {
+        writeln!(
+            stdout,
+            "{}",
+            t!("cli.connection.cache_not_updated", locale = locale)
+        )?;
     }
+    writeln!(
+        stdout,
+        "{}",
+        if supported == 4 {
+            t!("cli.connection.next_chat", locale = locale)
+        } else {
+            t!("cli.connection.next_limited", locale = locale)
+        }
+    )?;
     Ok(())
 }
 
@@ -217,16 +243,39 @@ pub fn default_home() -> PathBuf {
     thalion_core::store::thalion_home()
 }
 
-pub async fn connection_test(
-    provider: &OpenAiCompatibleProvider,
+/// Small adapter boundary so connection command output/decisions are testable
+/// without opening the keyring or a provider transport.
+#[async_trait::async_trait]
+pub(crate) trait ConnectionProbe: Sync {
+    async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError>;
+    async fn check(&self, model: &str, retest: bool)
+    -> Result<(SelfCheckReport, bool), StoreError>;
+}
+
+#[async_trait::async_trait]
+impl ConnectionProbe for Connection {
+    async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        self.provider().list_models().await
+    }
+    async fn check(
+        &self,
+        model: &str,
+        retest: bool,
+    ) -> Result<(SelfCheckReport, bool), StoreError> {
+        self.check(model, retest).await
+    }
+}
+
+pub(crate) async fn connection_test(
+    probe: &dyn ConnectionProbe,
     requested_model: Option<&str>,
     retest: bool,
     locale: &str,
-) -> anyhow::Result<()> {
-    let models = provider
-        .test_connection()
+) -> anyhow::Result<ConnectionResult> {
+    let models = probe
+        .list()
         .await
-        .map_err(|_| anyhow!(t!("cli.errors.connection_failed", locale = locale)))?;
+        .map_err(|error| check_error(error.category(), locale))?;
     let model = match requested_model {
         Some(model) => model.to_owned(),
         None => models
@@ -234,19 +283,15 @@ pub async fn connection_test(
             .map(|model| model.id.clone())
             .ok_or_else(|| anyhow!(t!("cli.errors.no_models", locale = locale)))?,
     };
-    let (report, persisted) = provider
-        .check_connection_model(&model, retest)
+    let (report, persisted) = probe
+        .check(&model, retest)
         .await
         .map_err(|_| anyhow!(t!("cli.errors.capability_storage_failed", locale = locale)))?;
-    print_connection_result(&models, &report, &model, locale)?;
-    if !persisted {
-        writeln!(
-            io::stdout().lock(),
-            "{}",
-            t!("cli.connection.cache_not_updated", locale = locale)
-        )?;
-    }
-    Ok(())
+    Ok(ConnectionResult {
+        models: models.len(),
+        report,
+        persisted,
+    })
 }
 
 #[cfg(test)]

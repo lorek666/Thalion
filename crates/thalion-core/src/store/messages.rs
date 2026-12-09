@@ -2,13 +2,13 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use ulid::Ulid;
 
 use super::events::append_event_in_transaction;
-use super::{Store, StoreError};
+use super::{DATABASE_FILE, Store, StoreError};
 use crate::event::Event;
 use crate::session::{ContextWindowId, Message, Part, Role};
 
@@ -171,6 +171,71 @@ impl Store {
             messages.push(stored_message(row?)?);
         }
         Ok(messages)
+    }
+
+    /// Read a bounded, lifecycle-linked text tail of an existing session.
+    /// This never creates, migrates, or recovers a database.
+    pub fn existing_text_session_tail(
+        home: &std::path::Path,
+        session_id: &str,
+        workspace: &str,
+        provider: &str,
+        model: &str,
+        max_messages: u16,
+    ) -> Result<Option<Vec<StoredMessage>>, StoreError> {
+        if max_messages == 0 || max_messages > 128 || !max_messages.is_multiple_of(2) {
+            return Err(StoreError::MessageEventMismatch);
+        }
+        let mut connection = Connection::open_with_flags(
+            home.join(DATABASE_FILE),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        connection.busy_timeout(std::time::Duration::from_secs(2))?;
+        let transaction = connection.transaction()?;
+        let matching: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions
+                WHERE id = ?1 AND workspace = ?2 AND provider = ?3 AND model = ?4)",
+            params![session_id, workspace, provider, model],
+            |row| row.get(0),
+        )?;
+        if !matching {
+            return Ok(None);
+        }
+        let mut query = transaction.prepare(
+            "SELECT m.id, m.session_id, m.seq, m.role,
+                    CASE WHEN length(CAST(m.content_json AS BLOB)) <= 35000 THEN m.content_json END,
+                    m.context_window_id, m.created_at,
+                    (SELECT CASE WHEN count(*) = 1 THEN min(e.task_id) END
+                     FROM events e
+                     WHERE e.session_id = m.session_id AND e.task_id IS NOT NULL
+                       AND json_extract(e.payload_json, '$.message_id') = m.id
+                       AND ((m.role = 'user' AND e.type = 'user_message')
+                         OR (m.role = 'assistant' AND e.type = 'assistant_message'
+                           AND json_extract(e.payload_json, '$.has_tool_calls') = 0
+                           AND json_extract(e.payload_json, '$.interrupted') = 0)))
+             FROM messages m WHERE m.session_id = ?1 ORDER BY m.seq DESC LIMIT ?2",
+        )?;
+        let mut rows = query.query(params![session_id, max_messages])?;
+        let mut messages = Vec::new();
+        while let Some(assistant) = rows.next()? {
+            let link: Option<String> = assistant.get(7)?;
+            let assistant = stored_message(raw_message_from_row(assistant)?)?;
+            let Some(user) = rows.next()? else {
+                return Err(StoreError::MessageEventMismatch);
+            };
+            let user_link: Option<String> = user.get(7)?;
+            let user = stored_message(raw_message_from_row(user)?)?;
+            if user.role != Role::User
+                || assistant.role != Role::Assistant
+                || link.is_none()
+                || link != user_link
+            {
+                return Err(StoreError::MessageEventMismatch);
+            }
+            messages.extend([assistant, user]);
+        }
+        messages.reverse();
+        Ok(Some(messages))
     }
 
     /// Read one message by ID.

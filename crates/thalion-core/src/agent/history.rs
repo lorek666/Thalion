@@ -5,7 +5,8 @@ use ulid::Ulid;
 
 use crate::context::compactor::ContextWindow;
 use crate::event::{EVENT_VERSION, Event, EventMeta, project_tool_proposed};
-use crate::session::{ContextWindowId, Message, Part};
+use crate::session::{ContextWindowId, Message, Part, Role, TaskOutcome};
+use crate::store::NewMessage;
 use crate::telemetry::TaskTelemetry;
 use crate::tool::ToolCtx;
 
@@ -16,6 +17,7 @@ pub struct SessionHistory {
     journal: Arc<Mutex<Journal>>,
     pub(super) telemetry: TaskTelemetry,
     public_outputs: Vec<usize>,
+    restored: bool,
     pub(super) active_window: Option<ActiveWindow>,
 }
 
@@ -41,6 +43,12 @@ struct Journal {
 
 type Observer = dyn FnMut(&Event) + Send;
 
+const MAX_RESUMABLE_TEXT: usize = 16 * 1024;
+
+fn safe_text_char(ch: char) -> bool {
+    !ch.is_control() || matches!(ch, '\n' | '\r' | '\t')
+}
+
 /// Appends task events and forwards them to the application observer.
 #[derive(Clone)]
 pub struct ToolEventSink {
@@ -54,6 +62,104 @@ impl SessionHistory {
     /// The append-only conversation displayed to the user.
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// Restore only even, complete text pairs whose canonical provenance was
+    /// verified by the application. Never hydrate tool state or an old window.
+    pub fn from_resumable_text(messages: Vec<Message>) -> Option<Self> {
+        if messages.is_empty() || !messages.len().is_multiple_of(2) {
+            return None;
+        }
+        for pair in messages.as_chunks::<2>().0 {
+            if pair[0].role != Role::User
+                || pair[1].role != Role::Assistant
+                || pair.iter().any(|message| {
+                    message.interrupted
+                        || !matches!(message.parts.as_slice(), [Part::Text(text)] if !text.trim().is_empty() && text.len() <= MAX_RESUMABLE_TEXT && text.chars().all(safe_text_char))
+                })
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            messages,
+            restored: true,
+            ..Self::default()
+        })
+    }
+
+    /// Produce this completed task's single private, redacted, resumable text
+    /// pair. Public references mark the whole task unsuitable for re-use.
+    /// Keep the existing in-memory display and provider-private Parts unchanged.
+    pub fn resumable_text(
+        &self,
+        start: usize,
+        finish: &crate::event::TaskFinished,
+        workspace: &std::path::Path,
+    ) -> Option<[NewMessage; 2]> {
+        if finish.outcome != TaskOutcome::Completed
+            || self
+                .public_outputs
+                .last()
+                .is_some_and(|index| *index >= start)
+        {
+            return None;
+        }
+        let task_id = finish.meta.task_id.as_ref()?;
+        let messages = self.messages.get(start..)?;
+        let user = messages
+            .first()
+            .filter(|message| message.role == Role::User)?;
+        let answer = messages
+            .last()
+            .filter(|message| message.role == Role::Assistant)?;
+        let journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut own = journal
+            .events
+            .iter()
+            .rev()
+            .take_while(|event| event.meta().task_id.as_ref() == Some(task_id));
+        let assistant_event = own.find(|event| {
+            matches!(event,
+            Event::AssistantMessage(record) if !record.has_tool_calls && !record.interrupted)
+        })?;
+        let user_event = own.find(|event| matches!(event, Event::UserMessage(_)))?;
+        let window = self
+            .window_id()
+            .cloned()
+            .unwrap_or_else(ContextWindowId::new);
+        let new_row = |message: &Message, source: &Event| {
+            // Do not extract anything from tool parts for the resumable copy.
+            let [Part::Text(text)] = message.parts.as_slice() else {
+                return None;
+            };
+            if message.interrupted || text.trim().is_empty() || text.len() > MAX_RESUMABLE_TEXT {
+                return None;
+            }
+            let text = crate::telemetry::redact(text, workspace)
+                .chars()
+                .filter(|ch| safe_text_char(*ch))
+                .collect::<String>();
+            if text.trim().is_empty() || text.len() > MAX_RESUMABLE_TEXT {
+                return None;
+            }
+            Some(
+                NewMessage::new(
+                    window.clone(),
+                    Message {
+                        role: message.role,
+                        parts: vec![Part::Text(text)],
+                        interrupted: false,
+                    },
+                    source.meta().ts,
+                )
+                .with_event(source.clone()),
+            )
+        };
+        Some([
+            new_row(user, user_event)?,
+            new_row(answer, assistant_event)?,
+        ])
     }
 
     pub(super) fn push_observation(&mut self, message: Message, public_data: bool) {
@@ -153,12 +259,13 @@ impl SessionHistory {
     }
 
     pub(super) fn has_events(&self) -> bool {
-        !self
-            .journal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .events
-            .is_empty()
+        self.restored
+            || !self
+                .journal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .events
+                .is_empty()
     }
 
     pub(super) fn sink(

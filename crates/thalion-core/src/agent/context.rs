@@ -197,6 +197,46 @@ impl<'a> ContextRun<'a> {
         }
     }
 
+    /// One explicit, foreground compaction, using the same scrubbed request,
+    /// budget, collection and installation rules as the task controller.
+    pub(super) async fn compact_once(
+        &mut self,
+        history: &mut SessionHistory,
+        frame: &Frame<'_>,
+        counter: &mut Accounting<'_>,
+        specs: &[ToolSpec],
+    ) -> Result<Option<(u64, u64)>, Stop> {
+        let interrupt = Interrupt {
+            cancel: &frame.ctx.cancel,
+            deadline: frame.deadline,
+        };
+        if let Some(stop) = interrupt.current() {
+            return Err(stop);
+        }
+        let Some(plan) = self.plan(history, frame, specs)? else {
+            return Ok(None);
+        };
+        let (_, before) = self.build(
+            history.messages_for_compaction(frame.task_start),
+            frame,
+            specs,
+        );
+        let job = self.start(plan, frame, counter.model_call()?);
+        let candidate = settle(job, history, counter, frame).await?;
+        if let Some(stop) = interrupt.current() {
+            return Err(stop);
+        }
+        counter.check()?;
+        if self.install(candidate, &before, history, frame, specs, false)? {
+            return Ok(history
+                .telemetry
+                .compactions
+                .last()
+                .map(|record| (record.before_tokens, record.after_tokens)));
+        }
+        Ok(None)
+    }
+
     fn plan(
         &self,
         history: &SessionHistory,
@@ -524,10 +564,10 @@ async fn read_summary(
         let mut stream = interrupt
             .wait(provider.stream(chat))
             .await?
-            .map_err(|error| Stop::Error(model::error_kind(&error)))?;
+            .map_err(|error| Stop::Error(error.category()))?;
         let mut text = String::new();
         while let Some(event) = interrupt.wait(stream.next()).await? {
-            match event.map_err(|error| Stop::Error(model::error_kind(&error)))? {
+            match event.map_err(|error| Stop::Error(error.category()))? {
                 StreamEvent::TextDelta(delta)
                     if text.len().saturating_add(delta.len()) <= MAX_SUMMARY_BYTES =>
                 {

@@ -1,5 +1,17 @@
 cli:
   errors:
+    official_endpoint_fixed: "The official provider uses its own address. Remove --base-url."
+    invalid_endpoint: "The service address is invalid. Use an HTTP(S) base address without credentials, query parameters, or a fragment."
+    invalid_account: "Choose a valid saved-key account name."
+    keyring_platform: "Saved API keys are not supported on this platform yet."
+    saved_key_required: "Save the API key under keyring service %{service} and the account selected by --keyring-account, then try again."
+    rejected_key: "The service rejected the saved API key. Update it in the system keyring, then try again."
+    provider_balance: "The service reports no available balance. Check the account balance."
+    provider_busy: "The service is limiting requests. Wait a moment, then try again."
+    resume_model: "Set --model or THALION_MODEL to the model used for the earlier chat. No model lookup was made."
+    resume_scope: "This workspace or provider scope cannot be verified for chat history."
+    resume_not_proven: "No verified saved chat matches this workspace, provider, account, and model. Start a new chat without --resume."
+    resume_not_saved: "The task finished, but its resumable chat text was not saved. Do not resend the task just to save history."
     telemetry_unavailable: "The local usage and trace store could not be opened."
     telemetry_not_saved: "The task finished, but its local usage and traces were not saved."
     eval_telemetry_failed: "Could not verify the local telemetry privacy fixture."
@@ -14,6 +26,14 @@ cli:
     undo_failed: "The task could not be undone. Review the task ID and any reported conflicts."
     interrupt_unavailable: "Emergency stop could not be installed on this system."
   chat:
+    not_reported: "not reported"
+    usage: "Model turn %{turn} tokens: input %{input}, output %{output}, total %{total}, estimated input %{estimate}; cache hit %{cache}."
+    controls: "Enter a new message. Use /compact to shorten older context, or launch with --resume to continue a saved chat."
+    resumed: "Resumed the saved conversation text. Earlier tools were not rerun."
+    compacted: "Context estimate: %{before} → %{after} tokens."
+    compaction_not_beneficial: "No smaller context window was needed or available."
+    compaction_cancelled: "Compaction stopped. The previous context was kept."
+    compaction_unavailable: "The context could not be shortened safely. The previous context was kept."
     prompt: "You > "
     no_answer: "The task ended without a final answer."
     completed: "Completed"
@@ -33,9 +53,10 @@ cli:
   undo:
     result: "Task %{task}: restored %{restored} files, conflicts %{conflicts}."
   connection:
+    next_chat: "All four checks were detected. You can start a chat with this provider."
+    next_limited: "Some capabilities could not be verified. Check the model or rerun with --retest."
     cache_not_updated: "One or more checks could not finish. The saved result was not replaced."
     success: "Connection test succeeded. Compatibility checks are listed below."
-    model: "Selected model: %{model}"
     models: "Available models: %{count}"
     check:
       tools: "Tool calls"

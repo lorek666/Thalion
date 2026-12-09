@@ -359,3 +359,73 @@ async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k()
         writeln!(out, "T14_GREETING_INPUT={input};SCHEMA={schema}").unwrap();
     }
 }
+
+struct FakeConnectionProbe {
+    list_error: Option<ProviderError>,
+    observations: std::sync::Mutex<Vec<(String, bool)>>,
+}
+
+#[async_trait::async_trait]
+impl ConnectionProbe for FakeConnectionProbe {
+    async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        if let Some(error) = &self.list_error {
+            return Err(error.clone());
+        }
+        Ok(vec![ModelInfo {
+            id: "fixture-opaque-model-label".into(),
+            context_window: Some(8_000),
+        }])
+    }
+    async fn check(
+        &self,
+        model: &str,
+        retest: bool,
+    ) -> Result<(SelfCheckReport, bool), StoreError> {
+        self.observations
+            .lock()
+            .unwrap()
+            .push((model.into(), retest));
+        let item = thalion_core::provider::SelfCheckItem {
+            kind: SelfCheckKind::Tools,
+            passed: true,
+            detail_key: "fixture-private-detail".into(),
+        };
+        Ok((SelfCheckReport { items: vec![item] }, false))
+    }
+}
+
+#[tokio::test]
+async fn t18_connection_results_are_actionable_without_provider_text_or_real_credentials()
+-> anyhow::Result<()> {
+    let probe = FakeConnectionProbe {
+        list_error: None,
+        observations: Default::default(),
+    };
+    let result = connection_test(&probe, None, true, "en").await?;
+    let mut output = Vec::new();
+    write_connection_result(&mut output, &result, "en")?;
+    let text = String::from_utf8(output)?;
+    assert!(text.contains("Connection test succeeded") && text.contains("--retest"));
+    assert!(text.contains("Available models: 1"));
+    assert!(
+        !text.contains("fixture-opaque-model-label") && !text.contains("fixture-private-detail")
+    );
+    assert_eq!(
+        *probe.observations.lock().unwrap(),
+        [("fixture-opaque-model-label".to_owned(), true)]
+    );
+    let typed = FakeConnectionProbe {
+        list_error: Some(ProviderError::Http(
+            503,
+            "fixture-never-echo-provider-detail".into(),
+        )),
+        observations: Default::default(),
+    };
+    let Err(error) = connection_test(&typed, None, false, "zh-CN").await else {
+        return Err(anyhow!("fake error did not reach the console boundary"));
+    };
+    let text = error.to_string();
+    assert!(text.contains("连接失败") && !text.contains("fixture-never-echo-provider-detail"));
+    assert!(typed.observations.lock().unwrap().is_empty());
+    Ok(())
+}
