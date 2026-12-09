@@ -8,8 +8,8 @@ use ulid::Ulid;
 
 use crate::event::{AssistantDelta, Event, UsageRecorded};
 use crate::provider::{
-    CacheInputAccounting, ChatRequest, Provider, ProviderError, ProviderErrorKind, StopReason,
-    StreamEvent, ToolCall, Usage,
+    CacheInputAccounting, ChatRequest, Provider, ProviderError, StopReason, StreamEvent, ToolCall,
+    Usage,
 };
 use crate::session::Part;
 use crate::telemetry::{TraceKind, TraceSpan, redact};
@@ -123,13 +123,13 @@ pub(super) async fn complete(
             },
         };
         if started {
-            return Err(Stop::Error(error_kind(&error)));
+            return Err(Stop::Error(error.category()));
         }
         let Some(delay) = delays
             .next()
             .and_then(|fallback| retry_delay(&error, fallback))
         else {
-            return Err(Stop::Error(error_kind(&error)));
+            return Err(Stop::Error(error.category()));
         };
         interrupt.wait(tokio::time::sleep(delay)).await?;
     }
@@ -150,21 +150,6 @@ fn retry_delay(error: &ProviderError, fallback: Duration) -> Option<Duration> {
         _ => false,
     };
     (retry && delay <= Duration::from_secs(30)).then_some(delay)
-}
-
-pub(super) fn error_kind(error: &ProviderError) -> ProviderErrorKind {
-    match error {
-        ProviderError::BadUrl => ProviderErrorKind::BadUrl,
-        ProviderError::InvalidKey => ProviderErrorKind::InvalidKey,
-        ProviderError::InsufficientBalance => ProviderErrorKind::InsufficientBalance,
-        ProviderError::RateLimited => ProviderErrorKind::RateLimited,
-        ProviderError::Timeout => ProviderErrorKind::Timeout,
-        ProviderError::ContextOverflow => ProviderErrorKind::ContextOverflow,
-        ProviderError::Unsupported(_) => ProviderErrorKind::Unsupported,
-        ProviderError::Http(..) => ProviderErrorKind::Http,
-        ProviderError::Network(_) => ProviderErrorKind::Network,
-        ProviderError::Retryable { source, .. } => error_kind(source),
-    }
 }
 
 /// A provider may split a single observation into several usage updates.

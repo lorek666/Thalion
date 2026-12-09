@@ -47,6 +47,18 @@ pub struct TaskRequest {
     pub include_eval_args: bool,
 }
 
+/// The result of a user-requested, tool-free compaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualCompaction {
+    Applied {
+        before_tokens: u64,
+        after_tokens: u64,
+    },
+    NoSmallerWindow,
+    Cancelled,
+    Unavailable,
+}
+
 /// Executes a task using the same permission service for approvals and dispatch.
 pub struct Agent<'a> {
     provider: &'a dyn Provider,
@@ -68,6 +80,45 @@ impl<'a> Agent<'a> {
             dispatcher,
             permission,
             approver,
+        }
+    }
+
+    /// Compact the existing safe projection once without adding a chat turn,
+    /// publishing summary deltas, or offering/dispatching any tool.
+    pub async fn compact_history(
+        &self,
+        history: &mut SessionHistory,
+        settings: &TaskRequest,
+        ctx: &ToolCtx,
+        observe: impl FnMut(&Event) + Send + 'static,
+    ) -> ManualCompaction {
+        let deadline = Instant::now().checked_add(settings.limits.max_duration);
+        history.telemetry = Default::default();
+        let events = history.sink(ctx, observe);
+        let frame = Frame {
+            task: settings,
+            ctx,
+            events: &events,
+            deadline,
+            task_start: history.messages().len(),
+            reference_only: false,
+        };
+        let mut counter = Accounting::new(&settings.limits);
+        let mut context = ContextRun::new(self.provider, &settings.model);
+        // Measure the actual safe foreground catalog. The prepared private
+        // summary itself still has no tools and never enters the dispatcher.
+        let specs = self.dispatcher.specs(&ctx.session_id);
+        match context
+            .compact_once(history, &frame, &mut counter, &specs)
+            .await
+        {
+            Ok(Some((before_tokens, after_tokens))) => ManualCompaction::Applied {
+                before_tokens,
+                after_tokens,
+            },
+            Ok(None) => ManualCompaction::NoSmallerWindow,
+            Err(Stop::Cancelled) => ManualCompaction::Cancelled,
+            Err(_) => ManualCompaction::Unavailable,
         }
     }
 

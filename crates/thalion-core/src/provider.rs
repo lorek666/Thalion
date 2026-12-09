@@ -98,6 +98,36 @@ pub struct Usage {
     pub total: Option<u64>,
 }
 
+impl Usage {
+    /// D17 hit rate for an observation with an explicit compatible denominator.
+    /// An unreported value or empty denominator is not a zero-percent observation.
+    pub fn cache_hit_rate(&self, basis: CacheInputAccounting) -> Option<f64> {
+        let (read, input) =
+            cache_ratio_counts(basis, self.input, self.cached_input, self.cache_write_input)?;
+        Some(read as f64 / input as f64)
+    }
+}
+
+pub(crate) fn cache_ratio_counts(
+    basis: CacheInputAccounting,
+    input: Option<u64>,
+    read: Option<u64>,
+    write: Option<u64>,
+) -> Option<(u128, u128)> {
+    let input = u128::from(input?);
+    let read = u128::from(read?);
+    let denom = match basis {
+        CacheInputAccounting::Uncached => input + read + u128::from(write?),
+        CacheInputAccounting::Inclusive
+            if read + u128::from(write.unwrap_or_default()) <= input =>
+        {
+            input
+        }
+        CacheInputAccounting::Inclusive | CacheInputAccounting::Unknown => return None,
+    };
+    (denom > 0).then_some((read, denom))
+}
+
 /// Why a model call failed. Never carries the API key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
@@ -141,6 +171,24 @@ pub enum ProviderErrorKind {
     Unsupported,
     Http,
     Network,
+}
+
+impl ProviderError {
+    /// A safe classification without provider-supplied diagnostic text.
+    pub fn category(&self) -> ProviderErrorKind {
+        match self {
+            ProviderError::BadUrl => ProviderErrorKind::BadUrl,
+            ProviderError::InvalidKey => ProviderErrorKind::InvalidKey,
+            ProviderError::InsufficientBalance => ProviderErrorKind::InsufficientBalance,
+            ProviderError::RateLimited => ProviderErrorKind::RateLimited,
+            ProviderError::Timeout => ProviderErrorKind::Timeout,
+            ProviderError::ContextOverflow => ProviderErrorKind::ContextOverflow,
+            ProviderError::Unsupported(_) => ProviderErrorKind::Unsupported,
+            ProviderError::Http(..) => ProviderErrorKind::Http,
+            ProviderError::Network(_) => ProviderErrorKind::Network,
+            ProviderError::Retryable { source, .. } => source.category(),
+        }
+    }
 }
 
 /// One completion request, assembled in cache-friendly order.

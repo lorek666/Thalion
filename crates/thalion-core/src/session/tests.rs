@@ -159,3 +159,28 @@ fn new_and_unknown_limit_kinds_remain_readable() {
         TaskEndKind::Limit(LimitKind::Unknown)
     );
 }
+
+#[test]
+fn t18_scoped_session_id_preserves_timestamp_and_requires_the_exact_writer_scope() {
+    let nonce = Ulid::from_parts(1_234_567, 987_654).to_string();
+    let other_nonce = Ulid::from_parts(1_234_567, 987_655).to_string();
+    let a = "7".repeat(64);
+    let b = "8".repeat(64);
+    let id = cli_scoped_session_id(&a, &nonce).unwrap();
+    assert_eq!(Ulid::from_string(&id).unwrap().timestamp_ms(), 1_234_567);
+    assert_eq!(
+        cli_scoped_session_id(&a, &nonce).as_deref(),
+        Some(id.as_str())
+    );
+    assert_ne!(
+        cli_scoped_session_id(&a, &other_nonce).as_deref(),
+        Some(id.as_str())
+    );
+    assert_ne!(
+        cli_scoped_session_id(&b, &nonce).as_deref(),
+        Some(id.as_str())
+    );
+    assert_ne!(id, nonce);
+    assert!(cli_scoped_session_id(&a, "unproven-previous-id").is_none());
+    assert!(cli_scoped_session_id(&"Q".repeat(64), &nonce).is_none());
+}

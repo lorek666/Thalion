@@ -4,7 +4,7 @@ use rusqlite::{Row, Transaction, params};
 use time::format_description::well_known::Rfc3339;
 
 use crate::event::UsageRecorded;
-use crate::provider::Usage;
+use crate::provider::{Usage, cache_ratio_counts};
 
 use super::{Store, StoreError};
 
@@ -125,23 +125,6 @@ impl Store {
         }
         Ok((total > 0).then(|| read_tokens as f64 / total as f64))
     }
-}
-
-fn cache_ratio_counts(
-    basis: crate::provider::CacheInputAccounting,
-    input: Option<u64>,
-    read: Option<u64>,
-    write: Option<u64>,
-) -> Option<(u128, u128)> {
-    use crate::provider::CacheInputAccounting::{Inclusive, Uncached, Unknown};
-    let input = u128::from(input?);
-    let read = u128::from(read?);
-    let denom = match basis {
-        Uncached => input + read + u128::from(write?),
-        Inclusive if read + u128::from(write.unwrap_or_default()) <= input => input,
-        Inclusive | Unknown => return None,
-    };
-    (denom > 0).then_some((read, denom))
 }
 
 pub(super) fn unsigned_field(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {

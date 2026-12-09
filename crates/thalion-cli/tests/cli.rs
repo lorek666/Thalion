@@ -486,3 +486,157 @@ fn t17_mock_chat_rejects_reference_fixtures_before_initializing_runtime()
     }
     Ok(())
 }
+
+#[test]
+fn t18_restart_resumes_only_verified_scoped_text_with_no_replayed_tools()
+-> Result<(), Box<dyn Error>> {
+    use std::fs;
+    use thalion_core::store::{Store, UsageFilter};
+
+    let temp = tempfile::tempdir()?;
+    let workspace = temp.path().join("workspace");
+    let foreign_workspace = temp.path().join("different");
+    let home = temp.path().join("home");
+    fs::create_dir(&workspace)?;
+    fs::create_dir(&foreign_workspace)?;
+    let build = |scope: &std::path::Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_thalion"));
+        cmd.args(["chat", "--mock-task", "z01-hello-budget", "--workspace"])
+            .arg(scope)
+            .env_clear()
+            .env("THALION_HOME", &home)
+            .args(["--locale", "en"])
+            .stdin(Stdio::null());
+        cmd
+    };
+    let first = build(&workspace)
+        .args(["--message", "A green lamp is on the fixture desk."])
+        .output()?;
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let stdout = String::from_utf8(first.stdout)?;
+    assert_eq!(stdout.matches("Model turn 1 tokens:").count(), 1);
+    assert!(stdout.contains("cache hit not reported"));
+    assert!(!stdout.contains("Resumed the saved"));
+    let before = Store::open_at(&home)?;
+    let sessions = before.list_sessions()?;
+    assert_eq!(sessions.len(), 1);
+    let session_id = sessions[0].id.clone();
+    assert_eq!(before.session_messages(&session_id)?.len(), 2);
+    drop(before);
+
+    let bad = build(&foreign_workspace)
+        .args(["--resume", "--message", "Continue."])
+        .output()?;
+    assert!(!bad.status.success());
+    assert!(String::from_utf8(bad.stderr)?.contains("No verified saved chat"));
+    let no_input = build(&workspace).arg("--resume").output()?;
+    assert!(no_input.status.success());
+    assert!(!String::from_utf8(no_input.stdout)?.contains("Model turn"));
+
+    let next = build(&workspace.join("."))
+        .args(["--resume", "--message", "Continue with the same lamp."])
+        .output()?;
+    assert!(
+        next.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+    let text = String::from_utf8(next.stdout)?;
+    assert_eq!(text.matches("Model turn 1 tokens:").count(), 1);
+    assert!(text.contains("Earlier tools were not rerun"));
+    let store = Store::open_at(&home)?;
+    assert_eq!(store.list_sessions()?.len(), 1);
+    let records = store.session_messages(&session_id)?;
+    assert_eq!(
+        records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    let private = serde_json::to_string(&records.iter().map(|r| &r.message).collect::<Vec<_>>())?;
+    assert!(private.contains("green lamp") && private.contains("same lamp"));
+    assert!(store.session_tool_calls(&session_id)?.is_empty());
+    let turns = store.usage_records(UsageFilter {
+        session_id: Some(&session_id),
+        ..UsageFilter::default()
+    })?;
+    assert_eq!(turns.len(), 2);
+    let events = store.events_jsonl(&session_id)?;
+    assert!(!events.contains("green lamp") && !events.contains("same lamp"));
+    drop(store);
+
+    // A version/proof problem does not fall back to merely matching SQL labels.
+    let pointer = fs::read_dir(home.join("cli-resume-v1"))?
+        .next()
+        .transpose()?
+        .ok_or_else(|| io::Error::other("missing generated proof"))?
+        .path();
+    let original = fs::read(&pointer)?;
+    assert!(!String::from_utf8_lossy(&original).contains("lamp"));
+    let mut tampered: serde_json::Value = serde_json::from_slice(&original)?;
+    tampered["last_seq"] = 2.into();
+    fs::write(pointer, serde_json::to_vec(&tampered)?)?;
+    let refused = build(&workspace)
+        .args(["--resume", "--message", "Continue."])
+        .output()?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("No verified saved chat"));
+    Ok(())
+}
+
+#[test]
+fn t18_empty_start_refused_resume_and_empty_compaction_stay_local() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let valid_workspace = temp.path();
+    let home = tempfile::tempdir()?;
+    let unopened = home.path().join("not-created");
+    let build = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_thalion"));
+        cmd.args(["chat", "--workspace"])
+            .arg(valid_workspace)
+            .env_clear()
+            .env("THALION_HOME", &unopened)
+            .args(["--locale", "zh-CN"])
+            .stdin(Stdio::null());
+        cmd
+    };
+    let no_input = build()
+        .args(["--provider", "anthropic", "--resume"])
+        .output()?;
+    assert!(no_input.status.success());
+    assert!(String::from_utf8(no_input.stdout)?.contains("/compact"));
+    assert!(!unopened.exists());
+    let missing = build()
+        .args([
+            "--provider",
+            "gemini",
+            "--resume",
+            "--model",
+            "fixture",
+            "--message",
+            "普通笔记。",
+        ])
+        .output()?;
+    assert!(!missing.status.success());
+    assert!(String::from_utf8(missing.stderr)?.contains("没有与此工作区"));
+    assert!(!unopened.exists());
+    let no_model = build()
+        .args([
+            "--provider",
+            "anthropic",
+            "--resume",
+            "--message",
+            "普通笔记。",
+        ])
+        .output()?;
+    assert!(!no_model.status.success());
+    assert!(String::from_utf8(no_model.stderr)?.contains("未向服务查询模型列表"));
+    assert!(!unopened.exists());
+    let empty = build().args(["--message", "/compact"]).output()?;
+    assert!(empty.status.success());
+    assert!(String::from_utf8(empty.stdout)?.contains("没有可以缩小"));
+    assert!(!unopened.exists());
+    Ok(())
+}
