@@ -242,6 +242,16 @@ pub fn confirmation_text(request: &ApprovalRequest, locale: &str) -> String {
     for path in &request.paths {
         lines.push(path.display().to_string());
     }
+    if let Some(destination) = &request.network_destination {
+        lines.push(
+            t!(
+                "cli.confirm.public_https_destination",
+                locale = locale,
+                destination = destination
+            )
+            .to_string(),
+        );
+    }
     if let Some(argv) = &request.argv {
         lines.push(
             t!(
@@ -257,6 +267,25 @@ pub fn confirmation_text(request: &ApprovalRequest, locale: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn t15_cli_shows_the_exact_approved_public_url_as_a_destination() {
+        let request = ApprovalRequest {
+            tool_call_id: "public-ref".into(),
+            tool: "http_request".into(),
+            summary_key: "permission.confirm".into(),
+            risk: Risk::Normal,
+            approval_digest: "digest".into(),
+            paths: Vec::new(),
+            argv: None,
+            network_destination: Some("https://example.com/reference".into()),
+        };
+        let en = confirmation_text(&request, "en");
+        let zh = confirmation_text(&request, "zh-CN");
+        assert!(en.contains("Public HTTPS destination: https://example.com/reference"));
+        assert!(zh.contains("公开 HTTPS 地址：https://example.com/reference"));
+        assert!(!en.contains("Command details:"));
+    }
+
     use super::*;
 
     #[test]
@@ -269,6 +298,7 @@ mod tests {
             approval_digest: "digest".into(),
             paths: vec![PathBuf::from("/workspace")],
             argv: Some(vec!["rm".into(), "-rf".into(), "./important".into()]),
+            network_destination: None,
         };
         let chinese = confirmation_text(&request, "zh-CN");
         let english = confirmation_text(&request, "en");

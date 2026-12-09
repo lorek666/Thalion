@@ -215,3 +215,28 @@ async fn t12_a_telemetry_failure_never_replays_a_completed_tool_effect() {
     assert!(db.events(&ctx.session_id).unwrap().is_empty());
     assert_eq!(db.session(&ctx.session_id).unwrap().unwrap(), prev);
 }
+
+#[test]
+fn t15_normal_cli_registry_advertises_the_bounded_public_read_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let registry = create_registry(home.path()).unwrap();
+    let definitions = registry.schemas("fixture-session");
+    let item = definitions
+        .iter()
+        .find(|tool| tool.name == "http_request")
+        .expect("the ordinary CLI registry should offer the authorized public read");
+    let properties = item.schema["properties"].as_object().unwrap();
+    assert!(properties.contains_key("url"));
+    assert!(properties.contains_key("max_bytes"));
+    assert!(properties.contains_key("timeout_s"));
+    assert_eq!(properties.len(), 3);
+    assert_eq!(item.schema["additionalProperties"], false);
+    let schema_tokens = TokenEstimator::new().count_json(&item.schema);
+    assert!((1..=256).contains(&schema_tokens));
+    use std::io::Write as _;
+    writeln!(
+        std::io::stdout().lock(),
+        "t15 schema tokens: {schema_tokens}"
+    )
+    .unwrap();
+}

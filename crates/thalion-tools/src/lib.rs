@@ -2,11 +2,13 @@
 
 mod command;
 mod files;
+mod http;
 mod registry;
 mod schema;
 
 pub use command::register_command_tool;
 pub use files::{FileCheckpointStore, RecoveryReport, register_file_tools};
+pub use http::register_http_request_tool;
 pub use registry::{InvocationStatus, ToolDefinition, ToolRegistry};
 
 #[cfg(test)]

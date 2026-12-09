@@ -1912,6 +1912,7 @@ dependencies = [
  "cap-std",
  "futures",
  "nix",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

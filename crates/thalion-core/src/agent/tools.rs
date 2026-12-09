@@ -7,7 +7,7 @@ use crate::permission::{
     CallOrigin, DecisionKind, DenyReason, PermissionService, Risk, UserAnswer,
 };
 use crate::provider::{ToolCall, ToolSpec};
-use crate::tool::{ToolCtx, ToolErrorCode, ToolResult};
+use crate::tool::{PUBLIC_HTTPS_TOOL, ToolCtx, ToolErrorCode, ToolResult};
 
 use super::{ToolEventSink, model::Interrupt};
 
@@ -21,6 +21,8 @@ pub struct ApprovalRequest {
     pub approval_digest: String,
     pub paths: Vec<PathBuf>,
     pub argv: Option<Vec<String>>,
+    /// Canonical credential-free destination of a public HTTPS read.
+    pub network_destination: Option<String>,
 }
 
 /// A UI or headless policy that answers approval requests.
@@ -54,7 +56,7 @@ pub trait ToolDispatcher: Send + Sync {
 
 pub(super) fn announce(events: &ToolEventSink, call: &ToolCall, step: u32, eval: bool) {
     events.emit(|meta| {
-        let event_args = if eval {
+        let event_args = if eval && call.name != PUBLIC_HTTPS_TOOL {
             call.args.clone()
         } else {
             serde_json::Value::Null

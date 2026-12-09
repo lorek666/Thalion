@@ -18,6 +18,7 @@ struct ApprovedInvocation {
     call_id: String,
     digest: String,
     paths: Vec<PathBuf>,
+    network_destination: Option<String>,
 }
 
 // Keep the approval with the executing future, including across awaits.
@@ -36,6 +37,13 @@ pub(crate) fn invocation_identity() -> Option<(String, String)> {
         .ok()
 }
 
+pub(crate) fn approved_https_destination() -> Option<String> {
+    INVOCATION
+        .try_with(|call| call.network_destination.clone())
+        .ok()
+        .flatten()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolDefinition {
     pub name: String,
@@ -50,6 +58,7 @@ pub enum InvocationStatus {
         risk: Risk,
         approval_digest: String,
         argv: Option<Vec<String>>,
+        network_destination: Option<String>,
     },
     Denied(DenyReason),
 }
@@ -64,6 +73,7 @@ enum Execution {
     Async,
     BlockingFile,
     ArtifactReader,
+    PublicHttps,
 }
 
 #[derive(Default)]
@@ -101,6 +111,10 @@ impl ToolRegistry {
 
     pub(crate) fn register_file(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
         self.register_tool(tool, Execution::BlockingFile)
+    }
+
+    pub(crate) fn register_public_https(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
+        self.register_tool(tool, Execution::PublicHttps)
     }
 
     pub(crate) fn register_artifact_reader(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
@@ -184,6 +198,14 @@ impl ToolRegistry {
             )));
         }
 
+        let network_destination = if registered.execution == Execution::PublicHttps {
+            match crate::http::approval_destination(&call.args, &ctx.workspace) {
+                Ok(destination) => Some(destination),
+                Err(error) => return unstarted(InvocationStatus::Completed(error)),
+            }
+        } else {
+            None
+        };
         let mut access = registered.tool.access(&call.args);
         #[cfg(target_os = "macos")]
         let (call, resolution) = prepare_command(call, &mut access, &ctx.workspace);
@@ -212,6 +234,7 @@ impl ToolRegistry {
                     risk,
                     approval_digest,
                     argv: access.argv,
+                    network_destination,
                 },
                 ResultKind::Inline,
                 0,
@@ -231,6 +254,7 @@ impl ToolRegistry {
                     call_id: call.id,
                     digest,
                     paths: access.paths,
+                    network_destination,
                 };
                 let (_guard, result) = if registered.execution == Execution::BlockingFile {
                     // Keep the fixed approval and registry lock with the filesystem work.

@@ -23,6 +23,7 @@ cli:
     failed: "任务失败"
     task_result: "任务 %{task}：%{result}。撤销文件改动可运行 `thalion undo %{task}`。"
   confirm:
+    public_https_destination: "公开 HTTPS 地址：%{destination}"
     normal: "泰然想使用 %{tool}，是否允许这次操作？"
     dangerous: "泰然想通过 %{tool} 执行危险操作，是否逐次允许？"
     command_detail: "命令详情：%{argv}"

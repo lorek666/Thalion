@@ -16,7 +16,7 @@ use crate::permission::{PermissionService, approval_digest};
 use crate::provider::{ChatRequest, Provider, ProviderErrorKind, StopReason, ToolCall};
 use crate::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
 use crate::telemetry::{TraceKind, TraceSpan, TraceStatus};
-use crate::tool::{ToolCtx, ToolErrorCode, ToolResult, new_tool_id};
+use crate::tool::{PUBLIC_HTTPS_TOOL, ToolCtx, ToolErrorCode, ToolResult, new_tool_id};
 
 pub use history::{SessionHistory, ToolEventSink};
 use model::{Interrupt, Response};
@@ -82,6 +82,7 @@ impl<'a> Agent<'a> {
         observe: impl FnMut(&Event) + Send + 'static,
     ) -> TaskFinished {
         let start = Instant::now();
+        let task_start = history.messages.len();
         history.telemetry = Default::default();
         let interrupt = Interrupt {
             cancel: &ctx.cancel,
@@ -113,6 +114,7 @@ impl<'a> Agent<'a> {
         let mut steps = 0;
         let mut tokens = 0u64;
         let mut repeat = Repeat::default();
+        let mut reference_only = false;
         let end = 'task: loop {
             if let Some(stop) = interrupt.current() {
                 break stop;
@@ -125,7 +127,11 @@ impl<'a> Agent<'a> {
             }
             steps += 1;
             let mut response = Response::default();
-            let mut specs = self.dispatcher.specs(&ctx.session_id);
+            let mut specs = if reference_only {
+                Vec::new()
+            } else {
+                self.dispatcher.specs(&ctx.session_id)
+            };
             specs.sort_by(|left, right| left.name.cmp(&right.name));
             let tool_names: Vec<_> = specs.iter().map(|spec| spec.name.clone()).collect();
             let model_span = tracing::info_span!(
@@ -143,7 +149,7 @@ impl<'a> Agent<'a> {
             let chat = ChatRequest {
                 model: request.model.clone(),
                 system: request.system.clone(),
-                messages: history.messages.clone(),
+                messages: history.messages_for_request(task_start),
                 tools: specs,
                 max_output: request.max_output,
                 cache_key: Some(ctx.session_id.clone()),
@@ -207,7 +213,16 @@ impl<'a> Agent<'a> {
                     cache_accounting: self.provider.cache_input_accounting(),
                 },
             });
-            let calls = response.calls();
+            let mut calls = response.calls();
+            let refused_summary_call = reference_only && !calls.is_empty();
+            if refused_summary_call {
+                // A provider can emit calls even when no schemas were sent.
+                // Do not dispatch or retain those calls in future requests.
+                calls.clear();
+                response
+                    .parts
+                    .retain(|part| !matches!(part, Part::ToolCall(_)));
+            }
             let has_visible_text = response
                 .parts
                 .iter()
@@ -223,11 +238,14 @@ impl<'a> Agent<'a> {
                         _ => 0,
                     })
                     .sum();
-                history.messages.push(Message {
-                    role: Role::Assistant,
-                    parts: response.parts,
-                    interrupted,
-                });
+                history.push_observation(
+                    Message {
+                        role: Role::Assistant,
+                        parts: response.parts,
+                        interrupted: interrupted || refused_summary_call,
+                    },
+                    reference_only,
+                );
                 events.emit(|meta| {
                     Event::AssistantMessage(AssistantMessage {
                         message_id: new_tool_id(),
@@ -250,6 +268,9 @@ impl<'a> Agent<'a> {
             {
                 stop = Some(Stop::Error(ProviderErrorKind::Unsupported));
             }
+            if refused_summary_call {
+                stop = stop.or(Some(Stop::Error(ProviderErrorKind::Unsupported)));
+            }
             for call in &calls {
                 tools::announce(&events, call, steps, request.include_eval_args);
                 stop = stop.or_else(|| interrupt.current());
@@ -266,25 +287,37 @@ impl<'a> Agent<'a> {
                 );
                 let tool_start_ts = OffsetDateTime::now_utc();
                 let tool_started = Instant::now();
-                let result = async {
-                    match stop {
-                        Some(stop) => stop.skipped_tool(),
-                        None => {
-                            tools::execute(
-                                self.dispatcher,
-                                self.permission,
-                                self.approver,
-                                call,
-                                ctx,
-                                &interrupt,
-                                &events,
-                            )
-                            .await
+                let result = if reference_only {
+                    tools::failure(
+                        ToolErrorCode::PermissionDenied,
+                        "A public reference read cannot authorize further tools.",
+                    )
+                } else {
+                    async {
+                        match stop {
+                            Some(stop) => stop.skipped_tool(),
+                            None => {
+                                tools::execute(
+                                    self.dispatcher,
+                                    self.permission,
+                                    self.approver,
+                                    call,
+                                    ctx,
+                                    &interrupt,
+                                    &events,
+                                )
+                                .await
+                            }
                         }
                     }
+                    .instrument(tool_span.clone())
+                    .await
+                };
+                // The remainder of this task may summarize the response, but
+                // remote text never authorizes another tool, even if proposed.
+                if call.name == PUBLIC_HTTPS_TOOL {
+                    reference_only = true;
                 }
-                .instrument(tool_span.clone())
-                .await;
                 let tool_end_ts = OffsetDateTime::now_utc().max(tool_start_ts);
                 let tool_status = match result.error_code {
                     Some(ToolErrorCode::Cancelled) => TraceStatus::Cancelled,
@@ -324,7 +357,8 @@ impl<'a> Agent<'a> {
                             .map(|index| tool_names[index].clone()),
                     },
                 });
-                history.messages.push(tool_message(call, result));
+                history
+                    .push_observation(tool_message(call, result), call.name == PUBLIC_HTTPS_TOOL);
             }
             if let Some(stop) = stop.or_else(|| interrupt.current()) {
                 break 'task stop;

@@ -135,6 +135,7 @@ impl ToolDispatcher for ToolRegistry {
                 risk,
                 approval_digest,
                 argv,
+                network_destination,
             } => Dispatch::Approval(ApprovalRequest {
                 tool_call_id: call_id,
                 tool,
@@ -143,6 +144,7 @@ impl ToolDispatcher for ToolRegistry {
                 approval_digest,
                 argv,
                 paths,
+                network_destination,
             }),
         }
     }
