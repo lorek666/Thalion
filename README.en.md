@@ -4,22 +4,54 @@
 
 Thalion is an open-source desktop agent for everyday users. Inside a folder you choose, it sorts files, edits documents, looks things up and runs commands. It asks for your approval before making changes.
 
-> Status: early development (M0: macOS command-line build). Not ready for daily use.
+> You can try the macOS command-line preview from source. This guide does not provide a desktop installer. Use copies of files for your first run.
 
 ## Design principles
-- **Ask before acting**: writing, deleting, running commands and network access all need your approval; dangerous actions are confirmed every time.
+- **Ask before acting**: tools ask for approval before writing, deleting, running commands or accessing the network; dangerous actions are confirmed every time.
 - **Only the folder you choose**: paths outside the workspace and sensitive files such as `.env`, keys and `~/.ssh` are always refused.
 - **Undo file changes.** Built-in file tools create a restore point before each change, even in folders without Git. Commands, uploads and external services can have lasting effects. Thalion flags those risks when it asks for approval.
 - **Commands run in a sandbox**: on macOS the system sandbox limits what a command can reach; if the sandbox is unavailable, the command is refused.
-- **Credentials stay off disk**: API keys live only in the system keychain, and logs are redacted by default.
+- **Credentials stay in the system keychain**: do not paste your API key into terminal commands or chat. Runtime logs are redacted by default.
 
-## Build from source
-Requires Rust (the version is pinned in `rust-toolchain.toml`; rustup installs it automatically).
+## macOS CLI quick start
 
+**1. Build the CLI and choose a trial folder.** From the repository root, run the following with the Rust version in [rust-toolchain.toml](rust-toolchain.toml):
+
+```sh
+cargo build --locked -p thalion-cli --bins
+./target/debug/thalion --help
 ```
-cargo build --workspace
-cargo test --workspace
+
+This builds both the CLI and its companion for running commands in the sandbox. Run the remaining commands from the repository root too. Create a folder, put copies of a few non-sensitive files in it, and replace `./trial` below with that folder. If you set a custom Cargo target directory, use its binary path instead.
+
+**2. Test your model connection.** A live connection currently needs an existing generic password in the macOS Keychain. The CLI reads credentials; it has no command to save a key. The service name is `thalion-anthropic` for Anthropic, `thalion-gemini` for Gemini, or `thalion` for a relay. The default account is `default`. For another account, add `--keyring-account ACCOUNT` to each connection or chat command. The account name is not the key.
+
+This example uses Anthropic. Replace `MODEL_ID` with a model ID your account can use:
+
+```sh
+./target/debug/thalion test-connection --provider anthropic --model MODEL_ID
+./target/debug/thalion chat --provider anthropic --model MODEL_ID --workspace "./trial"
 ```
+
+The connection test reports tool calling, streaming, long context and prompt caching. For Gemini, replace `anthropic` with `gemini` in both commands. For a relay you trust, use `--provider relay` and add `--base-url` followed by its HTTPS base URL. Official providers do not accept a custom URL. **The model connection is separate from network tools**: chat content and tool results used to answer it go to the selected model service. Refusing a network tool does not make the conversation offline.
+
+**3. Try sorting and undoing.** In chat, ask “Sort the files in this folder by extension.” Check the paths in the approval prompt. To approve, enter `yes` in English or `是` in Chinese; enter `no` or `否` to refuse. An undo hint appears only when Thalion confirms a reversible change by a built-in file tool, even if the task only partly succeeds. Refusal alone or a confirmed no-change operation does not produce a hint.
+
+At the next message prompt, press Ctrl-D to leave chat. Replace `TASK_ID` with the ID in the undo hint. Use the original workspace and Thalion data directory:
+
+```sh
+./target/debug/thalion undo TASK_ID --workspace "./trial"
+```
+
+Check the counts of restored files and conflicts. Conflicting files are not overwritten; inspect them yourself. Undo applies to recorded built-in file operations, not external commands or services.
+
+**Resume a conversation.** Restart with the same workspace, provider endpoint, keychain account, model and Thalion data directory:
+
+```sh
+./target/debug/thalion chat --resume --provider anthropic --model MODEL_ID --workspace "./trial"
+```
+
+Enter a new message when prompted. Thalion restores recent, verified, completed conversation text only; it neither replays tools nor carries forward approvals. If there is no matching history, omit `--resume` to start a new chat. To select the interface language explicitly, add `--locale en` or `--locale zh-CN`.
 
 ## Contributing
 See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security issues privately as described in [SECURITY.md](SECURITY.md).
