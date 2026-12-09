@@ -18,6 +18,18 @@ pub(super) struct Response {
     pub(super) body: Box<dyn Body>,
 }
 
+impl From<reqwest::Response> for Response {
+    fn from(response: reqwest::Response) -> Self {
+        Self {
+            status: response.status().as_u16(),
+            media: Media::from_headers(response.headers()),
+            identity_encoded: identity_encoded(response.headers()),
+            declared_len: response.content_length(),
+            body: Box::new(response),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Media {
     Plain,
@@ -135,17 +147,8 @@ impl HttpsTransport for DirectHttps {
         if response.url() != &target.url || response.remote_addr() != Some(peer.0) {
             return Err(Failure::Denied);
         }
-        let status = response.status().as_u16();
         // Carry only typed classifications, never arbitrary headers.
-        let media = Media::from_headers(response.headers());
-        let identity_encoded = identity_encoded(response.headers());
-        Ok(Response {
-            status,
-            media,
-            identity_encoded,
-            declared_len: response.content_length(),
-            body: Box::new(response),
-        })
+        Ok(response.into())
     }
 }
 

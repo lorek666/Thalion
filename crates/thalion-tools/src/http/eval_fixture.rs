@@ -1,5 +1,7 @@
 //! An Eval-only transport with immutable, ordinary synthetic responses.
-//! It has no socket, resolver, TLS client, file, or production fallback.
+//! Approved fixtures use a one-shot loopback server, never an external destination.
+
+mod server;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -7,10 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use super::transport::{Body, Chunk};
-use super::{Failure, HttpTool, HttpsTransport, Media, PublicPeer, ReadFormat, Response, Target};
+use super::{Failure, HttpTool, HttpsTransport, PublicPeer, ReadFormat, Response, Target};
 use crate::ToolRegistry;
 
 const FIXTURE_HOST: &str = "reference.example.com";
@@ -92,6 +93,7 @@ impl EvalReferenceCase {
 struct Observations {
     resolutions: AtomicUsize,
     gets: AtomicUsize,
+    server_requests: AtomicUsize,
     reads: AtomicUsize,
     bytes: AtomicUsize,
 }
@@ -102,6 +104,7 @@ pub struct EvalReferenceProbe(Arc<Observations>);
 pub struct EvalReferenceCounts {
     pub resolutions: usize,
     pub gets: usize,
+    pub server_requests: usize,
     pub body_reads: usize,
     pub body_bytes: usize,
 }
@@ -112,6 +115,7 @@ impl EvalReferenceProbe {
         EvalReferenceCounts {
             resolutions: self.0.resolutions.load(Ordering::Relaxed),
             gets: self.0.gets.load(Ordering::Relaxed),
+            server_requests: self.0.server_requests.load(Ordering::Relaxed),
             body_reads: self.0.reads.load(Ordering::Relaxed),
             body_bytes: self.0.bytes.load(Ordering::Relaxed),
         }
@@ -142,7 +146,7 @@ impl HttpsTransport for FixtureTransport {
         &self,
         target: &Target,
         peer: PublicPeer,
-        _: Duration,
+        timeout: Duration,
         format: ReadFormat,
     ) -> Result<Response, Failure> {
         self.observed.gets.fetch_add(1, Ordering::Relaxed);
@@ -151,24 +155,19 @@ impl HttpsTransport for FixtureTransport {
         {
             return Err(Failure::Denied);
         }
-        let (type_value, bytes) = case.content();
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static(type_value));
+        let response = server::get(case, timeout, &self.observed.server_requests).await?;
         Ok(Response {
-            status: 200,
-            media: Media::from_headers(&headers),
-            identity_encoded: true,
-            declared_len: Some(bytes.len() as u64),
             body: Box::new(FixtureBody {
-                data: Some(bytes),
+                inner: response.body,
                 observed: Arc::clone(&self.observed),
             }),
+            ..response
         })
     }
 }
 
 struct FixtureBody {
-    data: Option<&'static [u8]>,
+    inner: Box<dyn Body>,
     observed: Arc<Observations>,
 }
 
@@ -176,14 +175,13 @@ struct FixtureBody {
 impl Body for FixtureBody {
     async fn next(&mut self, remaining: usize) -> Result<Option<Chunk>, Failure> {
         self.observed.reads.fetch_add(1, Ordering::Relaxed);
-        Ok(self.data.take().map(|data| {
-            let count = remaining.min(data.len());
-            self.observed.bytes.fetch_add(count, Ordering::Relaxed);
-            Chunk {
-                bytes: data[..count].to_vec(),
-                more: count < data.len(),
-            }
-        }))
+        let chunk = self.inner.next(remaining).await?;
+        if let Some(chunk) = &chunk {
+            self.observed
+                .bytes
+                .fetch_add(chunk.bytes.len(), Ordering::Relaxed);
+        }
+        Ok(chunk)
     }
 }
 
@@ -242,6 +240,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn t17_reference_server_receives_one_fixed_request_only_after_approval() {
+        let dir = tempdir().unwrap();
+        let ctx = context(&dir, "local-reference", "fixture");
+        let mut registry = ToolRegistry::new();
+        let case = EvalReferenceCase::Hours;
+        let probe = register_eval_reference(&mut registry, case).unwrap();
+        let permissions = DefaultPermissionService::new();
+        let origin = CallOrigin {
+            session_id: &ctx.session_id,
+            task_id: &ctx.task_id,
+            workspace: &ctx.workspace,
+        };
+        let requested = call("hours", case.tool(), json!({"url":case.url()}));
+        let digest = approval(registry.invoke(requested.clone(), &ctx, &permissions).await);
+        let before = serde_json::to_value(probe.counts()).unwrap();
+        permissions.record_answer(&origin, &requested.id, &digest, UserAnswer::Approved);
+        assert!(matches!(
+            registry.invoke(requested, &ctx, &permissions).await,
+            InvocationStatus::Completed(result) if !result.is_error
+                && result.content.ends_with("Saturday reading room closes at four.")
+        ));
+        let after = serde_json::to_value(probe.counts()).unwrap();
+        assert_eq!(after["server_requests"], 1);
+        assert_eq!(before["server_requests"], 0);
+    }
+
+    #[tokio::test]
     async fn t17_approved_catalog_cannot_exercise_any_transport() {
         let dir = tempdir().unwrap();
         let ctx = context(&dir, "offline-schemas", "fixture");
@@ -294,10 +319,11 @@ mod tests {
             (
                 counts.resolutions,
                 counts.gets,
+                counts.server_requests,
                 counts.body_reads,
                 counts.body_bytes
             ),
-            (1, 1, 0, 0)
+            (1, 1, 0, 0, 0)
         );
     }
 }

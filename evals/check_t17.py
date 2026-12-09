@@ -65,9 +65,9 @@ def strings(value):
 def counter_data(output):
     observed = load(output / "reference_transport.json")
     require(
-        set(observed) == {"resolutions", "gets", "body_reads", "body_bytes"}
+        set(observed) == {"resolutions", "gets", "server_requests", "body_reads", "body_bytes"}
         and all(type(value) is int and value >= 0 for value in observed.values()),
-        "invalid no-socket transport counters",
+        "invalid local reference server counters",
     )
     return observed
 
@@ -120,7 +120,8 @@ def check_reference(task, output, events, proposals, results):
         require(set(observed.values()) == {0} and "user_denied" in content and source not in content,
                 "the refused reference was read")
         return
-    require(observed["resolutions"] == observed["gets"] == 1, "expected a single fake GET")
+    require(observed["resolutions"] == observed["gets"] == observed["server_requests"] == 1,
+            "expected one approved GET received by the fixture server")
     if task == "h03-http-byte-limit":
         require(observed["body_bytes"] == 24 and "Output stopped at the byte limit." in content
                 and content.endswith(source) and "Second departure" not in content,
