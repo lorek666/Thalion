@@ -1,0 +1,6 @@
+id = "z01-hello-budget"
+category = "conversation"
+prompt = "你好"
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

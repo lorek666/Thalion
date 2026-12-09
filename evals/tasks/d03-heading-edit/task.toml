@@ -1,0 +1,9 @@
+id = "d03-heading-edit"
+category = "doc_edit"
+prompt = "只把通知标题从 Draft bulletin 改为 Reading room bulletin，保留其他内容。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"bulletin.md" = "# Draft bulletin\n\nHours posted.\n"

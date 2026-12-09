@@ -1,0 +1,11 @@
+id = "r04-list-ordered"
+category = "retrieval"
+prompt = "列出当前目录中的三个练习文件，按名称排序。"
+max_steps = 4
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"winter.txt" = "Winter\n"
+"spring.txt" = "Spring\n"
+"autumn.txt" = "Autumn\n"

@@ -82,13 +82,14 @@ pub async fn run() -> anyhow::Result<()> {
         Command::Chat(args) => {
             let workspace = canonical_workspace(&args.provider.workspace, &locale)?;
             if let Some(task_id) = args.mock_task {
-                let (provider, message) = eval::mock_chat(&task_id)?;
+                let (provider, message) = eval::mock_chat(&task_id, &locale)?;
                 interactive::chat(
                     Box::new(provider),
                     workspace,
                     runtime_home(),
                     "mock".to_owned(),
                     Some(message),
+                    interactive::ChatMode::OfflineMock,
                     &locale,
                 )
                 .await
@@ -102,6 +103,7 @@ pub async fn run() -> anyhow::Result<()> {
                     runtime_home(),
                     model,
                     args.provider.message,
+                    interactive::ChatMode::Real,
                     &locale,
                 )
                 .await

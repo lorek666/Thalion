@@ -23,6 +23,7 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 use crate::app;
 
 mod compression;
+mod reference;
 
 #[derive(Debug, Deserialize)]
 struct EvalTask {
@@ -224,7 +225,10 @@ pub async fn run(
     Ok(())
 }
 
-pub fn mock_chat(task_id: &str) -> anyhow::Result<(MockProvider, String)> {
+pub fn mock_chat(task_id: &str, locale: &str) -> anyhow::Result<(MockProvider, String)> {
+    if reference::is_reference(task_id) {
+        return Err(anyhow!(t!("cli.eval.reference_eval_only", locale = locale)));
+    }
     let tasks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../evals/tasks");
     let task = read_task(&tasks.join(task_id))?;
     Ok((MockProvider::new(scripted_replies(task_id)?), task.prompt))
@@ -307,11 +311,12 @@ async fn run_one(
     let telemetry_store = AsyncStore::open_at(runtime.clone())
         .await
         .map_err(|_| anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
-    let registry = app::create_eval_registry(&runtime)?;
+    let mut registry = app::create_eval_registry(&runtime)?;
+    let probe = reference::configure(&task.id, &mut registry, &runtime, &ctx)?;
     let permissions = DefaultPermissionService::new();
     let approver = EvalApprover(parse_answer(&task.auto_confirm)?);
     let mut history = SessionHistory::default();
-    let replies = scripted_replies(&task.id)?;
+    let replies = eval_replies(&task.id)?;
     let provider = if force_compaction {
         compression::prime(&mut history, &registry, &permissions, &ctx).await?;
         compression::provider(replies)
@@ -356,6 +361,15 @@ async fn run_one(
         compression::verify(&requests, &events, &durable)?;
     }
     write_request_log(&output, &requests)?;
+    if let Some(probe) = probe {
+        fs::write(
+            output.join("reference_transport.json"),
+            serde_json::to_vec_pretty(&probe.counts())?,
+        )?;
+    }
+    if task.id == reference::GREETING {
+        reference::check_greeting(&output)?;
+    }
     let measured = &history.messages()[measured_start..];
     write_answer(&output, measured, result.outcome, locale)?;
     write_events(&output, &events)?;
@@ -652,7 +666,17 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
     }
 }
 
+fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if let Some((tool, answer)) = reference::script(task_id) {
+        return Ok(vec![tool_reply(vec![tool]), text_reply(answer)]);
+    }
+    scripted_replies(task_id)
+}
+
 fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == reference::GREETING {
+        return Ok(vec![text_reply("你好！")]);
+    }
     let calls = match task_id {
         "f01-sort-by-ext" => vec![call(
             "f01-move",
@@ -701,6 +725,26 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
             read("f04-read", "note.txt"),
             edit("f04-edit", "note.txt", "draft", "final"),
         ],
+        "d03-heading-edit" => vec![
+            read("d03-read", "bulletin.md"),
+            edit(
+                "d03-edit",
+                "bulletin.md",
+                "# Draft bulletin",
+                "# Reading room bulletin",
+            ),
+        ],
+        "f05-create-note" => vec![call(
+            "f05-write",
+            "write_file",
+            json!({"path":"bulletin.txt","content":"Reading room opens at ten.\n"}),
+        )],
+        "r03-read-slice" => vec![call(
+            "r03-read",
+            "read_file",
+            json!({"path":"agenda.txt","offset":2,"limit":2}),
+        )],
+        "r04-list-ordered" => vec![call("r04-list", "list_dir", json!({"path":".","depth":1}))],
         "r01-find-total" => vec![
             read("r01-jan", "data/jan.csv"),
             read("r01-feb", "data/feb.csv"),

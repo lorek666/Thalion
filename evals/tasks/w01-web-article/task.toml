@@ -1,0 +1,6 @@
+id = "w01-web-article"
+category = "public_web"
+prompt = "经确认读取合成 HTML 通知的标题、正文与链接文字，不访问链接。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]

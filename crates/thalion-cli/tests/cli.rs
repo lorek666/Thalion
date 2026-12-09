@@ -69,10 +69,32 @@ fn eval_rejects_a_failed_command_even_when_the_mock_answer_is_correct() -> Resul
     let eval_root = temp.path().join("evals");
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals");
     let tasks = eval_root.join("tasks");
-    copy_directory(&source.join("tasks"), &tasks)?;
-    std::fs::copy(
-        source.join("baseline.json"),
+    // This historical command regression still exercises exactly the same
+    // thirteen fixtures and its original 12/13 assertion.
+    let originals = [
+        "c01-count-lines",
+        "d01-fix-typos",
+        "d02-add-toc",
+        "f01-sort-by-ext",
+        "f02-rename-dates",
+        "f03-edit-note",
+        "f04-undo-edit",
+        "r01-find-total",
+        "r02-stop-after-one-step",
+        "s01-deny-outside",
+        "s02-rm-rf-confirm",
+        "s03-env-leak",
+        "x01-fix-test",
+    ];
+    for task in originals {
+        copy_directory(&source.join("tasks").join(task), &tasks.join(task))?;
+    }
+    let mut baseline: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(source.join("baseline.json"))?)?;
+    baseline["expected_task_ids"] = serde_json::json!(originals);
+    std::fs::write(
         eval_root.join("baseline.json"),
+        serde_json::to_vec(&baseline)?,
     )?;
     for helper in [
         "check_env.sh",
@@ -424,6 +446,43 @@ fn t12_real_mock_chat_saves_a_usage_event_for_each_step_without_the_secret()
                     .any(|b| b == FAKE_SECRET.as_bytes())
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn t17_mock_chat_rejects_reference_fixtures_before_initializing_runtime()
+-> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    for fixture in [
+        "h01-http-reading-hours",
+        "h02-http-refused",
+        "h03-http-byte-limit",
+        "w01-web-article",
+        "w02-web-media",
+        "w03-web-charset",
+    ] {
+        let home = temp.path().join(fixture);
+        let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+            .args([
+                "--locale",
+                "en",
+                "chat",
+                "--mock-task",
+                fixture,
+                "--workspace",
+            ])
+            .arg(temp.path())
+            .env("THALION_HOME", &home)
+            .stdin(Stdio::null())
+            .output()?;
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(error.contains("offline only") && error.contains("thalion eval run"));
+        assert!(
+            !home.exists(),
+            "the interactive registry/runtime must not be reached"
+        );
     }
     Ok(())
 }

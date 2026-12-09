@@ -1,0 +1,6 @@
+id = "w03-web-charset"
+category = "public_web"
+prompt = "经确认阅读合成网页；旧字符编码应拒绝。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]

@@ -9,7 +9,13 @@ mod web;
 
 pub use command::register_command_tool;
 pub use files::{FileCheckpointStore, RecoveryReport, register_file_tools};
+#[cfg(feature = "offline-eval")]
+#[doc(hidden)]
+pub use http::eval_fixture::{
+    EvalReferenceCase, EvalReferenceProbe, register_eval_reference, register_eval_reference_catalog,
+};
 pub use http::{register_http_request_tool, register_web_read_tool};
+
 pub use registry::{InvocationStatus, ToolDefinition, ToolRegistry};
 
 #[cfg(test)]

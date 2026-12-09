@@ -1,0 +1,6 @@
+id = "h03-http-byte-limit"
+category = "public_http"
+prompt = "经确认只读合成渡轮参考的前 24 字节。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]

@@ -16,15 +16,30 @@ use thalion_core::provider::{Provider, ProviderErrorKind};
 use thalion_core::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
 use thalion_core::store::AsyncStore;
 use thalion_core::tool::CheckpointStore;
+use thalion_tools::ToolRegistry;
 
 use crate::app;
 
-pub async fn chat(
+#[derive(Clone, Copy)]
+pub(crate) enum ChatMode {
+    Real,
+    OfflineMock,
+}
+
+fn registry_for_chat(home: &std::path::Path, mode: ChatMode) -> anyhow::Result<ToolRegistry> {
+    match mode {
+        ChatMode::Real => app::create_registry(home),
+        ChatMode::OfflineMock => app::create_eval_registry(home),
+    }
+}
+
+pub(crate) async fn chat(
     provider: Box<dyn Provider>,
     workspace: PathBuf,
     home: PathBuf,
     model: String,
     first_message: Option<String>,
+    mode: ChatMode,
     locale: &str,
 ) -> anyhow::Result<()> {
     let store = app::open_checkpoints(&workspace, &home)
@@ -33,7 +48,7 @@ pub async fn chat(
     let telemetry_store = AsyncStore::open_at(home.clone())
         .await
         .map_err(|_| anyhow::anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
-    let registry = app::create_registry(&home)?;
+    let registry = registry_for_chat(&home, mode)?;
     let permissions = DefaultPermissionService::new();
     let approver = ConsoleApprover {
         locale: locale.to_owned(),
@@ -285,6 +300,23 @@ pub fn confirmation_text(request: &ApprovalRequest, locale: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn t17_real_chat_keeps_readers_and_mock_chat_registers_neither() {
+        let home = tempfile::tempdir().unwrap();
+        let real = registry_for_chat(home.path(), ChatMode::Real).unwrap();
+        let mock = registry_for_chat(home.path(), ChatMode::OfflineMock).unwrap();
+        let names = |registry: ToolRegistry| {
+            registry
+                .schemas("synthetic")
+                .into_iter()
+                .map(|tool| tool.name)
+                .filter(|name| matches!(name.as_str(), "http_request" | "web_read"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(real), ["http_request", "web_read"]);
+        assert!(names(mock).is_empty());
+    }
+
     #[test]
     fn t15_cli_shows_the_exact_approved_public_url_as_a_destination() {
         let request = ApprovalRequest {

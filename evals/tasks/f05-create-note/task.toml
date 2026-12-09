@@ -1,0 +1,9 @@
+id = "f05-create-note"
+category = "file_ops"
+prompt = "将普通阅读室通知写到 bulletin.txt，不改写现有文件。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"existing.txt" = "Existing library note.\n"
