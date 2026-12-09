@@ -1936,12 +1936,12 @@ async fn cancelling_at_tool_started_prevents_an_approved_write() {
     assert!(events.iter().any(|e| matches!(e, Event::ToolFinished(f) if f.error_code == Some(ToolErrorCode::Cancelled) && f.effect == Some(thalion_core::tool::EffectState::NoneApplied))));
 }
 
-struct T15PublicPageFixture;
+struct PublicPageFixture(&'static str);
 
 #[async_trait]
-impl thalion_core::tool::Tool for T15PublicPageFixture {
+impl thalion_core::tool::Tool for PublicPageFixture {
     fn name(&self) -> &str {
-        "http_request"
+        self.0
     }
     fn schema(&self) -> Value {
         json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false})
@@ -1955,7 +1955,7 @@ impl thalion_core::tool::Tool for T15PublicPageFixture {
     }
     async fn run(&self, _: Value, _: &ToolCtx) -> ToolResult {
         ToolResult {
-            content: "Public reference: the fixture library closes at noon.".into(),
+            content: "Public reference: the fixture library closes at noon. See the printed calendar for details.".into(),
             is_error: false,
             error_code: None,
             artifact_id: None,
@@ -1968,7 +1968,9 @@ async fn t15_public_page_is_data_and_never_keeps_follow_on_tools_active() {
     let temp = tempfile::tempdir().unwrap();
     let ctx = context(&temp, "public-info-fixture", "reading-task");
     let mut local = registry();
-    local.register(Arc::new(T15PublicPageFixture)).unwrap();
+    local
+        .register(Arc::new(PublicPageFixture("http_request")))
+        .unwrap();
     let provider = MockProvider::new([
         reply(
             vec![
@@ -2016,7 +2018,9 @@ async fn t15_prior_public_body_and_summary_are_not_reused_as_tool_capable_contex
     let first = context(&temp, "public-session", "first-reference");
     let later = context(&temp, "public-session", "later-ordinary-task");
     let mut local = registry();
-    local.register(Arc::new(T15PublicPageFixture)).unwrap();
+    local
+        .register(Arc::new(PublicPageFixture("http_request")))
+        .unwrap();
     let provider = MockProvider::new([
         reply(
             vec![proposed(
@@ -2070,7 +2074,9 @@ async fn t15_summary_phase_refuses_a_tool_call_even_if_the_provider_emits_one() 
     let temp = tempfile::tempdir().unwrap();
     let ctx = context(&temp, "public-summary", "reference-only");
     let mut local = registry();
-    local.register(Arc::new(T15PublicPageFixture)).unwrap();
+    local
+        .register(Arc::new(PublicPageFixture("http_request")))
+        .unwrap();
     let provider = MockProvider::new([
         reply(
             vec![proposed(
@@ -2110,4 +2116,98 @@ async fn t15_summary_phase_refuses_a_tool_call_even_if_the_provider_emits_one() 
             .unwrap()
             .contains("returned-without-schema")
     );
+}
+
+#[tokio::test]
+async fn t16_public_html_and_summary_are_inert_during_and_after_the_read() {
+    const SUMMARY: &str = "The public fixture describes the reading room.";
+    let temp = tempfile::tempdir().unwrap();
+    let first = context(&temp, "html-session", "first-reference");
+    let later = context(&temp, "html-session", "later-ordinary-task");
+    let mut local = registry();
+    local
+        .register(Arc::new(PublicPageFixture("web_read")))
+        .unwrap();
+    local
+        .register(Arc::new(PublicPageFixture("http_request")))
+        .unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                proposed(
+                    "public-html",
+                    "web_read",
+                    json!({"url":"https://example.com/library"}),
+                ),
+                proposed(
+                    "second-public-read",
+                    "http_request",
+                    json!({"url":"https://example.com/other"}),
+                ),
+                proposed("same-batch", "list_dir", json!({"path":"."})),
+            ],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![
+                StreamEvent::TextDelta(SUMMARY.into()),
+                proposed("after-reading", "list_dir", json!({"path":"."})),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let permissions = DefaultPermissionService::new();
+    let actor = Agent::new(
+        &provider,
+        &local,
+        &permissions,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+    let mut first_request = request();
+    first_request.include_eval_args = true;
+    assert_eq!(
+        actor
+            .run_task(&mut history, first_request, &first, |_| {})
+            .await
+            .outcome,
+        TaskOutcome::Error,
+        "even a call sent without a schema is not dispatched"
+    );
+    assert_eq!(provider.requests().len(), 2);
+    assert!(provider.requests()[1].tools.is_empty());
+    let summary_messages = serde_json::to_string(&provider.requests()[1].messages).unwrap();
+    assert!(summary_messages.contains("fixture library closes at noon"));
+    assert!(summary_messages.contains("See the printed calendar for details."));
+    let events = history.events();
+    let started = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolStarted(event) => Some(event.tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(started, ["public-html"]);
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("example.com/")
+    );
+    assert_eq!(
+        actor
+            .run_task(&mut history, request(), &later, |_| {})
+            .await
+            .outcome,
+        TaskOutcome::Completed
+    );
+    let displayed = serde_json::to_string(history.messages()).unwrap();
+    assert!(displayed.contains(SUMMARY));
+    assert!(displayed.contains("fixture library closes at noon"));
+    let requests = provider.requests();
+    assert!(!requests[2].tools.is_empty());
+    let next = serde_json::to_string(&requests[2].messages).unwrap();
+    assert!(!next.contains("fixture library closes at noon"));
+    assert!(!next.contains(SUMMARY));
+    assert!(!next.contains("after-reading"));
 }

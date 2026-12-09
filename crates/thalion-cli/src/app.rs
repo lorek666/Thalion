@@ -12,7 +12,7 @@ use thalion_core::tool::{CancelToken, CheckpointStore, ReadLedger, ToolCtx, new_
 use thalion_providers::openai::OpenAiCompatibleProvider;
 use thalion_tools::{
     FileCheckpointStore, ToolRegistry, register_command_tool, register_file_tools,
-    register_http_request_tool,
+    register_http_request_tool, register_web_read_tool,
 };
 
 pub fn create_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
@@ -21,6 +21,8 @@ pub fn create_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
         .map_err(|_| anyhow!("tool registry initialization failed"))?;
     register_http_request_tool(&mut registry)
         .map_err(|_| anyhow!("public HTTPS tool initialization failed"))?;
+    register_web_read_tool(&mut registry)
+        .map_err(|_| anyhow!("public HTML tool initialization failed"))?;
     let executable = std::env::current_exe().context("CLI executable path unavailable")?;
     let runtime = runtime_home.join("sandbox");
     register_command_tool(&mut registry, &executable, &runtime)

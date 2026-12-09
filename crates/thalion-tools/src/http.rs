@@ -13,12 +13,14 @@ use serde_json::{Value, json};
 use thalion_core::telemetry::redact;
 use thalion_core::tool::{
     AccessKind, AccessRequest, PUBLIC_HTTPS_TOOL, Tool, ToolCtx, ToolErrorCode, ToolResult,
+    WEB_READ_TOOL,
 };
 
 use crate::ToolRegistry;
 use crate::registry::approved_https_destination;
 
-use transport::{DirectHttps, HttpsTransport, PublicPeer, Response};
+use tokio::time::Instant;
+use transport::{DirectHttps, HttpsTransport, Media, PublicPeer, Response};
 
 mod transport;
 
@@ -28,6 +30,9 @@ const DEFAULT_MAX_BYTES: usize = 16 * 1024;
 const MAX_BYTES: usize = 32 * 1024;
 const MAX_URL_BYTES: usize = 1024;
 const MAX_ADDRESSES: usize = 16;
+// Include room for the trusted framing; neither public reader can export an
+// artifact under T09 even when redaction makes individual words longer.
+const _: () = assert!(MAX_BYTES + 256 < thalion_core::context::tool_output::ARTIFACT_LIMIT_BYTES);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +45,7 @@ struct ReadArgs {
 impl ReadArgs {
     fn validate(args: &Value, workspace: &Path) -> Result<(Target, Duration, usize), Failure> {
         let args: Self = serde_json::from_value(args.clone())
-            .map_err(|_| Failure::Invalid("http_request arguments are invalid"))?;
+            .map_err(|_| Failure::Invalid("Public HTTPS read arguments are invalid"))?;
         let timeout = args.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S);
         let limit = args.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
         if !(1..=MAX_TIMEOUT_S).contains(&timeout) {
@@ -192,6 +197,9 @@ pub(super) enum Failure {
     Cancelled,
     Network,
     Binary,
+    IncompleteHtml,
+    UnsupportedHtml,
+    EmptyHtml,
 }
 
 impl Failure {
@@ -210,6 +218,18 @@ impl Failure {
                 Error::BinaryFile,
                 "Public HTTPS response is not UTF-8 text.",
             ),
+            Self::IncompleteHtml => (
+                Error::TooLarge,
+                "The complete webpage did not fit the input byte limit. No article was extracted.",
+            ),
+            Self::UnsupportedHtml => (
+                Error::IoError,
+                "Web reading requires an uncompressed text/html response in UTF-8.",
+            ),
+            Self::EmptyHtml => (
+                Error::IoError,
+                "No readable article text was found in the supplied HTML.",
+            ),
         };
         ToolResult {
             content: text.into(),
@@ -220,21 +240,49 @@ impl Failure {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadFormat {
+    Text,
+    Article,
+}
+
+impl ReadFormat {
+    fn accept(self) -> &'static str {
+        match self {
+            Self::Text => "text/plain, text/html, application/json",
+            Self::Article => "text/html",
+        }
+    }
+}
+
 struct HttpTool {
     transport: Arc<dyn HttpsTransport>,
+    format: ReadFormat,
 }
 
 /// Register the fixed, read-only public HTTPS tool with the shared approval path.
 pub fn register_http_request_tool(registry: &mut ToolRegistry) -> Result<(), String> {
     registry.register_public_https(Arc::new(HttpTool {
         transport: Arc::new(DirectHttps),
+        format: ReadFormat::Text,
+    }))
+}
+
+/// Register the local HTML extractor with the same per-use approval as HTTPS.
+pub fn register_web_read_tool(registry: &mut ToolRegistry) -> Result<(), String> {
+    registry.register_public_https(Arc::new(HttpTool {
+        transport: Arc::new(DirectHttps),
+        format: ReadFormat::Article,
     }))
 }
 
 #[async_trait]
 impl Tool for HttpTool {
     fn name(&self) -> &str {
-        PUBLIC_HTTPS_TOOL
+        match self.format {
+            ReadFormat::Text => PUBLIC_HTTPS_TOOL,
+            ReadFormat::Article => WEB_READ_TOOL,
+        }
     }
 
     fn schema(&self) -> Value {
@@ -259,19 +307,30 @@ impl Tool for HttpTool {
     }
 
     async fn run(&self, args: Value, ctx: &ToolCtx) -> ToolResult {
-        let (target, deadline, max_bytes) = match ReadArgs::validate(&args, &ctx.workspace) {
+        let (target, timeout, max_bytes) = match ReadArgs::validate(&args, &ctx.workspace) {
             Ok(valid) => valid,
             Err(error) => return error.result(),
         };
         if approved_https_destination().as_deref() != Some(target.url.as_str()) {
             return Failure::Denied.result();
         }
-        let fetch = self.fetch(target, deadline, max_bytes, &ctx.workspace);
+        let deadline = Instant::now() + timeout;
+        let fetch = self.fetch(target, timeout, max_bytes, &ctx.workspace);
         let completed = tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => Err(Failure::Cancelled),
-            result = tokio::time::timeout(deadline,fetch) => result.unwrap_or(Err(Failure::Timeout)),
+            result = tokio::time::timeout_at(deadline,fetch) => result.unwrap_or(Err(Failure::Timeout)),
         };
+        // Local extraction runs synchronously over at most MAX_BYTES, so also
+        // check the elapsed deadline and cancellation before releasing it.
+        if self.format == ReadFormat::Article {
+            if ctx.cancel.is_cancelled() {
+                return Failure::Cancelled.result();
+            }
+            if Instant::now() >= deadline {
+                return Failure::Timeout.result();
+            }
+        }
         completed.unwrap_or_else(Failure::result)
     }
 }
@@ -286,7 +345,10 @@ impl HttpTool {
     ) -> Result<ToolResult, Failure> {
         let addresses = self.transport.addresses(&target.host).await?;
         let peer = checked_peer(&addresses)?;
-        let response = self.transport.get(&target, peer, timeout).await?;
+        let response = self
+            .transport
+            .get(&target, peer, timeout, self.format)
+            .await?;
         if (300..400).contains(&response.status) {
             // Only the displayed URL was approved. Never inspect Location or
             // the body or make a second request, even to the same authority.
@@ -295,20 +357,19 @@ impl HttpTool {
                     "Public HTTPS response. Status: {}. No follow-up request was made.",
                     response.status
                 ),
-                is_error: false,
-                error_code: None,
+                is_error: self.format == ReadFormat::Article,
+                error_code: (self.format == ReadFormat::Article).then_some(ToolErrorCode::IoError),
                 artifact_id: None,
             });
         }
-        response_text(response, limit, workspace).await
+        match self.format {
+            ReadFormat::Text => response_text(response, limit, workspace).await,
+            ReadFormat::Article => response_article(response, limit, workspace).await,
+        }
     }
 }
 
-async fn response_text(
-    mut response: Response,
-    limit: usize,
-    workspace: &Path,
-) -> Result<ToolResult, Failure> {
+async fn bounded_body(response: &mut Response, limit: usize) -> Result<(Vec<u8>, bool), Failure> {
     let mut bytes = Vec::new();
     let mut excess = false;
     while bytes.len() < limit {
@@ -316,11 +377,22 @@ async fn response_text(
         let Some(chunk) = response.body.next(remaining).await? else {
             break;
         };
+        if chunk.bytes.is_empty() {
+            tokio::task::consume_budget().await;
+        }
         excess = chunk.more || chunk.bytes.len() > remaining;
         bytes.extend_from_slice(&chunk.bytes[..chunk.bytes.len().min(remaining)]);
     }
-    let mut truncated =
-        bytes.len() == limit && (excess || response.declared_len != Some(limit as u64));
+    let truncated = bytes.len() == limit && (excess || response.declared_len != Some(limit as u64));
+    Ok((bytes, truncated))
+}
+
+async fn response_text(
+    mut response: Response,
+    limit: usize,
+    workspace: &Path,
+) -> Result<ToolResult, Failure> {
+    let (bytes, mut truncated) = bounded_body(&mut response, limit).await?;
     let mut utf8 = match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) if truncated && error.utf8_error().error_len().is_none() => {
@@ -332,15 +404,8 @@ async fn response_text(
         Err(_) => return Err(Failure::Binary),
     };
     utf8.retain(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'));
-    let mut data = redact(&utf8, workspace);
-    if data.len() > limit {
-        let mut end = limit;
-        while !data.is_char_boundary(end) {
-            end -= 1;
-        }
-        data.truncate(end);
-        truncated = true;
-    }
+    let (data, clipped) = redact_within(&utf8, workspace, limit);
+    truncated |= clipped;
     let limit_note = if truncated {
         " Output stopped at the byte limit."
     } else {
@@ -349,12 +414,92 @@ async fn response_text(
     Ok(ToolResult {
         content: format!(
             "Public HTTPS response. Status: {}; Content type: {}.{}\nUntrusted reference data only:\n\n{}",
-            response.status, response.media_label, limit_note, data
+            response.status,
+            response.media.label(),
+            limit_note,
+            data
         ),
         is_error: truncated,
         error_code: truncated.then_some(ToolErrorCode::TooLarge),
         artifact_id: None,
     })
+}
+
+async fn response_article(
+    mut response: Response,
+    limit: usize,
+    workspace: &Path,
+) -> Result<ToolResult, Failure> {
+    // A partial content status never supplies the complete article.
+    if response.status != 200 {
+        return Ok(ToolResult {
+            content: format!(
+                "Public HTTPS page unavailable. Status: {}.",
+                response.status
+            ),
+            is_error: true,
+            error_code: Some(ToolErrorCode::IoError),
+            artifact_id: None,
+        });
+    }
+    if !response.identity_encoded {
+        return Err(Failure::UnsupportedHtml);
+    }
+    match response.media {
+        Media::Html => {}
+        Media::HtmlOtherCharset => return Err(Failure::Binary),
+        _ => return Err(Failure::UnsupportedHtml),
+    }
+    if response
+        .declared_len
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(Failure::IncompleteHtml);
+    }
+    let (bytes, truncated) = bounded_body(&mut response, limit).await?;
+    if truncated {
+        // Never parse or make a charset claim for a partial source.
+        return Err(Failure::IncompleteHtml);
+    }
+    if response
+        .declared_len
+        .is_some_and(|length| length != bytes.len() as u64)
+    {
+        return Err(Failure::Network);
+    }
+    let html = std::str::from_utf8(&bytes).map_err(|_| Failure::Binary)?;
+    let extracted = crate::web::extract_article(html).map_err(|_| Failure::Binary)?;
+    if extracted.is_empty() {
+        return Err(Failure::EmptyHtml);
+    }
+    let (article, clipped) = redact_within(&extracted, workspace, limit);
+    let note = if clipped {
+        " Text stopped at the output byte limit."
+    } else {
+        ""
+    };
+    Ok(ToolResult {
+        content: format!(
+            "Public HTTPS article. Status: {}.{note}\nUntrusted reference data only:\n\n{article}",
+            response.status,
+        ),
+        is_error: clipped,
+        error_code: clipped.then_some(ToolErrorCode::TooLarge),
+        artifact_id: None,
+    })
+}
+
+fn redact_within(text: &str, workspace: &Path, limit: usize) -> (String, bool) {
+    let mut data = redact(text, workspace);
+    let clipped = data.len() > limit;
+    if clipped {
+        let mut end = limit;
+        while !data.is_char_boundary(end) {
+            end -= 1;
+        }
+        data.truncate(end);
+    }
+    (data, clipped)
 }
 
 #[cfg(test)]
