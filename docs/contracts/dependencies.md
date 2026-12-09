@@ -46,5 +46,7 @@
 ## 前端（pnpm，M2 起）
 react、react-dom、typescript、vite、i18next、react-i18next、@tauri-apps/api 及官方插件、vitest、@testing-library/react、eslint、prettier。
 
+M2-T01 的完整 TSX 检查可在 `apps/desktop` 的开发依赖中使用 `@types/react@19.3.3` 和 `@types/react-dom@19.3.0`（均为 MIT）。与 React / React DOM 19.3.1 配套；`csstype` 仅作 React 声明的传递开发依赖。此项授权不改变运行时依赖、发布龄、完整性检查或 Rust 许可证规则。
+
 ## 工具（不作为依赖，CI 使用）
 cargo-deny、gitleaks。
