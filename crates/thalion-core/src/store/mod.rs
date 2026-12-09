@@ -10,6 +10,8 @@ mod messages;
 mod migrate;
 mod resume;
 mod tool_calls;
+mod trace;
+mod usage;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -35,6 +37,8 @@ pub use events::{event_json_line, events_to_jsonl, redact_args};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
 pub use resume::{ResumeReport, UNKNOWN_TOOL_RESULT_CONTENT};
 pub use tool_calls::ToolCallRecord;
+pub use trace::StoredSpan;
+pub use usage::{UsageFilter, UsageRecord};
 
 /// The database file below `THALION_HOME` (or `~/.thalion`).
 pub const DATABASE_FILE: &str = "thalion.db";
@@ -100,6 +104,10 @@ pub enum StoreError {
     ToolCallChanged(String),
     #[error("the capability override file is invalid")]
     InvalidCapabilityOverrides,
+    #[error("the telemetry batch does not match its task, usage events, or span parents")]
+    InvalidTelemetryBatch,
+    #[error("a usage count exceeds SQLite integer range")]
+    UsageCountOutOfRange,
     #[error("the blocking store worker stopped")]
     WorkerStopped,
 }
@@ -466,6 +474,20 @@ impl AsyncStore {
         })
         .await
         .map_err(|_| StoreError::WorkerStopped)?
+    }
+
+    /// Store a completed task's usage events and spans in one blocking-pool transaction.
+    pub async fn append_task_telemetry(
+        &self,
+        session_id: String,
+        task_id: String,
+        workspace: PathBuf,
+        telemetry: crate::telemetry::TaskTelemetry,
+    ) -> Result<(), StoreError> {
+        self.run(move |store| {
+            store.append_task_telemetry(&session_id, &task_id, &workspace, telemetry)
+        })
+        .await
     }
 
     /// Append one durable event; `assistant_delta` is not stored.

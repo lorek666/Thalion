@@ -16,8 +16,8 @@ use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thalion_core::provider::{
-    ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError, SelfCheckReport,
-    StopReason, StreamEvent, ToolCall, Usage,
+    CacheInputAccounting, ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError,
+    SelfCheckReport, StopReason, StreamEvent, ToolCall, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
 use thalion_core::store::{StoreError, thalion_home};
@@ -488,6 +488,10 @@ impl Provider for AnthropicProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         self.fetch_models().await
+    }
+
+    fn cache_input_accounting(&self) -> CacheInputAccounting {
+        CacheInputAccounting::Uncached
     }
 
     async fn self_check(&self, model: &str) -> SelfCheckReport {

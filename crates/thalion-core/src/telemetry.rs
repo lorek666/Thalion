@@ -5,6 +5,56 @@ use std::sync::OnceLock;
 
 use regex::{Captures, Regex};
 
+use time::OffsetDateTime;
+use ulid::Ulid;
+
+use crate::event::UsageRecorded;
+use crate::provider::{CacheInputAccounting, Usage};
+
+/// Completed observations for the task currently run by the caller.
+#[derive(Default)]
+pub struct TaskTelemetry {
+    pub(crate) usage: Vec<UsageRecorded>,
+    pub(crate) spans: Vec<TraceSpan>,
+}
+
+pub(crate) struct TraceSpan {
+    pub id: Ulid,
+    pub parent_id: Option<Ulid>,
+    pub start: OffsetDateTime,
+    pub end: OffsetDateTime,
+    pub status: TraceStatus,
+    pub error_kind: Option<&'static str>,
+    pub kind: TraceKind,
+}
+
+pub(crate) enum TraceKind {
+    Model {
+        usage: Usage,
+        cache_accounting: CacheInputAccounting,
+    },
+    Tool {
+        name: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TraceStatus {
+    Success,
+    Error,
+    Cancelled,
+}
+
+impl TraceStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Error => "error",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 static API_KEY_PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
 static BEARER_TOKEN_PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
 static ENV_VALUE_PATTERN: OnceLock<Option<Regex>> = OnceLock::new();

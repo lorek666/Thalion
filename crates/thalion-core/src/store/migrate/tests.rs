@@ -230,7 +230,7 @@ fn schema_migrations_are_recorded_once_and_in_order() {
         assert!(!applied_at.is_empty());
         versions.push(version);
     }
-    assert_eq!(versions, vec![1, 2, 3, 4]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5]);
     assert!(store.path().ends_with(DATABASE_FILE));
 }
 
@@ -239,6 +239,23 @@ fn schema_matches_the_contract() {
     let directory = tempdir().expect("temporary directory");
     let store = Store::open_at(directory.path()).expect("store opens");
     let expected: &[(&str, &[&str])] = &[
+        (
+            "spans",
+            &[
+                "id",
+                "session_id",
+                "task_id",
+                "parent_id",
+                "name",
+                "start_ts",
+                "end_ts",
+                "status",
+                "error_kind",
+                "tokens",
+                "cache_hit",
+                "attributes_json",
+            ],
+        ),
         (
             "provider_self_checks",
             &[
@@ -347,6 +364,7 @@ fn schema_matches_the_contract() {
                 "total",
                 "estimated_input",
                 "created_at",
+                "turn",
             ],
         ),
         (
@@ -531,4 +549,69 @@ fn t13_cache_schema_rolls_back_if_version_four_cannot_be_recorded() {
     migrate_to(&mut conn, 4).unwrap();
     assert_eq!(version(&conn), 4);
     assert!(table_exists(&conn, "provider_self_checks"));
+}
+
+#[test]
+fn t12_v5_preserves_v4_rows_and_adds_nullable_turn_and_spans() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrate_to(&mut conn, 4).unwrap();
+    conn.execute_batch(
+        "INSERT INTO usage_records (id,session_id,provider,model,input,created_at)
+           VALUES ('old-usage','s','mock','fixture',0,'2026-12-08T00:00:00Z');
+         INSERT INTO provider_self_checks
+           VALUES ('fixture-endpoint','fixture-model','2026-12-08T00:00:00Z',1,0,1,0);",
+    )
+    .unwrap();
+    migrate_to(&mut conn, 5).expect("T12 forward migration");
+    let usage: (i64, Option<i64>) = conn
+        .query_row(
+            "SELECT input,turn FROM usage_records WHERE id='old-usage'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(usage, (0, None));
+    let retained: i64 = conn
+        .query_row("SELECT COUNT(*) FROM provider_self_checks", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(retained, 1);
+    for name in [
+        "spans",
+        "jobs",
+        "memories",
+        "memories_fts",
+        "checkpoints",
+        "tool_calls",
+    ] {
+        assert!(table_exists(&conn, name), "{name}");
+    }
+}
+
+#[test]
+fn t12_v5_rolls_back_using_the_existing_forward_migration_transaction() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrate_to(&mut conn, 4).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER stop_v5 BEFORE INSERT ON schema_migrations
+         WHEN NEW.version=5 BEGIN SELECT RAISE(ABORT,'injected v5 failure'); END;",
+    )
+    .unwrap();
+    let err = migrate_to(&mut conn, 5).unwrap_err();
+    assert!(err.to_string().contains("injected v5 failure"));
+    assert_eq!(version(&conn), 4);
+    assert!(!table_exists(&conn, "spans"));
+    let turn_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_records') WHERE name='turn')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!turn_exists);
+    assert!(table_exists(&conn, "provider_self_checks"));
+    conn.execute_batch("DROP TRIGGER stop_v5").unwrap();
+    migrate_to(&mut conn, 5).unwrap();
+    assert!(table_exists(&conn, "spans"));
 }

@@ -19,8 +19,8 @@ use serde_json::Value;
 #[cfg(test)]
 use thalion_core::provider::SelfCheckItem;
 use thalion_core::provider::{
-    ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError, SelfCheckReport,
-    StopReason, StreamEvent, ToolCall, Usage,
+    CacheInputAccounting, ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError,
+    SelfCheckReport, StopReason, StreamEvent, ToolCall, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
 use thalion_core::store::{StoreError, thalion_home};
@@ -735,6 +735,21 @@ impl Provider for OpenAiCompatibleProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         self.fetch_models().await
+    }
+
+    fn cache_input_accounting(&self) -> CacheInputAccounting {
+        // The compatible adapter also accepts arbitrary relay usage dialects.
+        // Only the directly verified official wire endpoint proves inclusion.
+        let endpoint = endpoint_url(&self.base_url, "chat/completions");
+        if endpoint.scheme() == "https"
+            && endpoint.host_str() == Some("api.openai.com")
+            && endpoint.port_or_known_default() == Some(443)
+            && endpoint.path() == "/v1/chat/completions"
+        {
+            CacheInputAccounting::Inclusive
+        } else {
+            CacheInputAccounting::Unknown
+        }
     }
 
     async fn self_check(&self, model: &str) -> SelfCheckReport {

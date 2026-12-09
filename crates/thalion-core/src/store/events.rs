@@ -120,8 +120,15 @@ pub(super) fn append_event_in_transaction(
     } else {
         project_tool_proposed(event);
         let workspace = session_workspace(transaction, &event.meta().session_id)?;
-        if let Event::ToolProposed(proposed) = event {
-            proposed.args = redact_args(&proposed.args, &workspace);
+        match event {
+            Event::ToolProposed(proposed) => {
+                proposed.args = redact_args(&proposed.args, &workspace)
+            }
+            Event::UsageRecorded(record) => {
+                record.provider = redact(&record.provider, &workspace);
+                record.model = redact(&record.model, &workspace);
+            }
+            _ => {}
         }
     }
     let session_id = event.meta().session_id.clone();
@@ -154,6 +161,9 @@ pub(super) fn append_event_in_transaction(
             ts.as_str(),
         ],
     )?;
+    if let Event::UsageRecorded(record) = event {
+        super::usage::insert_usage(transaction, record)?;
+    }
     Ok(event.clone())
 }
 

@@ -13,6 +13,7 @@ use thalion_core::agent::{ApprovalRequest, Approver, CtrlC, SessionHistory};
 use thalion_core::permission::{DefaultPermissionService, Risk, UserAnswer};
 use thalion_core::provider::Provider;
 use thalion_core::session::{Part, Role, TaskOutcome};
+use thalion_core::store::AsyncStore;
 use thalion_core::tool::CheckpointStore;
 
 use crate::app;
@@ -28,6 +29,9 @@ pub async fn chat(
     let store = app::open_checkpoints(&workspace, &home)
         .context(t!("cli.errors.checkpoint_unavailable", locale = locale).to_string())?;
     let checkpoint_store: Arc<dyn CheckpointStore> = store.clone();
+    let telemetry_store = AsyncStore::open_at(home.clone())
+        .await
+        .map_err(|_| anyhow::anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
     let registry = app::create_registry(&home)?;
     let permissions = DefaultPermissionService::new();
     let approver = ConsoleApprover {
@@ -59,10 +63,11 @@ pub async fn chat(
         )?;
         let _interrupt = CtrlC::install(ctx.cancel.clone())
             .context(t!("cli.errors.interrupt_unavailable", locale = locale).to_string())?;
-        let finish = app::run_task(
+        let (finish, telemetry) = app::run_task(
             app::TaskRun {
                 provider: provider.as_ref(),
                 registry: &registry,
+                telemetry_store: &telemetry_store,
                 permissions: &permissions,
                 approver: &approver,
                 history: &mut history,
@@ -78,6 +83,8 @@ pub async fn chat(
         .await;
         print_answer(&history, locale)?;
         print_task_result(&finish.outcome, &task_id, locale)?;
+        telemetry
+            .map_err(|_| anyhow::anyhow!(t!("cli.errors.telemetry_not_saved", locale = locale)))?;
         if single_message {
             break;
         }

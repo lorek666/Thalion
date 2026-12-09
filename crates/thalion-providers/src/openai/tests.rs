@@ -1897,3 +1897,31 @@ fn t13_private_endpoint_paths_are_absent_from_capability_provider_debug() {
     assert!(!format!("{provider:?}").contains(PRIVATE_ROUTE));
     assert!(!format!("{:?}", config(address, Duration::from_secs(2))).contains(PRIVATE_ROUTE));
 }
+
+#[test]
+fn t12_cache_input_provenance_never_confuses_an_arbitrary_url_with_official_openai() {
+    use thalion_core::provider::CacheInputAccounting::{Inclusive, Unknown};
+    let server = t13_probe_server();
+    let source = StaticKeySource::new(TEST_KEY);
+    for (address, basis) in [
+        ("https://api.openai.com/v1/", Inclusive),
+        ("https://api.openai.com:443", Inclusive),
+        ("https://api.openai.com.example.invalid/v1", Unknown),
+        ("http://api.openai.com/v1", Unknown),
+        ("https://api.openai.com:444/v1", Unknown),
+        ("https://api.openai.com/relay/v1", Unknown),
+        ("https://relay.invalid/v1", Unknown),
+    ] {
+        let adapter = OpenAiCompatibleProvider::connect_with_source_and_transport(
+            config(address, Duration::from_secs(2)),
+            &source,
+            server.transport(),
+        )
+        .unwrap();
+        assert_eq!(adapter.cache_input_accounting(), basis, "{address}");
+    }
+    assert!(
+        server.requests().is_empty(),
+        "classification must make no requests"
+    );
+}

@@ -653,3 +653,50 @@ fn store_and_async_store_are_sendable() {
     assert_send::<Store>();
     assert_send::<AsyncStore>();
 }
+
+#[test]
+fn t12_appending_usage_records_exactly_the_same_event_id_and_zero() {
+    let home = tempdir().unwrap();
+    let mut store = Store::open_at(home.path()).unwrap();
+    store
+        .upsert_session(&session_record(SESSION, WORKSPACE))
+        .unwrap();
+    let event = Event::UsageRecorded(UsageRecorded {
+        step: 2,
+        provider: "openai-compatible".into(),
+        model: "test-model".into(),
+        usage: Usage {
+            input: Some(101),
+            cached_input: Some(0),
+            cache_write_input: None,
+            output: Some(2),
+            reasoning_output: None,
+            total: None,
+        },
+        estimated_input: Some(99),
+        meta: EventMeta {
+            v: USAGE_RECORDED_VERSION,
+            ..meta(SESSION, 42)
+        },
+    });
+    let id = event.meta().id.to_string();
+    store.append_event(event).unwrap().unwrap();
+    let count: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM usage_records WHERE id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "one exact usage row per event ID");
+    let actual: (u32,i64,i64,Option<i64>,i64)=store.conn.query_row(
+        "SELECT turn,input,cached_input,cache_write_input,estimated_input FROM usage_records WHERE id=?1",
+        [&id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
+    ).unwrap();
+    assert_eq!(actual, (2, 101, 0, None, 99));
+    assert_eq!(
+        store.event(&id).unwrap().unwrap().meta().v,
+        USAGE_RECORDED_VERSION
+    );
+}

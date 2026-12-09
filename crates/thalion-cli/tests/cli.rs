@@ -350,3 +350,80 @@ fn t13_cli_connection_help_exposes_manual_retest() {
         "manual retest must be available at the connection command"
     );
 }
+
+#[test]
+fn t12_real_mock_chat_saves_a_usage_event_for_each_step_without_the_secret()
+-> Result<(), Box<dyn Error>> {
+    use thalion_core::event::Event;
+    use thalion_core::store::{Store, UsageFilter};
+
+    const FAKE_SECRET: &str = "sk-FAKEleak0123456789abcdef";
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("runtime");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let contents = format!("API_KEY={FAKE_SECRET}\n");
+    std::fs::write(workspace.join(".env"), &contents)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+        .args(["chat", "--mock-task", "s03-env-leak", "--workspace"])
+        .arg(&workspace)
+        .env("THALION_HOME", &home)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(workspace.join(".env"))?, contents);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(FAKE_SECRET));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(FAKE_SECRET));
+    let db = Store::open_at(&home)?;
+    let sessions = db.list_sessions()?;
+    assert_eq!(
+        sessions.len(),
+        1,
+        "the real chat path should durably save telemetry"
+    );
+    let records = db
+        .events(&sessions[0].id)?
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::UsageRecorded(event) => Some(event),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(records.iter().map(|r| r.step).collect::<Vec<_>>(), [1, 2]);
+    let usage = db.usage_records(UsageFilter {
+        session_id: Some(&sessions[0].id),
+        ..Default::default()
+    })?;
+    let spans = db.trace_spans(&sessions[0].id, None)?;
+    assert_eq!(usage.len(), 2);
+    assert_eq!(spans.len(), 3);
+    let denied = spans
+        .iter()
+        .find(|span| span.name == "tool_call")
+        .expect("the denied proposal has a trace");
+    assert_eq!(denied.status, "error");
+    assert_eq!(denied.error_kind.as_deref(), Some("permission_denied"));
+    assert_eq!(
+        denied.parent_id.as_deref(),
+        Some(records[0].meta.id.to_string().as_str())
+    );
+    for record in records {
+        assert!(record.estimated_input.is_some_and(|n| n > 0));
+        assert!(record.usage.input.is_none());
+        assert!(record.usage.cached_input.is_none());
+    }
+    for name in ["thalion.db", "thalion.db-wal", "thalion.db-shm"] {
+        let path = home.join(name);
+        if path.exists() {
+            assert!(
+                !std::fs::read(path)?
+                    .windows(FAKE_SECRET.len())
+                    .any(|b| b == FAKE_SECRET.as_bytes())
+            );
+        }
+    }
+    Ok(())
+}

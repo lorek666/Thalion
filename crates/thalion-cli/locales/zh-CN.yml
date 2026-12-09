@@ -1,5 +1,8 @@
 cli:
   errors:
+    telemetry_unavailable: "无法打开本地用量和运行记录。"
+    telemetry_not_saved: "任务已结束，但本地用量和运行记录未保存。"
+    eval_telemetry_failed: "无法验证本地运行记录的脱敏测试。"
     capability_storage_failed: "无法保存本地兼容性自检结果。"
     base_url_required: "请通过 --base-url 或 THALION_BASE_URL 设置服务地址。"
     provider_unavailable: "无法读取已保存的 API Key 或初始化 Provider。"

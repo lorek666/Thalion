@@ -15,6 +15,11 @@ pub trait Provider: Send + Sync {
     fn capabilities(&self, model: &str) -> ModelCapabilities;
     /// The models the endpoint offers.
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError>;
+    /// Whether this provider's reported input contains cached tokens. An
+    /// ambiguous relay must leave this unknown, not assume a wire dialect.
+    fn cache_input_accounting(&self) -> CacheInputAccounting {
+        CacheInputAccounting::Unknown
+    }
     /// The four compatibility checks, in a fixed order.
     async fn self_check(&self, model: &str) -> SelfCheckReport;
     /// Stream one completion. The arguments of a tool call arrive fully assembled.
@@ -63,9 +68,20 @@ pub enum StreamEvent {
     Done(StopReason),
 }
 
+/// The supported interpretations of a provider's raw input token counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheInputAccounting {
+    /// The input total already includes cache read and write tokens.
+    Inclusive,
+    /// Input excludes both cache read and cache write tokens.
+    Uncached,
+    /// There is not enough evidence to compute a cache-hit denominator.
+    Unknown,
+}
+
 /// Token counts of one model call, as the provider reports them.
 /// `None` means no count was reported; `Some(0)` is an explicit zero.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<u64>,

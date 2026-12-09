@@ -5,6 +5,7 @@ use ulid::Ulid;
 
 use crate::event::{EVENT_VERSION, Event, EventMeta, project_tool_proposed};
 use crate::session::Message;
+use crate::telemetry::TaskTelemetry;
 use crate::tool::ToolCtx;
 
 /// Append-only conversation and durable-event projection for one session.
@@ -12,6 +13,7 @@ use crate::tool::ToolCtx;
 pub struct SessionHistory {
     pub(super) messages: Vec<Message>,
     journal: Arc<Mutex<Journal>>,
+    pub(super) telemetry: TaskTelemetry,
 }
 
 #[derive(Default)]
@@ -44,6 +46,11 @@ impl SessionHistory {
             .unwrap_or_else(PoisonError::into_inner)
             .events
             .clone()
+    }
+
+    /// Transfer the just-completed task's bounded telemetry to the caller.
+    pub fn take_task_telemetry(&mut self) -> TaskTelemetry {
+        std::mem::take(&mut self.telemetry)
     }
 
     pub(super) fn has_events(&self) -> bool {

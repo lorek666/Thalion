@@ -16,8 +16,8 @@ use reqwest::{Client, Method, Request, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thalion_core::provider::{
-    ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError, SelfCheckReport,
-    StopReason, StreamEvent, ToolCall, Usage,
+    CacheInputAccounting, ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError,
+    SelfCheckReport, StopReason, StreamEvent, ToolCall, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
 use thalion_core::store::{StoreError, thalion_home};
@@ -478,6 +478,10 @@ impl Provider for GeminiProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         self.fetch_models().await
+    }
+
+    fn cache_input_accounting(&self) -> CacheInputAccounting {
+        CacheInputAccounting::Inclusive
     }
 
     async fn self_check(&self, model: &str) -> SelfCheckReport {
