@@ -337,3 +337,16 @@ fn first_ctrl_c_at_confirmation_finishes_without_stdin_or_file_changes()
     assert_original_tree(&workspace)?;
     Ok(())
 }
+
+#[test]
+fn t13_cli_connection_help_exposes_manual_retest() {
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_thalion"))
+        .args(["test-connection", "--help"])
+        .output()
+        .expect("CLI help");
+    assert!(result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("--retest"),
+        "manual retest must be available at the connection command"
+    );
+}

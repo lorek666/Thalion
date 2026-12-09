@@ -25,6 +25,7 @@ time = { workspace = true, features = ["macros"] }
 keyring = { workspace = true, features = ["apple-native"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio.workspace = true
 wiremock.workspace = true
 

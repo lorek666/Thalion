@@ -1311,13 +1311,15 @@ fn capabilities_resolve_builtin_google_and_user_override() {
 
     let mut overridden = built_in.clone();
     overridden.context_window = 42;
-    provider.set_user_override(MODEL, overridden);
+    provider
+        .set_user_override(MODEL, overridden)
+        .expect("set override");
     assert_eq!(provider.capabilities(MODEL).context_window, 42);
     assert_eq!(
         provider.capabilities(MODEL).source,
         CapabilitySource::UserOverride
     );
-    assert!(provider.clear_user_override(MODEL));
+    assert!(provider.clear_user_override(MODEL).expect("clear override"));
     assert_eq!(
         provider.capabilities(MODEL).source,
         CapabilitySource::Builtin
@@ -1407,7 +1409,9 @@ async fn non_streaming_fallback_parses_text_tool_use_and_usage() {
     let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(5));
     let mut capabilities = provider.capabilities(MODEL);
     capabilities.streaming = false;
-    provider.set_user_override(MODEL, capabilities);
+    provider
+        .set_user_override(MODEL, capabilities)
+        .expect("set override");
 
     let events = collect(
         provider
@@ -1627,7 +1631,9 @@ async fn self_check_uses_shared_orchestration_and_forces_probes() {
     let mut overridden = provider.capabilities(MODEL);
     overridden.tools = false;
     overridden.streaming = false;
-    provider.set_user_override(MODEL, overridden);
+    provider
+        .set_user_override(MODEL, overridden)
+        .expect("set override");
 
     let report = provider.run_self_check(MODEL).await;
     assert_eq!(
@@ -1644,7 +1650,7 @@ async fn self_check_uses_shared_orchestration_and_forces_probes() {
         ]
     );
     assert!(report.items.iter().all(|item| item.passed), "{report:?}");
-    assert!(provider.clear_user_override(MODEL));
+    assert!(provider.clear_user_override(MODEL).expect("clear override"));
     let capabilities = provider.capabilities(MODEL);
     assert_eq!(capabilities.source, CapabilitySource::SelfCheck);
     assert!(capabilities.tools);

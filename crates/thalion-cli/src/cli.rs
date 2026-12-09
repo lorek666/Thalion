@@ -21,7 +21,7 @@ struct Cli {
 enum Command {
     Chat(ChatArgs),
     #[command(name = "test-connection")]
-    TestConnection(ProviderArgs),
+    TestConnection(ConnectionArgs),
     Undo {
         task: String,
         #[arg(long, default_value = ".", value_name = "WORKSPACE")]
@@ -39,6 +39,14 @@ struct ChatArgs {
     provider: ProviderArgs,
     #[arg(long, hide = true, value_name = "TASK")]
     mock_task: Option<String>,
+}
+
+#[derive(Args)]
+struct ConnectionArgs {
+    #[command(flatten)]
+    provider: ProviderArgs,
+    #[arg(long)]
+    retest: bool,
 }
 
 #[derive(Args)]
@@ -98,8 +106,14 @@ pub async fn run() -> anyhow::Result<()> {
             }
         }
         Command::TestConnection(args) => {
-            let provider = connect(&args, &locale)?;
-            app::connection_test(&provider, args.model.as_deref(), &locale).await
+            let provider = connect(&args.provider, &locale)?;
+            app::connection_test(
+                &provider,
+                args.provider.model.as_deref(),
+                args.retest,
+                &locale,
+            )
+            .await
         }
         Command::Undo { task, workspace } => {
             let workspace = canonical_workspace(&workspace, &locale)?;

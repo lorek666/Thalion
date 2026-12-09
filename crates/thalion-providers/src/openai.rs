@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -22,6 +23,7 @@ use thalion_core::provider::{
     StopReason, StreamEvent, ToolCall, Usage,
 };
 use thalion_core::session::{Message, Part, Role};
+use thalion_core::store::{StoreError, thalion_home};
 use time::macros::format_description;
 use time::{OffsetDateTime, PrimitiveDateTime};
 
@@ -42,7 +44,7 @@ static GENERATED_TOOL_CALL: AtomicU64 = AtomicU64::new(1);
 ///
 /// The API key is deliberately absent: it is read from the OS keyring when
 /// the provider is created and never stored in configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenAiCompatibleConfig {
     /// The relay root, with or without a trailing `/v1`.
     pub base_url: String,
@@ -52,6 +54,15 @@ pub struct OpenAiCompatibleConfig {
     pub keyring_account: String,
     /// Idle timeout for HTTP reads. The default is two minutes.
     pub timeout: Duration,
+}
+
+impl fmt::Debug for OpenAiCompatibleConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpenAiCompatibleConfig")
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OpenAiCompatibleConfig {
@@ -89,6 +100,8 @@ pub enum ProviderInitError {
     Credential(#[source] CredentialError),
     #[error("the API key stored in the keyring is empty")]
     EmptyKey,
+    #[error("the local capability files could not be opened")]
+    CapabilityStorage,
     #[error("the HTTP client could not be created")]
     Client(#[source] reqwest::Error),
 }
@@ -166,7 +179,6 @@ impl fmt::Debug for OpenAiCompatibleProvider {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("OpenAiCompatibleProvider")
-            .field("base_url", &self.base_url.as_str())
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -175,7 +187,19 @@ impl fmt::Debug for OpenAiCompatibleProvider {
 impl OpenAiCompatibleProvider {
     /// Read the key from the OS keyring and create the provider.
     pub fn connect(config: OpenAiCompatibleConfig) -> Result<Self, ProviderInitError> {
-        Self::connect_with_source(config, &KeyringSource)
+        Self::connect_with_source(config, &KeyringSource)?
+            .with_capability_home(&thalion_home(), OffsetDateTime::now_utc)
+    }
+
+    fn with_capability_home(
+        mut self,
+        home: &Path,
+        now: impl Fn() -> OffsetDateTime + Send + Sync + 'static,
+    ) -> Result<Self, ProviderInitError> {
+        let endpoint = endpoint_url(&self.base_url, "chat/completions");
+        self.capabilities = CapabilityStore::persisted(home, endpoint.as_str(), now)
+            .map_err(|_| ProviderInitError::CapabilityStorage)?;
+        Ok(self)
     }
 
     fn connect_with_source(
@@ -243,13 +267,29 @@ impl OpenAiCompatibleProvider {
         self.fetch_models().await
     }
 
-    /// Run the shared four compatibility checks in a fixed order.
+    /// Manually rerun all four compatibility checks even when cached.
     pub async fn run_self_check(&self, model: &str) -> SelfCheckReport {
+        self.checked(model, true).await.0
+    }
+
+    async fn checked(
+        &self,
+        model: &str,
+        force: bool,
+    ) -> (SelfCheckReport, Result<bool, StoreError>) {
         let baseline = builtin_compatible(model).unwrap_or_else(conservative_default);
-        crate::selfcheck::run(self, model, baseline, |model, capabilities| {
-            self.capabilities.record_self_check(model, capabilities);
-        })
-        .await
+        self.capabilities.check(self, model, baseline, force).await
+    }
+
+    /// Check a connected model. The flag forces a new measurement. The
+    /// returned boolean is false if a transient failure prevented caching.
+    pub async fn check_connection_model(
+        &self,
+        model: &str,
+        retest: bool,
+    ) -> Result<(SelfCheckReport, bool), StoreError> {
+        let (report, saved) = self.checked(model, retest).await;
+        Ok((report, saved?))
     }
 
     #[cfg(test)]
@@ -260,13 +300,17 @@ impl OpenAiCompatibleProvider {
     }
 
     /// A user override wins over self-check and built-in capabilities.
-    pub fn set_user_override(&self, model: impl Into<String>, capabilities: ModelCapabilities) {
-        self.capabilities.set_override(&model.into(), capabilities);
+    pub fn set_user_override(
+        &self,
+        model: impl Into<String>,
+        capabilities: ModelCapabilities,
+    ) -> Result<(), StoreError> {
+        self.capabilities.set_override(&model.into(), capabilities)
     }
 
     /// Forget the user override of `model`, so that the self-check result or
     /// the built-in entry answers for it again. Returns whether there was one.
-    pub fn clear_user_override(&self, model: impl Into<String>) -> bool {
+    pub fn clear_user_override(&self, model: impl Into<String>) -> Result<bool, StoreError> {
         self.capabilities.clear_override(&model.into())
     }
 
@@ -694,7 +738,7 @@ impl Provider for OpenAiCompatibleProvider {
     }
 
     async fn self_check(&self, model: &str) -> SelfCheckReport {
-        self.run_self_check(model).await
+        self.checked(model, false).await.0
     }
 
     async fn stream(

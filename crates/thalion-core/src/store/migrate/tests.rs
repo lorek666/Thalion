@@ -230,7 +230,7 @@ fn schema_migrations_are_recorded_once_and_in_order() {
         assert!(!applied_at.is_empty());
         versions.push(version);
     }
-    assert_eq!(versions, vec![1, 2, 3]);
+    assert_eq!(versions, vec![1, 2, 3, 4]);
     assert!(store.path().ends_with(DATABASE_FILE));
 }
 
@@ -239,6 +239,18 @@ fn schema_matches_the_contract() {
     let directory = tempdir().expect("temporary directory");
     let store = Store::open_at(directory.path()).expect("store opens");
     let expected: &[(&str, &[&str])] = &[
+        (
+            "provider_self_checks",
+            &[
+                "endpoint_key",
+                "model_key",
+                "checked_at",
+                "tools",
+                "streaming",
+                "long_context",
+                "prompt_cache",
+            ],
+        ),
         (
             "sessions",
             &[
@@ -477,4 +489,46 @@ fn schema_matches_the_contract() {
         compile_options.iter().any(|option| option == "ENABLE_FTS5"),
         "bundled SQLite must include FTS5: {compile_options:?}"
     );
+}
+
+#[test]
+fn t13_forward_migration_keeps_existing_sessions() {
+    let mut conn = Connection::open_in_memory().expect("open fixture database");
+    migrate_to(&mut conn, 3).expect("create the previous schema");
+    conn.execute(
+        "INSERT INTO sessions (id, workspace, created_at, updated_at)
+         VALUES ('old-session', 'fixture', '2026-12-08', '2026-12-08')",
+        [],
+    )
+    .expect("insert an existing session");
+    migrate_to(&mut conn, 4).expect("install the capability cache migration");
+    let kept: String = conn
+        .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+        .expect("read the previous session");
+    assert_eq!(kept, "old-session");
+    let entries: u32 = conn
+        .query_row("SELECT count(*) FROM provider_self_checks", [], |row| {
+            row.get(0)
+        })
+        .expect("new cache can be queried");
+    assert_eq!(entries, 0);
+}
+
+#[test]
+fn t13_cache_schema_rolls_back_if_version_four_cannot_be_recorded() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrate_to(&mut conn, 3).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER stop_v4 BEFORE INSERT ON schema_migrations
+         WHEN NEW.version = 4 BEGIN SELECT RAISE(ABORT, 'injected v4 version failure'); END;",
+    )
+    .unwrap();
+    let failed = migrate_to(&mut conn, 4).unwrap_err();
+    assert!(failed.to_string().contains("injected v4 version failure"));
+    assert_eq!(version(&conn), 3);
+    assert!(!table_exists(&conn, "provider_self_checks"));
+    conn.execute_batch("DROP TRIGGER stop_v4").unwrap();
+    migrate_to(&mut conn, 4).unwrap();
+    assert_eq!(version(&conn), 4);
+    assert!(table_exists(&conn, "provider_self_checks"));
 }

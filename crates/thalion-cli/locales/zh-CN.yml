@@ -1,5 +1,6 @@
 cli:
   errors:
+    capability_storage_failed: "无法保存本地兼容性自检结果。"
     base_url_required: "请通过 --base-url 或 THALION_BASE_URL 设置服务地址。"
     provider_unavailable: "无法读取已保存的 API Key 或初始化 Provider。"
     model_unavailable: "无法获取模型列表，请检查服务地址和网络连接。"
@@ -26,6 +27,7 @@ cli:
   undo:
     result: "任务 %{task}：已恢复 %{restored} 个文件，冲突 %{conflicts} 项。"
   connection:
+    cache_not_updated: "部分自检未能完成，已保存的结果没有被替换。"
     success: "连接测试成功，兼容性自检结果如下。"
     model: "当前模型：%{model}"
     models: "可用模型：%{count} 个"

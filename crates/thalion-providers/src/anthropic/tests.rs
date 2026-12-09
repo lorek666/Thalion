@@ -822,7 +822,9 @@ async fn non_streaming_truncated_tool_call_is_not_emitted() {
     let provider = provider_with(transport, TEST_KEY, Duration::from_secs(5));
     let mut capabilities = provider.capabilities("claude-sonnet-4-6");
     capabilities.streaming = false;
-    provider.set_user_override("claude-sonnet-4-6", capabilities);
+    provider
+        .set_user_override("claude-sonnet-4-6", capabilities)
+        .expect("set override");
 
     let events = collect(
         provider
@@ -1163,7 +1165,9 @@ async fn non_streaming_fallback_parses_text_tool_use_and_usage() {
     let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(5));
     let mut capabilities = provider.capabilities("claude-sonnet-4-6");
     capabilities.streaming = false;
-    provider.set_user_override("claude-sonnet-4-6", capabilities);
+    provider
+        .set_user_override("claude-sonnet-4-6", capabilities)
+        .expect("set override");
 
     let events = collect(
         provider
@@ -1243,7 +1247,9 @@ async fn self_check_uses_shared_orchestration_and_forces_probes() {
     let mut overridden = provider.capabilities(model);
     overridden.tools = false;
     overridden.streaming = false;
-    provider.set_user_override(model, overridden);
+    provider
+        .set_user_override(model, overridden)
+        .expect("set override");
 
     let report = provider.run_self_check(model).await;
 
@@ -1261,7 +1267,7 @@ async fn self_check_uses_shared_orchestration_and_forces_probes() {
         ]
     );
     assert!(report.items.iter().all(|item| item.passed));
-    assert!(provider.clear_user_override(model));
+    assert!(provider.clear_user_override(model).expect("clear override"));
     let capabilities = provider.capabilities(model);
     assert_eq!(capabilities.source, CapabilitySource::SelfCheck);
     assert!(capabilities.tools);
@@ -1299,7 +1305,9 @@ async fn capabilities_resolve_builtin_anthropic_then_user_override() {
 
     let mut overridden = built_in.clone();
     overridden.context_window = 42;
-    provider.set_user_override("claude-sonnet-4-6", overridden);
+    provider
+        .set_user_override("claude-sonnet-4-6", overridden)
+        .expect("set override");
     assert_eq!(
         provider.capabilities("claude-sonnet-4-6").context_window,
         42
@@ -1308,7 +1316,11 @@ async fn capabilities_resolve_builtin_anthropic_then_user_override() {
         provider.capabilities("claude-sonnet-4-6").source,
         CapabilitySource::UserOverride
     );
-    assert!(provider.clear_user_override("claude-sonnet-4-6"));
+    assert!(
+        provider
+            .clear_user_override("claude-sonnet-4-6")
+            .expect("clear override")
+    );
     assert_eq!(
         provider.capabilities("claude-sonnet-4-6").source,
         CapabilitySource::Builtin
