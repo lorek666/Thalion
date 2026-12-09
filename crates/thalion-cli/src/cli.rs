@@ -70,6 +70,8 @@ enum EvalCommand {
         tasks: PathBuf,
         #[arg(long, default_value_t = 0.9, value_name = "RATE")]
         min_pass: f64,
+        #[arg(long, hide = true)]
+        force_compaction: bool,
     },
 }
 
@@ -120,8 +122,13 @@ pub async fn run() -> anyhow::Result<()> {
             app::undo_from_environment(&workspace, &task, &locale)
         }
         Command::Eval {
-            command: EvalCommand::Run { tasks, min_pass },
-        } => eval::run(&tasks, min_pass, &locale).await,
+            command:
+                EvalCommand::Run {
+                    tasks,
+                    min_pass,
+                    force_compaction,
+                },
+        } => eval::run(&tasks, min_pass, &locale, force_compaction).await,
     }
 }
 

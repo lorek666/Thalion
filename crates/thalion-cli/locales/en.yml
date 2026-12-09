@@ -18,6 +18,8 @@ cli:
     no_answer: "The task ended without a final answer."
     completed: "Completed"
     limit_reached: "Stopped at a task limit"
+    compaction_exhausted: "The context is still too large after three attempts to shorten it. Try a shorter request or start a new chat"
+    context_too_large: "The context does not fit this model. Try a shorter request or start a new chat"
     cancelled: "Stopped"
     truncated: "The answer was cut off"
     failed: "The task failed"

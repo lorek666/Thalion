@@ -21,6 +21,7 @@ pub enum Reply {
 /// Records each request and consumes a scripted response, without network I/O.
 pub struct MockProvider {
     state: Mutex<(VecDeque<Reply>, Vec<ChatRequest>)>,
+    price_step: Option<u32>,
 }
 
 impl MockProvider {
@@ -28,7 +29,14 @@ impl MockProvider {
     pub fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
         Self {
             state: Mutex::new((replies.into_iter().collect(), Vec::new())),
+            price_step: None,
         }
+    }
+
+    /// Inject a soft context threshold for a deterministic fixture.
+    pub fn with_price_step(mut self, price_step: u32) -> Self {
+        self.price_step = Some(price_step);
+        self
     }
 
     /// Return a copy of the requests observed so far, in order.
@@ -57,7 +65,7 @@ impl Provider for MockProvider {
             image_input: false,
             pdf_input: false,
             prompt_cache: false,
-            price_step: None,
+            price_step: self.price_step,
             source: CapabilitySource::Builtin,
         }
     }

@@ -16,13 +16,24 @@ use thalion_tools::{
 };
 
 pub fn create_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
+    registry(runtime_home, true)
+}
+
+pub(crate) fn create_eval_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
+    // The Eval approver is scripted; it must never reach real network tools.
+    registry(runtime_home, false)
+}
+
+fn registry(runtime_home: &Path, public_references: bool) -> anyhow::Result<ToolRegistry> {
     let mut registry = ToolRegistry::at(runtime_home);
     register_file_tools(&mut registry)
         .map_err(|_| anyhow!("tool registry initialization failed"))?;
-    register_http_request_tool(&mut registry)
-        .map_err(|_| anyhow!("public HTTPS tool initialization failed"))?;
-    register_web_read_tool(&mut registry)
-        .map_err(|_| anyhow!("public HTML tool initialization failed"))?;
+    if public_references {
+        register_http_request_tool(&mut registry)
+            .map_err(|_| anyhow!("public HTTPS tool initialization failed"))?;
+        register_web_read_tool(&mut registry)
+            .map_err(|_| anyhow!("public HTML tool initialization failed"))?;
+    }
     let executable = std::env::current_exe().context("CLI executable path unavailable")?;
     let runtime = runtime_home.join("sandbox");
     register_command_tool(&mut registry, &executable, &runtime)

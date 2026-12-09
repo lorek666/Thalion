@@ -10,9 +10,10 @@ use tokio::sync::{
 use anyhow::Context;
 use async_trait::async_trait;
 use thalion_core::agent::{ApprovalRequest, Approver, CtrlC, SessionHistory};
+use thalion_core::event::TaskFinished;
 use thalion_core::permission::{DefaultPermissionService, Risk, UserAnswer};
-use thalion_core::provider::Provider;
-use thalion_core::session::{Part, Role, TaskOutcome};
+use thalion_core::provider::{Provider, ProviderErrorKind};
+use thalion_core::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
 use thalion_core::store::AsyncStore;
 use thalion_core::tool::CheckpointStore;
 
@@ -63,6 +64,7 @@ pub async fn chat(
         )?;
         let _interrupt = CtrlC::install(ctx.cancel.clone())
             .context(t!("cli.errors.interrupt_unavailable", locale = locale).to_string())?;
+        let task_start = history.messages().len();
         let (finish, telemetry) = app::run_task(
             app::TaskRun {
                 provider: provider.as_ref(),
@@ -81,8 +83,14 @@ pub async fn chat(
             |_| {},
         )
         .await;
-        print_answer(&history, locale)?;
-        print_task_result(&finish.outcome, &task_id, locale)?;
+        let mut display = &history.messages()[task_start..];
+        if finish.kind == Some(TaskEndKind::Limit(LimitKind::CompactionExhausted)) {
+            // The internal limit marker is for the next model request, not
+            // the person's answer. The localized status below explains it.
+            display = &display[..display.len().saturating_sub(1)];
+        }
+        print_answer(display, locale)?;
+        print_task_result(&finish, &task_id, locale)?;
         telemetry
             .map_err(|_| anyhow::anyhow!(t!("cli.errors.telemetry_not_saved", locale = locale)))?;
         if single_message {
@@ -148,9 +156,8 @@ async fn read_message(locale: &str) -> anyhow::Result<Option<String>> {
         .map(|message| message.trim_end().to_owned()))
 }
 
-fn print_answer(history: &SessionHistory, locale: &str) -> anyhow::Result<()> {
-    let answer = history
-        .messages()
+fn print_answer(messages: &[Message], locale: &str) -> anyhow::Result<()> {
+    let answer = messages
         .iter()
         .rev()
         .find(|message| message.role == Role::Assistant)
@@ -172,14 +179,25 @@ fn print_answer(history: &SessionHistory, locale: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_task_result(outcome: &TaskOutcome, task_id: &str, locale: &str) -> anyhow::Result<()> {
-    let result = match outcome {
-        TaskOutcome::Completed => t!("cli.chat.completed", locale = locale),
-        TaskOutcome::LimitReached => t!("cli.chat.limit_reached", locale = locale),
-        TaskOutcome::Cancelled => t!("cli.chat.cancelled", locale = locale),
-        TaskOutcome::Truncated => t!("cli.chat.truncated", locale = locale),
-        TaskOutcome::Error => t!("cli.chat.failed", locale = locale),
-    };
+fn task_result_text(outcome: &TaskOutcome, kind: Option<&TaskEndKind>, locale: &str) -> String {
+    match (outcome, kind) {
+        (_, Some(TaskEndKind::Limit(LimitKind::CompactionExhausted))) => {
+            t!("cli.chat.compaction_exhausted", locale = locale)
+        }
+        (_, Some(TaskEndKind::Error(ProviderErrorKind::ContextOverflow))) => {
+            t!("cli.chat.context_too_large", locale = locale)
+        }
+        (TaskOutcome::Completed, _) => t!("cli.chat.completed", locale = locale),
+        (TaskOutcome::LimitReached, _) => t!("cli.chat.limit_reached", locale = locale),
+        (TaskOutcome::Cancelled, _) => t!("cli.chat.cancelled", locale = locale),
+        (TaskOutcome::Truncated, _) => t!("cli.chat.truncated", locale = locale),
+        (TaskOutcome::Error, _) => t!("cli.chat.failed", locale = locale),
+    }
+    .to_string()
+}
+
+fn print_task_result(finish: &TaskFinished, task_id: &str, locale: &str) -> anyhow::Result<()> {
+    let result = task_result_text(&finish.outcome, finish.kind.as_ref(), locale);
     writeln!(
         io::stdout().lock(),
         "{}",
@@ -284,6 +302,22 @@ mod tests {
         assert!(en.contains("Public HTTPS destination: https://example.com/reference"));
         assert!(zh.contains("公开 HTTPS 地址：https://example.com/reference"));
         assert!(!en.contains("Command details:"));
+    }
+
+    #[test]
+    fn t14_context_stops_have_a_localized_actionable_status() {
+        let exhausted = TaskEndKind::Limit(LimitKind::CompactionExhausted);
+        let overflow = TaskEndKind::Error(ProviderErrorKind::ContextOverflow);
+        assert!(
+            task_result_text(&TaskOutcome::LimitReached, Some(&exhausted), "en")
+                .contains("three attempts")
+        );
+        assert!(
+            task_result_text(&TaskOutcome::LimitReached, Some(&exhausted), "zh-CN")
+                .contains("压缩三次")
+        );
+        assert!(task_result_text(&TaskOutcome::Error, Some(&overflow), "en").contains("shorter"));
+        assert!(task_result_text(&TaskOutcome::Error, Some(&overflow), "zh-CN").contains("缩短"));
     }
 
     use super::*;

@@ -43,6 +43,7 @@ fn observed(
         },
     };
     TaskTelemetry {
+        compactions: Vec::new(),
         usage: vec![event],
         spans: vec![span],
     }
@@ -427,4 +428,100 @@ fn t12_does_not_overwrite_existing_session_title_or_move_its_workspace() {
         WORKSPACE
     );
     assert_eq!(store.events(SESSION).unwrap().len(), 1);
+}
+
+#[test]
+fn t14_persists_compaction_between_measurements_and_rolls_back_all_metadata_on_failure() {
+    use crate::event::Compacted;
+    use crate::session::ContextWindowId;
+
+    let home = tempdir().unwrap();
+    let mut store = Store::open_at(home.path()).unwrap();
+    let fixture = || {
+        let measurement = |id| {
+            observed(
+                id,
+                SESSION,
+                TASK,
+                "mock",
+                "fixture",
+                Usage::default(),
+                CacheInputAccounting::Unknown,
+            )
+        };
+        let mut batch = measurement(71);
+        batch.usage[0].meta.seq = 11;
+        let span_next = measurement(73);
+        batch.usage.extend(span_next.usage);
+        batch.usage[1].meta.seq = 17;
+        batch.usage[1].step = 2;
+        batch.spans.extend(span_next.spans);
+        batch.compactions.push(Compacted {
+            context_window_id: ContextWindowId::from("fixture-window"),
+            before_tokens: 5_000,
+            after_tokens: 1_000,
+            meta: EventMeta {
+                seq: 12,
+                ..meta(SESSION, 72)
+            },
+        });
+        batch
+    };
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fail_t14_span BEFORE INSERT ON spans
+         BEGIN SELECT RAISE(ABORT,'injected failure after both event types'); END;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .append_task_telemetry(SESSION, TASK, Path::new(WORKSPACE), fixture())
+            .is_err()
+    );
+    assert!(store.session(SESSION).unwrap().is_none());
+    assert!(store.events(SESSION).unwrap().is_empty());
+    assert!(
+        store
+            .usage_records(UsageFilter::default())
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fail_t14_span")
+        .unwrap();
+
+    store
+        .append_task_telemetry(SESSION, TASK, Path::new(WORKSPACE), fixture())
+        .unwrap();
+    let events = store.events(SESSION).unwrap();
+    assert_eq!(
+        events.iter().map(Event::kind).collect::<Vec<_>>(),
+        ["usage_recorded", "compacted", "usage_recorded"]
+    );
+    assert_eq!(events[1].meta().id, meta(SESSION, 72).id);
+    let keys = serde_json::to_value(&events[1]).unwrap();
+    let fields = keys
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            "after_tokens",
+            "before_tokens",
+            "context_window_id",
+            "id",
+            "seq",
+            "session_id",
+            "task_id",
+            "ts",
+            "type",
+            "v"
+        ]
+    );
+    assert_eq!(store.trace_spans(SESSION, Some(TASK)).unwrap().len(), 2);
 }
