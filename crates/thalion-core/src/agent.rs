@@ -2,9 +2,12 @@
 
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use tokio::time::Instant;
 use tracing::Instrument;
+use ulid::Ulid;
 
+use crate::context::budget::TokenEstimator;
 use crate::event::{
     AssistantMessage, ErrorEvent, Event, LimitReached, SessionStarted, TaskFinished, UsageRecorded,
     UserMessage,
@@ -12,6 +15,7 @@ use crate::event::{
 use crate::permission::{PermissionService, approval_digest};
 use crate::provider::{ChatRequest, Provider, ProviderErrorKind, StopReason, ToolCall};
 use crate::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
+use crate::telemetry::{TraceKind, TraceSpan, TraceStatus};
 use crate::tool::{ToolCtx, ToolErrorCode, ToolResult, new_tool_id};
 
 pub use history::{SessionHistory, ToolEventSink};
@@ -78,6 +82,7 @@ impl<'a> Agent<'a> {
         observe: impl FnMut(&Event) + Send + 'static,
     ) -> TaskFinished {
         let start = Instant::now();
+        history.telemetry = Default::default();
         let interrupt = Interrupt {
             cancel: &ctx.cancel,
             deadline: start.checked_add(request.limits.max_duration),
@@ -122,6 +127,7 @@ impl<'a> Agent<'a> {
             let mut response = Response::default();
             let mut specs = self.dispatcher.specs(&ctx.session_id);
             specs.sort_by(|left, right| left.name.cmp(&right.name));
+            let tool_names: Vec<_> = specs.iter().map(|spec| spec.name.clone()).collect();
             let model_span = tracing::info_span!(
                 "model_call",
                 provider = %crate::telemetry::redact(self.provider.id(), &ctx.workspace),
@@ -134,60 +140,73 @@ impl<'a> Agent<'a> {
                 total_tokens = tracing::field::Empty,
                 cache_hit = tracing::field::Empty,
             );
+            let chat = ChatRequest {
+                model: request.model.clone(),
+                system: request.system.clone(),
+                messages: history.messages.clone(),
+                tools: specs,
+                max_output: request.max_output,
+                cache_key: Some(ctx.session_id.clone()),
+            };
+            let estimated_input = TokenEstimator::new().estimate(&chat).input();
+            let model_start_ts = OffsetDateTime::now_utc();
             let model_started = Instant::now();
-            let result = model::complete(
-                self.provider,
-                ChatRequest {
-                    model: request.model.clone(),
-                    system: request.system.clone(),
-                    messages: history.messages.clone(),
-                    tools: specs,
-                    max_output: request.max_output,
-                    cache_key: Some(ctx.session_id.clone()),
-                },
-                &interrupt,
-                &events,
-                &mut response,
-            )
-            .instrument(model_span.clone())
-            .await;
+            let result = model::complete(self.provider, chat, &interrupt, &events, &mut response)
+                .instrument(model_span.clone())
+                .await;
+            let model_end_ts = OffsetDateTime::now_utc().max(model_start_ts);
             let (model_status, model_error_kind) = model_trace_status(&result);
             let model_duration = millis(model_started.elapsed());
-            model_span.record("status", model_status);
-            model_span.record("error_kind", model_error_kind);
+            model_span.record("status", model_status.as_str());
+            model_span.record("error_kind", model_error_kind.unwrap_or("none"));
             model_span.record("duration_ms", model_duration);
             tracing::debug!(
                 target: "thalion::telemetry",
                 operation = "model_call_finished",
-                status = %model_status,
-                error_kind = %model_error_kind,
+                status = %model_status.as_str(),
+                error_kind = %model_error_kind.unwrap_or("none"),
                 duration_ms = model_duration,
             );
-            if let Some(usage) = response.usage.take() {
-                if let Some(input) = usage.input {
-                    model_span.record("input_tokens", input);
-                }
-                if let Some(output) = usage.output {
-                    model_span.record("output_tokens", output);
-                }
-                if let Some(total) = budgeted_tokens(&usage) {
-                    model_span.record("total_tokens", total);
-                    tokens = tokens.saturating_add(total);
-                }
-                if let Some(cached_input) = usage.cached_input {
-                    model_span.record("cache_hit", cached_input > 0);
-                }
-                events.emit(|meta| {
-                    Event::UsageRecorded(UsageRecorded {
-                        step: steps,
-                        provider: crate::telemetry::redact(self.provider.id(), &ctx.workspace),
-                        model: crate::telemetry::redact(&request.model, &ctx.workspace),
-                        usage,
-                        estimated_input: None,
-                        meta,
-                    })
-                });
+            let usage = response.usage.take().unwrap_or_default();
+            if let Some(input) = usage.input {
+                model_span.record("input_tokens", input);
             }
+            if let Some(output) = usage.output {
+                model_span.record("output_tokens", output);
+            }
+            if let Some(total) = budgeted_tokens(&usage) {
+                model_span.record("total_tokens", total);
+                tokens = tokens.saturating_add(total);
+            }
+            if let Some(cached_input) = usage.cached_input {
+                model_span.record("cache_hit", cached_input > 0);
+            }
+            let usage_event = events.emit(|meta| {
+                Event::UsageRecorded(UsageRecorded {
+                    step: steps,
+                    provider: crate::telemetry::redact(self.provider.id(), &ctx.workspace),
+                    model: crate::telemetry::redact(&request.model, &ctx.workspace),
+                    usage: usage.clone(),
+                    estimated_input: Some(estimated_input),
+                    meta,
+                })
+            });
+            let model_id = usage_event.meta().id;
+            if let Event::UsageRecorded(record) = usage_event {
+                history.telemetry.usage.push(record);
+            }
+            history.telemetry.spans.push(TraceSpan {
+                id: model_id,
+                parent_id: None,
+                start: model_start_ts,
+                end: model_end_ts,
+                status: model_status,
+                error_kind: model_error_kind,
+                kind: TraceKind::Model {
+                    usage,
+                    cache_accounting: self.provider.cache_input_accounting(),
+                },
+            });
             let calls = response.calls();
             let has_visible_text = response
                 .parts
@@ -245,6 +264,7 @@ impl<'a> Agent<'a> {
                     error_kind = tracing::field::Empty,
                     duration_ms = tracing::field::Empty,
                 );
+                let tool_start_ts = OffsetDateTime::now_utc();
                 let tool_started = Instant::now();
                 let result = async {
                     match stop {
@@ -265,22 +285,45 @@ impl<'a> Agent<'a> {
                 }
                 .instrument(tool_span.clone())
                 .await;
-                let tool_status = if result.is_error { "error" } else { "success" };
-                let tool_error_kind = result
-                    .error_code
-                    .map(tool_error_kind_name)
-                    .unwrap_or("none");
+                let tool_end_ts = OffsetDateTime::now_utc().max(tool_start_ts);
+                let tool_status = match result.error_code {
+                    Some(ToolErrorCode::Cancelled) => TraceStatus::Cancelled,
+                    _ if result.is_error => TraceStatus::Error,
+                    _ => TraceStatus::Success,
+                };
+                let tool_error_kind = result.error_code.map(tool_error_kind_name);
                 let tool_duration = millis(tool_started.elapsed());
-                tool_span.record("status", tool_status);
-                tool_span.record("error_kind", tool_error_kind);
+                tool_span.record("status", tool_status.as_str());
+                tool_span.record("error_kind", tool_error_kind.unwrap_or("none"));
                 tool_span.record("duration_ms", tool_duration);
                 tracing::debug!(
                     target: "thalion::telemetry",
                     operation = "tool_call_finished",
-                    status = %tool_status,
-                    error_kind = %tool_error_kind,
+                    status = %tool_status.as_str(),
+                    error_kind = %tool_error_kind.unwrap_or("none"),
                     duration_ms = tool_duration,
                 );
+                history.telemetry.spans.push(TraceSpan {
+                    id: Ulid::generate(),
+                    parent_id: Some(model_id),
+                    start: tool_start_ts,
+                    end: tool_end_ts,
+                    status: tool_status,
+                    error_kind: tool_error_kind,
+                    kind: TraceKind::Tool {
+                        name: tool_names
+                            .binary_search(&call.name)
+                            .ok()
+                            .filter(|_| {
+                                call.name.len() <= 96
+                                    && call.name.bytes().all(|byte| {
+                                        byte.is_ascii_alphanumeric()
+                                            || matches!(byte, b'_' | b'-' | b'.')
+                                    })
+                            })
+                            .map(|index| tool_names[index].clone()),
+                    },
+                });
                 history.messages.push(tool_message(call, result));
             }
             if let Some(stop) = stop.or_else(|| interrupt.current()) {
@@ -330,13 +373,13 @@ fn budgeted_tokens(usage: &crate::provider::Usage) -> Option<u64> {
     })
 }
 
-fn model_trace_status(result: &Result<StopReason, Stop>) -> (&'static str, &'static str) {
+fn model_trace_status(result: &Result<StopReason, Stop>) -> (TraceStatus, Option<&'static str>) {
     match result {
-        Ok(_) => ("success", "none"),
-        Err(Stop::Cancelled) => ("cancelled", "cancelled"),
-        Err(Stop::Duration) => ("error", "timeout"),
-        Err(Stop::Error(kind)) => ("error", provider_error_kind_name(*kind)),
-        Err(_) => ("error", "agent_error"),
+        Ok(_) => (TraceStatus::Success, None),
+        Err(Stop::Cancelled) => (TraceStatus::Cancelled, Some("cancelled")),
+        Err(Stop::Duration) => (TraceStatus::Error, Some("timeout")),
+        Err(Stop::Error(kind)) => (TraceStatus::Error, Some(provider_error_kind_name(*kind))),
+        Err(_) => (TraceStatus::Error, Some("agent_error")),
     }
 }
 

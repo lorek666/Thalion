@@ -7,6 +7,7 @@ use thalion_core::agent::{Agent, Approver, SessionHistory, TaskLimits, TaskReque
 use thalion_core::event::TaskFinished;
 use thalion_core::permission::DefaultPermissionService;
 use thalion_core::provider::{Provider, SelfCheckKind, SelfCheckReport};
+use thalion_core::store::{AsyncStore, StoreError};
 use thalion_core::tool::{CancelToken, CheckpointStore, ReadLedger, ToolCtx, new_tool_id};
 use thalion_providers::openai::OpenAiCompatibleProvider;
 use thalion_tools::{
@@ -51,6 +52,7 @@ pub fn open_checkpoints(workspace: &Path, home: &Path) -> anyhow::Result<Arc<Fil
 
 pub struct TaskRun<'a> {
     pub provider: &'a dyn Provider,
+    pub telemetry_store: &'a AsyncStore,
     pub registry: &'a ToolRegistry,
     pub permissions: &'a DefaultPermissionService,
     pub approver: &'a dyn Approver,
@@ -66,8 +68,8 @@ pub struct TaskRun<'a> {
 pub async fn run_task(
     task: TaskRun<'_>,
     observe: impl FnMut(&thalion_core::event::Event) + Send + 'static,
-) -> TaskFinished {
-    Agent::new(
+) -> (TaskFinished, Result<(), StoreError>) {
+    let finish = Agent::new(
         task.provider,
         task.registry,
         task.permissions,
@@ -95,7 +97,17 @@ pub async fn run_task(
         task.ctx,
         observe,
     )
-    .await
+    .await;
+    let saved = task
+        .telemetry_store
+        .append_task_telemetry(
+            task.ctx.session_id.clone(),
+            task.ctx.task_id.clone(),
+            task.ctx.workspace.clone(),
+            task.history.take_task_telemetry(),
+        )
+        .await;
+    (finish, saved)
 }
 
 pub fn new_task_id() -> String {
@@ -220,3 +232,6 @@ pub async fn connection_test(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

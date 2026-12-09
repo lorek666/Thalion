@@ -1,5 +1,8 @@
 cli:
   errors:
+    telemetry_unavailable: "The local usage and trace store could not be opened."
+    telemetry_not_saved: "The task finished, but its local usage and traces were not saved."
+    eval_telemetry_failed: "Could not verify the local telemetry privacy fixture."
     capability_storage_failed: "The local capability results could not be saved."
     base_url_required: "Set --base-url or THALION_BASE_URL."
     provider_unavailable: "Could not load the saved API key or initialize the provider."

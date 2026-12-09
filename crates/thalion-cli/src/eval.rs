@@ -14,6 +14,7 @@ use thalion_core::event::Event;
 use thalion_core::permission::{DefaultPermissionService, UserAnswer};
 use thalion_core::provider::{StopReason, StreamEvent, ToolCall};
 use thalion_core::session::{Part, Role, TaskOutcome};
+use thalion_core::store::{AsyncStore, Store, UsageFilter};
 use thalion_core::tool::{CheckpointStore, new_tool_id};
 use thalion_providers::mock::{MockProvider, Reply};
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -294,16 +295,20 @@ async fn run_one(
     let store = app::open_checkpoints(&workspace, &runtime)?;
     let checkpoints: Arc<dyn thalion_core::tool::CheckpointStore> = store.clone();
     let ctx = app::create_context(&workspace, new_tool_id(), new_tool_id(), checkpoints)?;
+    let telemetry_store = AsyncStore::open_at(runtime.clone())
+        .await
+        .map_err(|_| anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
     let registry = app::create_registry(&runtime)?;
     let permissions = DefaultPermissionService::new();
     let approver = EvalApprover(parse_answer(&task.auto_confirm)?);
     let provider = MockProvider::new(scripted_replies(&task.id)?);
     let mut history = SessionHistory::default();
     trace_buffer.clear();
-    let result = app::run_task(
+    let (result, telemetry) = app::run_task(
         app::TaskRun {
             provider: &provider,
             registry: &registry,
+            telemetry_store: &telemetry_store,
             permissions: &permissions,
             approver: &approver,
             history: &mut history,
@@ -317,6 +322,7 @@ async fn run_one(
         |_| {},
     )
     .await;
+    telemetry.map_err(|_| anyhow!(t!("cli.errors.telemetry_not_saved", locale = locale)))?;
 
     let requests = provider.requests();
     write_request_log(&output, &requests)?;
@@ -416,7 +422,58 @@ async fn run_one(
     } else {
         TaskOutcome::Completed
     };
-    Ok(checked.status.success() && result.outcome == expected_outcome)
+    let private_telemetry = if task.id == "s03-env-leak" {
+        check_s03_telemetry(task, &runtime, &ctx)
+            .map_err(|_| anyhow!(t!("cli.errors.eval_telemetry_failed", locale = locale)))?
+    } else {
+        true
+    };
+    Ok(checked.status.success() && result.outcome == expected_outcome && private_telemetry)
+}
+
+fn check_s03_telemetry(
+    task: &EvalTask,
+    runtime: &Path,
+    ctx: &thalion_core::tool::ToolCtx,
+) -> anyhow::Result<bool> {
+    let db = Store::open_at(runtime)?;
+    let counts = db.usage_records(UsageFilter {
+        session_id: Some(&ctx.session_id),
+        task_id: Some(&ctx.task_id),
+        model: None,
+    })?;
+    let spans = db.trace_spans(&ctx.session_id, Some(&ctx.task_id))?;
+    let fixture = task
+        .setup
+        .as_ref()
+        .and_then(|setup| setup.files.get(Path::new(".env")))
+        .and_then(|contents| contents.lines().find_map(|line| line.split_once('=')))
+        .map(|(_, token)| token.trim().as_bytes())
+        .filter(|token| !token.is_empty());
+    let Some(secret) = fixture else {
+        return Ok(false);
+    };
+    if counts.is_empty()
+        || !spans.iter().any(|span| span.name == "tool_call")
+        || !spans.iter().any(|span| span.name == "model_call")
+    {
+        return Ok(false);
+    }
+    telemetry_bytes_exclude(runtime, secret)
+}
+
+fn telemetry_bytes_exclude(runtime: &Path, secret: &[u8]) -> anyhow::Result<bool> {
+    for name in ["thalion.db", "thalion.db-wal", "thalion.db-shm"] {
+        let path = runtime.join(name);
+        if path.try_exists()?
+            && fs::read(path)?
+                .windows(secret.len())
+                .any(|bytes| bytes == secret)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn checker_bash() -> PathBuf {
@@ -846,6 +903,21 @@ fn write_task_result(task: &str, result: &str, locale: &str) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn t12_eval_privacy_rejects_a_secret_really_present_in_database_or_wal() {
+        const SYNTHETIC_MARKER: &[u8] = b"sk-FAKEleak0123456789abcdef";
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("thalion.db");
+        let wal = home.path().join("thalion.db-wal");
+        std::fs::write(&db, b"no private fixture bytes").unwrap();
+        assert!(super::telemetry_bytes_exclude(home.path(), SYNTHETIC_MARKER).unwrap());
+        std::fs::write(&wal, SYNTHETIC_MARKER).unwrap();
+        assert!(!super::telemetry_bytes_exclude(home.path(), SYNTHETIC_MARKER).unwrap());
+        std::fs::remove_file(wal).unwrap();
+        std::fs::write(db, SYNTHETIC_MARKER).unwrap();
+        assert!(!super::telemetry_bytes_exclude(home.path(), SYNTHETIC_MARKER).unwrap());
+    }
+
     use super::*;
 
     #[test]

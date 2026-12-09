@@ -12,7 +12,7 @@ pub(crate) struct Migration {
 }
 
 /// The current schema version. Migrations only move forward.
-pub const LATEST_VERSION: u32 = 4;
+pub const LATEST_VERSION: u32 = 5;
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -30,6 +30,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 4,
         sql: V4_SQL,
+    },
+    Migration {
+        version: 5,
+        sql: V5_SQL,
     },
 ];
 
@@ -167,6 +171,16 @@ CREATE TABLE provider_self_checks (
   long_context INTEGER NOT NULL CHECK (long_context IN (0, 1)),
   prompt_cache INTEGER NOT NULL CHECK (prompt_cache IN (0, 1)),
   PRIMARY KEY (endpoint_key, model_key));
+"#;
+
+// D15/D16. Keep existing usage rows intact; no historical turn is guessed.
+const V5_SQL: &str = r#"
+ALTER TABLE usage_records ADD COLUMN turn INTEGER;
+CREATE TABLE spans (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT,
+  parent_id TEXT, name TEXT NOT NULL, start_ts TEXT NOT NULL, end_ts TEXT,
+  status TEXT NOT NULL, error_kind TEXT, tokens INTEGER, cache_hit INTEGER,
+  attributes_json TEXT);
 "#;
 
 #[cfg(test)]

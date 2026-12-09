@@ -752,11 +752,27 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
             .events()
             .into_iter()
             .filter_map(|event| match event {
-                Event::UsageRecorded(event) => Some((event.step, event.usage.total)),
+                Event::UsageRecorded(event) => {
+                    assert!(event.estimated_input.is_some_and(|count| count > 0));
+                    Some((
+                        event.step,
+                        event.usage.total,
+                        event.usage.input,
+                        event.usage.output,
+                    ))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(usage_steps, [(1, Some(32)), (3, None)]);
+        let mut expected_usage = vec![
+            (1, Some(32), Some(70), Some(80)),
+            (2, None, None, None),
+            (3, None, Some(4), Some(3)),
+        ];
+        if limit == 40 {
+            expected_usage.push((4, None, None, None));
+        }
+        assert_eq!(usage_steps, expected_usage);
         if limit == 39 {
             assert_eq!(finish.kind, Some(TaskEndKind::Limit(LimitKind::Tokens)));
             assert!(matches!(
@@ -905,20 +921,29 @@ async fn split_usage_events_merge_reported_counts_for_one_step() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            Event::UsageRecorded(event) => Some(event.usage),
+            Event::UsageRecorded(event) => {
+                assert!(event.estimated_input.is_some_and(|count| count > 0));
+                Some((event.step, event.usage))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
         usage,
-        [Usage {
-            input: Some(100),
-            cached_input: None,
-            cache_write_input: None,
-            output: Some(20),
-            reasoning_output: None,
-            total: None,
-        }]
+        [
+            (
+                1,
+                Usage {
+                    input: Some(100),
+                    cached_input: None,
+                    cache_write_input: None,
+                    output: Some(20),
+                    reasoning_output: None,
+                    total: None,
+                }
+            ),
+            (2, Usage::default()),
+        ]
     );
 }
 
