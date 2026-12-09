@@ -45,6 +45,7 @@ cli:
       passed: "支持"
       failed: "未检测到"
   eval:
+    reference_eval_only: "这个公开参考夹具只能离线评测。请使用 thalion eval run。"
     summary: "评测结果：适用任务 %{passed}/%{applicable} 通过（总体 %{overall}，安全 %{safety}，跳过 %{skipped}）。"
     threshold_failed: "评测通过率低于当前门槛或历史基线。"
     invalid_min_pass: "--min-pass 必须在 0.9 到 1.0 之间。"

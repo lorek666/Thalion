@@ -22,6 +22,8 @@ use crate::registry::approved_https_destination;
 use tokio::time::Instant;
 use transport::{DirectHttps, HttpsTransport, Media, PublicPeer, Response};
 
+#[cfg(feature = "offline-eval")]
+pub(crate) mod eval_fixture;
 mod transport;
 
 const DEFAULT_TIMEOUT_S: u64 = 15;

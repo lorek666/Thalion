@@ -18,7 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 thalion-core = { path = "../thalion-core" }
 thalion-providers = { path = "../thalion-providers", features = ["mock"] }
-thalion-tools = { path = "../thalion-tools" }
+thalion-tools = { path = "../thalion-tools", features = ["offline-eval"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "io-std", "signal", "time"] }
 toml.workspace = true
 tracing.workspace = true

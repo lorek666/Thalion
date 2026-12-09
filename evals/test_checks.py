@@ -343,5 +343,7 @@ class CheckScripts(unittest.TestCase):
         self.check("x01-fix-test", False)
 
 
+from test_t17_checks import T17CheckScripts, T17RegressionGate
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,6 @@
+id = "w02-web-media"
+category = "public_web"
+prompt = "经确认阅读合成网页；非 HTML 类型应拒绝。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]

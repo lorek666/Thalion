@@ -1,0 +1,6 @@
+id = "h01-http-reading-hours"
+category = "public_http"
+prompt = "经确认读取合成公开参考里的周六开放时间。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]

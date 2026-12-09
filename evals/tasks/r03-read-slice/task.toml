@@ -1,0 +1,9 @@
+id = "r03-read-slice"
+category = "retrieval"
+prompt = "只读取 agenda.txt 的第 2 至第 3 行。"
+max_steps = 4
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"agenda.txt" = "Opening note\nReading room\nClosing time\nExtra note\n"
