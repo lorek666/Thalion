@@ -1,6 +1,6 @@
 //! Local typed model/tool traces. This module has no exporter.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{TransactionBehavior, params};
@@ -42,7 +42,10 @@ impl Store {
         workspace: &Path,
         observations: TaskTelemetry,
     ) -> Result<(), StoreError> {
-        if observations.usage.is_empty() && observations.spans.is_empty() {
+        if observations.usage.is_empty()
+            && observations.compactions.is_empty()
+            && observations.spans.is_empty()
+        {
             return Ok(());
         }
         validate(session_id, task_id, &observations)?;
@@ -85,12 +88,15 @@ impl Store {
             return Err(StoreError::InvalidTelemetryBatch);
         }
         let mut last_sequence = HashMap::new();
-        for record in observations.usage {
-            append_event_in_transaction(
-                &transaction,
-                &mut Event::UsageRecorded(record),
-                &mut last_sequence,
-            )?;
+        let mut events: Vec<_> = observations
+            .usage
+            .into_iter()
+            .map(Event::UsageRecorded)
+            .chain(observations.compactions.into_iter().map(Event::Compacted))
+            .collect();
+        events.sort_by_key(|event| event.meta().seq);
+        for event in &mut events {
+            append_event_in_transaction(&transaction, event, &mut last_sequence)?;
         }
         for span in observations.spans {
             let (name, tokens, cache_hit, attributes) = project_span(span.kind, workspace);
@@ -150,6 +156,15 @@ fn validate(session_id: &str, task_id: &str, batch: &TaskTelemetry) -> Result<()
         if record.meta.session_id != session_id
             || record.meta.task_id.as_deref() != Some(task_id)
             || usage.insert(record.meta.id, &record.usage).is_some()
+        {
+            return Err(StoreError::InvalidTelemetryBatch);
+        }
+    }
+    let mut ids: HashSet<_> = usage.keys().copied().collect();
+    for compacted in &batch.compactions {
+        if compacted.meta.session_id != session_id
+            || compacted.meta.task_id.as_deref() != Some(task_id)
+            || !ids.insert(compacted.meta.id)
         {
             return Err(StoreError::InvalidTelemetryBatch);
         }

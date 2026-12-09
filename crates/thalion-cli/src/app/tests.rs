@@ -260,3 +260,102 @@ fn t16_normal_cli_registers_a_distinct_bounded_web_read_schema() {
     let tokens = TokenEstimator::new().count_json(&item.schema);
     assert!((1..=256).contains(&tokens));
 }
+
+#[tokio::test]
+async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k() {
+    use thalion_core::context::tool_output::ArtifactStore;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("runtime");
+    let ws = temp.path().join("workspace");
+    std::fs::create_dir(&ws).unwrap();
+    let workspace = crate::cli::canonicalize_path(&ws).unwrap();
+    let checkpoint = open_checkpoints(&workspace, &home).unwrap();
+    let telemetry_store = AsyncStore::open_at(home.clone()).await.unwrap();
+    let ctx = create_context(
+        &workspace,
+        "hello".into(),
+        "small-fixture-session".into(),
+        checkpoint,
+    )
+    .unwrap();
+    ArtifactStore::at(&home)
+        .store(
+            &ctx.session_id,
+            "fixture-artifact",
+            "ordinary fixture content",
+            &workspace,
+        )
+        .unwrap();
+    let normal = create_registry(&home).unwrap();
+    let isolated_eval = create_eval_registry(&home).unwrap();
+    assert!(
+        isolated_eval
+            .schemas(&ctx.session_id)
+            .iter()
+            .all(|tool| !matches!(tool.name.as_str(), "http_request" | "web_read"))
+    );
+    let provider = MockProvider::new([Reply::Stream(vec![
+        Ok(StreamEvent::TextDelta("你好".into())),
+        Ok(StreamEvent::Done(StopReason::EndTurn)),
+    ])]);
+    let permissions = DefaultPermissionService::new();
+    let mut history = SessionHistory::default();
+    let (result, saved) = run_task(
+        TaskRun {
+            provider: &provider,
+            registry: &normal,
+            telemetry_store: &telemetry_store,
+            permissions: &permissions,
+            approver: &Refuse,
+            history: &mut history,
+            ctx: &ctx,
+            model: "mock",
+            user_message: "你好".into(),
+            max_steps: 1,
+            include_eval_args: false,
+            locale: "zh-CN",
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(result.outcome, TaskOutcome::Completed);
+    saved.unwrap();
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    let sent = &requests[0];
+    for name in ["read_artifact", "run_command", "http_request", "web_read"] {
+        assert!(sent.tools.iter().any(|tool| tool.name == name));
+    }
+    assert!(
+        sent.tools
+            .windows(2)
+            .all(|pair| pair[0].name < pair[1].name)
+    );
+    let estimate = TokenEstimator::new();
+    let schema: u64 = sent
+        .tools
+        .iter()
+        .map(|tool| estimate.tool_schema_tokens(tool))
+        .sum();
+    let input = estimate.estimate(sent).input();
+    assert!(
+        schema <= 4_000,
+        "D3 requires a decision before a larger catalog"
+    );
+    assert!(
+        input <= 8_000,
+        "minimal user greeting must remain below the documented input cap"
+    );
+    if std::env::var_os("THALION_TEST_CAPTURE_T14").is_some() {
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        writeln!(
+            out,
+            "T14_GREETING_REQUEST={}",
+            serde_json::to_string(&requests).unwrap()
+        )
+        .unwrap();
+        writeln!(out, "T14_GREETING_INPUT={input};SCHEMA={schema}").unwrap();
+    }
+}

@@ -7,22 +7,23 @@ use tokio::time::Instant;
 use tracing::Instrument;
 use ulid::Ulid;
 
-use crate::context::budget::TokenEstimator;
+use crate::context::compactor::MAX_CONSECUTIVE_COMPACTIONS;
 use crate::event::{
-    AssistantMessage, ErrorEvent, Event, LimitReached, SessionStarted, TaskFinished, UsageRecorded,
-    UserMessage,
+    AssistantMessage, ErrorEvent, Event, LimitReached, SessionStarted, TaskFinished, UserMessage,
 };
 use crate::permission::{PermissionService, approval_digest};
-use crate::provider::{ChatRequest, Provider, ProviderErrorKind, StopReason, ToolCall};
+use crate::provider::{Provider, ProviderErrorKind, StopReason, ToolCall};
 use crate::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
 use crate::telemetry::{TraceKind, TraceSpan, TraceStatus};
 use crate::tool::{ToolCtx, ToolErrorCode, ToolResult, is_public_reference_tool, new_tool_id};
 
+use context::{Accounting, ContextRun, Frame};
 pub use history::{SessionHistory, ToolEventSink};
-use model::{Interrupt, Response};
+use model::{Interrupt, ModelEnd, ModelMeter, Response};
 pub use signal::CtrlC;
 pub use tools::{ApprovalRequest, Approver, Dispatch, ToolDispatcher};
 
+mod context;
 mod history;
 mod model;
 mod signal;
@@ -111,108 +112,99 @@ impl<'a> Agent<'a> {
             parts: vec![Part::Text(request.user_message.clone())],
             interrupted: false,
         });
-        let mut steps = 0;
-        let mut tokens = 0u64;
+        let mut accounting = Accounting::new(&request.limits);
+        let mut context = ContextRun::new(self.provider, &request.model);
         let mut repeat = Repeat::default();
         let mut reference_only = false;
         let end = 'task: loop {
             if let Some(stop) = interrupt.current() {
                 break stop;
             }
-            if steps >= request.limits.max_steps {
-                break Stop::Steps;
+            if let Err(stop) = accounting.check() {
+                break stop;
             }
-            if tokens >= request.limits.max_tokens {
-                break Stop::Tokens;
-            }
-            steps += 1;
-            let mut response = Response::default();
-            let mut specs = if reference_only {
+            let frame = Frame {
+                task: &request,
+                ctx,
+                events: &events,
+                deadline: interrupt.deadline,
+                task_start,
+                reference_only,
+            };
+            let specs = if reference_only {
                 Vec::new()
             } else {
                 self.dispatcher.specs(&ctx.session_id)
             };
-            specs.sort_by(|left, right| left.name.cmp(&right.name));
-            let tool_names: Vec<_> = specs.iter().map(|spec| spec.name.clone()).collect();
-            let model_span = tracing::info_span!(
-                "model_call",
-                provider = %crate::telemetry::redact(self.provider.id(), &ctx.workspace),
-                model = %crate::telemetry::redact(&request.model, &ctx.workspace),
-                status = tracing::field::Empty,
-                error_kind = tracing::field::Empty,
-                duration_ms = tracing::field::Empty,
-                input_tokens = tracing::field::Empty,
-                output_tokens = tracing::field::Empty,
-                total_tokens = tracing::field::Empty,
-                cache_hit = tracing::field::Empty,
-            );
-            let chat = ChatRequest {
-                model: request.model.clone(),
-                system: request.system.clone(),
-                messages: history.messages_for_request(task_start),
-                tools: specs,
-                max_output: request.max_output,
-                cache_key: Some(ctx.session_id.clone()),
+            let (chat, estimated_input) = match context
+                .prepare(history, &frame, &mut accounting, &specs)
+                .await
+            {
+                Ok(prepared) => prepared,
+                Err(stop) => break stop,
             };
-            let estimated_input = TokenEstimator::new().estimate(&chat).input();
-            let model_start_ts = OffsetDateTime::now_utc();
-            let model_started = Instant::now();
-            let result = model::complete(self.provider, chat, &interrupt, &events, &mut response)
-                .instrument(model_span.clone())
-                .await;
-            let model_end_ts = OffsetDateTime::now_utc().max(model_start_ts);
-            let (model_status, model_error_kind) = model_trace_status(&result);
-            let model_duration = millis(model_started.elapsed());
-            model_span.record("status", model_status.as_str());
-            model_span.record("error_kind", model_error_kind.unwrap_or("none"));
-            model_span.record("duration_ms", model_duration);
-            tracing::debug!(
-                target: "thalion::telemetry",
-                operation = "model_call_finished",
-                status = %model_status.as_str(),
-                error_kind = %model_error_kind.unwrap_or("none"),
-                duration_ms = model_duration,
+            if let Some(stop) = interrupt.current() {
+                break stop;
+            }
+            let (steps, model_turn) = match accounting.foreground() {
+                Ok(numbered) => numbered,
+                Err(stop) => break stop,
+            };
+            let mut response = Response::default();
+            let tool_names: Vec<_> = chat.tools.iter().map(|spec| spec.name.clone()).collect();
+            let foreground_cancel = ctx.cancel.child();
+            let foreground_interrupt = Interrupt {
+                cancel: &foreground_cancel,
+                deadline: interrupt.deadline,
+            };
+            let (meter, mut result, ended) = match context
+                .alongside(
+                    history,
+                    &frame,
+                    &mut accounting,
+                    &foreground_cancel,
+                    async {
+                        let meter = ModelMeter::new(
+                            self.provider,
+                            &request.model,
+                            ctx,
+                            model_turn,
+                            estimated_input,
+                        );
+                        let result = model::complete(
+                            self.provider,
+                            chat,
+                            &foreground_interrupt,
+                            &events,
+                            &mut response,
+                        )
+                        .instrument(meter.span.clone())
+                        .await;
+                        (meter, result, ModelEnd::now())
+                    },
+                )
+                .await
+            {
+                Ok(observed) => observed,
+                Err(stop) => break stop,
+            };
+            if matches!(result, Err(Stop::Cancelled))
+                && accounting.tokens >= request.limits.max_tokens
+                && interrupt.current().is_none()
+            {
+                result = Err(Stop::Tokens);
+            }
+            let model = meter.finish(
+                history,
+                &events,
+                &result,
+                response.usage.take().unwrap_or_default(),
+                ended,
             );
-            let usage = response.usage.take().unwrap_or_default();
-            if let Some(input) = usage.input {
-                model_span.record("input_tokens", input);
-            }
-            if let Some(output) = usage.output {
-                model_span.record("output_tokens", output);
-            }
-            if let Some(total) = budgeted_tokens(&usage) {
-                model_span.record("total_tokens", total);
-                tokens = tokens.saturating_add(total);
-            }
-            if let Some(cached_input) = usage.cached_input {
-                model_span.record("cache_hit", cached_input > 0);
-            }
-            let usage_event = events.emit(|meta| {
-                Event::UsageRecorded(UsageRecorded {
-                    step: steps,
-                    provider: crate::telemetry::redact(self.provider.id(), &ctx.workspace),
-                    model: crate::telemetry::redact(&request.model, &ctx.workspace),
-                    usage: usage.clone(),
-                    estimated_input: Some(estimated_input),
-                    meta,
-                })
-            });
-            let model_id = usage_event.meta().id;
-            if let Event::UsageRecorded(record) = usage_event {
-                history.telemetry.usage.push(record);
-            }
-            history.telemetry.spans.push(TraceSpan {
-                id: model_id,
-                parent_id: None,
-                start: model_start_ts,
-                end: model_end_ts,
-                status: model_status,
-                error_kind: model_error_kind,
-                kind: TraceKind::Model {
-                    usage,
-                    cache_accounting: self.provider.cache_input_accounting(),
-                },
-            });
+            accounting.observe(model.tokens);
+            context.stop_pending(history, &frame, &mut accounting).await;
+            let model_id = model.id;
+            let model_span = model.span;
             let mut calls = response.calls();
             let refused_summary_call = reference_only && !calls.is_empty();
             if refused_summary_call {
@@ -262,7 +254,7 @@ impl<'a> Agent<'a> {
                 .err()
                 .copied()
                 .or_else(|| interrupt.current())
-                .or((tokens >= request.limits.max_tokens).then_some(Stop::Tokens));
+                .or((accounting.tokens >= request.limits.max_tokens).then_some(Stop::Tokens));
             if stop.is_none()
                 && matches!(result, Ok(StopReason::ContentFilter | StopReason::Other(_)))
             {
@@ -317,6 +309,7 @@ impl<'a> Agent<'a> {
                 // remote text never authorizes another tool, even if proposed.
                 if is_public_reference_tool(&call.name) {
                     reference_only = true;
+                    context.discard(history, &frame, &mut accounting).await;
                 }
                 let tool_end_ts = OffsetDateTime::now_utc().max(tool_start_ts);
                 let tool_status = match result.error_code {
@@ -373,8 +366,28 @@ impl<'a> Agent<'a> {
                 };
             }
         };
+        let final_frame = Frame {
+            task: &request,
+            ctx,
+            events: &events,
+            deadline: interrupt.deadline,
+            task_start,
+            reference_only,
+        };
+        if matches!(end, Stop::Completed) && interrupt.current().is_none() && !reference_only {
+            context.install_ready_at_end(
+                history,
+                &final_frame,
+                &self.dispatcher.specs(&ctx.session_id),
+            );
+        }
+        context
+            .discard(history, &final_frame, &mut accounting)
+            .await;
         let elapsed = millis(start.elapsed());
-        let (outcome, kind) = end.record(&events, &request.limits, steps, tokens, elapsed);
+        let steps = accounting.steps;
+        let (outcome, kind) =
+            end.record(&events, &request.limits, steps, accounting.tokens, elapsed);
         if let Some(TaskEndKind::Limit(limit)) = kind {
             // Make the controller's stop reason available to the next model turn
             // without spending another request after the task has reached its limit.
@@ -500,6 +513,7 @@ enum Stop {
     Duration,
     Tokens,
     Repeated,
+    Compactions,
     Error(ProviderErrorKind),
 }
 
@@ -549,6 +563,11 @@ impl Stop {
             Self::Duration => (LimitKind::Duration, elapsed, millis(limits.max_duration)),
             Self::Tokens => (LimitKind::Tokens, tokens, limits.max_tokens),
             Self::Repeated => (LimitKind::RepeatedCalls, 3, 3),
+            Self::Compactions => (
+                LimitKind::CompactionExhausted,
+                u64::from(MAX_CONSECUTIVE_COMPACTIONS),
+                u64::from(MAX_CONSECUTIVE_COMPACTIONS),
+            ),
         };
         events.emit(|meta| {
             Event::LimitReached(LimitReached {

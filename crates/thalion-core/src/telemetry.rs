@@ -8,13 +8,14 @@ use regex::{Captures, Regex};
 use time::OffsetDateTime;
 use ulid::Ulid;
 
-use crate::event::UsageRecorded;
+use crate::event::{Compacted, UsageRecorded};
 use crate::provider::{CacheInputAccounting, Usage};
 
 /// Completed observations for the task currently run by the caller.
 #[derive(Default)]
 pub struct TaskTelemetry {
     pub(crate) usage: Vec<UsageRecorded>,
+    pub(crate) compactions: Vec<Compacted>,
     pub(crate) spans: Vec<TraceSpan>,
 }
 

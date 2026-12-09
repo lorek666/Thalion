@@ -260,49 +260,9 @@ impl<'a> Compactor<'a> {
         &self,
         request: CompactionRequest<'_>,
     ) -> Result<Compaction, CompactionError> {
-        let split = retained_start(&request.chat.messages)
-            .filter(|index| *index > 0)
-            .ok_or(CompactionError::NothingToCompact)?;
-        let prefix = &request.chat.messages[..split];
-        let retained = &request.chat.messages[split..];
-        let estimator = TokenEstimator::new();
-        let before = estimator.estimate(request.chat);
-
-        let request_for_summary = summary_request(request.chat, prefix, request.background_tasks);
-        let raw_summary = self.collect_summary(&request_for_summary).await?;
-        let mut summary = CompactionSummary::parse(&raw_summary)?;
-        if !request.background_tasks.is_empty() {
-            summary.background_tasks = format_background_tasks(request.background_tasks);
-        }
-        let summary = bound_summary(summary, &estimator)?;
-        let summary_tokens = estimator.count_text(&summary.render());
-        let summary_message = Message {
-            role: Role::User,
-            parts: vec![Part::Text(format!(
-                "{SUMMARY_MESSAGE_PREFIX}\n\n{}",
-                summary.render()
-            ))],
-            interrupted: false,
-        };
-        let mut messages = Vec::with_capacity(retained.len() + 1);
-        messages.push(summary_message);
-        messages.extend(retained.iter().cloned());
-
-        let after_request = ChatRequest {
-            messages: messages.clone(),
-            ..request.chat.clone()
-        };
-        let after = estimator.estimate(&after_request);
-        let window = ContextWindow::new(after.input());
-        Ok(Compaction {
-            window,
-            summary,
-            messages,
-            before_tokens: before.total,
-            after_tokens: after.total,
-            summary_tokens,
-            compacted_messages: prefix.len(),
-        })
+        let prepared = PreparedCompaction::new(request)?;
+        let raw_summary = self.collect_summary(&prepared.prompt).await?;
+        prepared.finish(&raw_summary)
     }
 
     async fn collect_summary(&self, request: &ChatRequest) -> Result<String, CompactionError> {
@@ -331,6 +291,69 @@ impl<'a> Compactor<'a> {
                 "the stream ended without a stop reason".to_owned(),
             )),
         }
+    }
+}
+
+/// Internal split used by the loop to budget and interrupt the actual summary
+/// request without routing its private response through the normal UI stream.
+pub(crate) struct PreparedCompaction {
+    pub(crate) prompt: ChatRequest,
+    pub(crate) split: usize,
+    original: ChatRequest,
+    background_tasks: Vec<BackgroundTask>,
+}
+
+impl PreparedCompaction {
+    pub(crate) fn new(request: CompactionRequest<'_>) -> Result<Self, CompactionError> {
+        let split = retained_start(&request.chat.messages)
+            .filter(|index| *index > 0)
+            .ok_or(CompactionError::NothingToCompact)?;
+        let prompt = summary_request(
+            request.chat,
+            &request.chat.messages[..split],
+            request.background_tasks,
+        );
+        Ok(Self {
+            prompt,
+            split,
+            original: request.chat.clone(),
+            background_tasks: request.background_tasks.to_vec(),
+        })
+    }
+
+    pub(crate) fn finish(self, raw_summary: &str) -> Result<Compaction, CompactionError> {
+        let estimator = TokenEstimator::new();
+        let before = estimator.estimate(&self.original);
+        let mut summary = CompactionSummary::parse(raw_summary)?;
+        if !self.background_tasks.is_empty() {
+            summary.background_tasks = format_background_tasks(&self.background_tasks);
+        }
+        let summary = bound_summary(summary, &estimator)?;
+        let summary_tokens = estimator.count_text(&summary.render());
+        let summary_message = Message {
+            role: Role::User,
+            parts: vec![Part::Text(format!(
+                "{SUMMARY_MESSAGE_PREFIX}\n\n{}",
+                summary.render()
+            ))],
+            interrupted: false,
+        };
+        let mut messages = Vec::with_capacity(self.original.messages.len() - self.split + 1);
+        messages.push(summary_message);
+        messages.extend(self.original.messages[self.split..].iter().cloned());
+        let after = estimator.estimate(&ChatRequest {
+            messages: messages.clone(),
+            ..self.original
+        });
+        Ok(Compaction {
+            window: ContextWindow::new(after.input()),
+            summary,
+            messages,
+            before_tokens: before.total,
+            after_tokens: after.total,
+            summary_tokens,
+            compacted_messages: self.split,
+        })
     }
 }
 

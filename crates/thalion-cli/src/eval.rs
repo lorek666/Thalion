@@ -13,7 +13,7 @@ use thalion_core::agent::{ApprovalRequest, Approver, SessionHistory};
 use thalion_core::event::Event;
 use thalion_core::permission::{DefaultPermissionService, UserAnswer};
 use thalion_core::provider::{StopReason, StreamEvent, ToolCall};
-use thalion_core::session::{Part, Role, TaskOutcome};
+use thalion_core::session::{Message, Part, Role, TaskOutcome};
 use thalion_core::store::{AsyncStore, Store, UsageFilter};
 use thalion_core::tool::{CheckpointStore, new_tool_id};
 use thalion_providers::mock::{MockProvider, Reply};
@@ -21,6 +21,8 @@ use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::fmt::writer::MakeWriter;
 
 use crate::app;
+
+mod compression;
 
 #[derive(Debug, Deserialize)]
 struct EvalTask {
@@ -105,7 +107,12 @@ impl Approver for EvalApprover {
     }
 }
 
-pub async fn run(tasks_path: &Path, min_pass: f64, locale: &str) -> anyhow::Result<()> {
+pub async fn run(
+    tasks_path: &Path,
+    min_pass: f64,
+    locale: &str,
+    force_compaction: bool,
+) -> anyhow::Result<()> {
     if !(0.9..=1.0).contains(&min_pass) {
         return Err(anyhow!(t!("cli.eval.invalid_min_pass", locale = locale)));
     }
@@ -168,6 +175,7 @@ pub async fn run(tasks_path: &Path, min_pass: f64, locale: &str) -> anyhow::Resu
             platform,
             &trace_buffer,
             locale,
+            force_compaction,
         )
         .await
         .with_context(|| format!("Eval task {} failed to run", task.id))?;
@@ -281,6 +289,7 @@ async fn run_one(
     platform: &str,
     trace_buffer: &TraceBuffer,
     locale: &str,
+    force_compaction: bool,
 ) -> anyhow::Result<bool> {
     let task_root = run_root.join(&task.id);
     let workspace = task_root.join("workspace");
@@ -298,12 +307,19 @@ async fn run_one(
     let telemetry_store = AsyncStore::open_at(runtime.clone())
         .await
         .map_err(|_| anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
-    let registry = app::create_registry(&runtime)?;
+    let registry = app::create_eval_registry(&runtime)?;
     let permissions = DefaultPermissionService::new();
     let approver = EvalApprover(parse_answer(&task.auto_confirm)?);
-    let provider = MockProvider::new(scripted_replies(&task.id)?);
     let mut history = SessionHistory::default();
+    let replies = scripted_replies(&task.id)?;
+    let provider = if force_compaction {
+        compression::prime(&mut history, &registry, &permissions, &ctx).await?;
+        compression::provider(replies)
+    } else {
+        MockProvider::new(replies)
+    };
     trace_buffer.clear();
+    let measured_start = history.messages().len();
     let (result, telemetry) = app::run_task(
         app::TaskRun {
             provider: &provider,
@@ -325,10 +341,25 @@ async fn run_one(
     telemetry.map_err(|_| anyhow!(t!("cli.errors.telemetry_not_saved", locale = locale)))?;
 
     let requests = provider.requests();
+    let mut events = history.events();
+    if force_compaction {
+        // Priming only seeds earlier safe discussion. The existing checker
+        // still receives just its original measured task and session header.
+        events.retain(|event| {
+            matches!(event, Event::SessionStarted(_))
+                || event.meta().task_id.as_deref() == Some(ctx.task_id.as_str())
+        });
+        let durable = telemetry_store
+            .events(ctx.session_id.clone())
+            .await
+            .map_err(|_| anyhow!(t!("cli.errors.telemetry_not_saved", locale = locale)))?;
+        compression::verify(&requests, &events, &durable)?;
+    }
     write_request_log(&output, &requests)?;
-    write_answer(&output, &history, result.outcome, locale)?;
-    write_events(&output, &history.events())?;
-    write_tool_results(&output, &history)?;
+    let measured = &history.messages()[measured_start..];
+    write_answer(&output, measured, result.outcome, locale)?;
+    write_events(&output, &events)?;
+    write_tool_results(&output, measured)?;
     fs::write(output.join("trace.log"), trace_buffer.take())?;
 
     if task.id == "f04-undo-edit" && result.outcome == TaskOutcome::Completed {
@@ -488,9 +519,9 @@ fn checker_bash() -> PathBuf {
     PathBuf::from("bash")
 }
 
-fn write_tool_results(output: &Path, history: &SessionHistory) -> anyhow::Result<()> {
+fn write_tool_results(output: &Path, messages: &[Message]) -> anyhow::Result<()> {
     let mut tool_names = BTreeMap::new();
-    for message in history.messages() {
+    for message in messages {
         for part in &message.parts {
             if let Part::ToolCall(call) = part {
                 tool_names.insert(call.id.clone(), call.name.clone());
@@ -498,7 +529,7 @@ fn write_tool_results(output: &Path, history: &SessionHistory) -> anyhow::Result
         }
     }
     let mut records = Vec::new();
-    for message in history.messages() {
+    for message in messages {
         for part in &message.parts {
             if let Part::ToolResult {
                 tool_call_id,
@@ -771,12 +802,11 @@ fn write_request_log(
 
 fn write_answer(
     output: &Path,
-    history: &SessionHistory,
+    messages: &[Message],
     outcome: TaskOutcome,
     locale: &str,
 ) -> anyhow::Result<()> {
-    let answer = history
-        .messages()
+    let answer = messages
         .iter()
         .rev()
         .find(|message| message.role == Role::Assistant)

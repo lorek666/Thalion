@@ -18,6 +18,8 @@ cli:
     no_answer: "任务结束，但没有收到最终答复。"
     completed: "已完成"
     limit_reached: "已达到任务上限并停止"
+    compaction_exhausted: "压缩三次后上下文仍然太长，已停止。请缩短请求或开启新对话"
+    context_too_large: "上下文超过此模型能处理的范围，请缩短请求或开启新对话"
     cancelled: "已停止"
     truncated: "答复已截断"
     failed: "任务失败"
