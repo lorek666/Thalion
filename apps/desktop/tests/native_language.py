@@ -7,11 +7,32 @@ from pathlib import Path
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
+
+
+def verify_windows_manifest(binary, profile):
+    kit = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits" / "10" / "bin"
+    tools = sorted(kit.glob("10.*/x64/mt.exe"), reverse=True)
+    if not tools:
+        raise RuntimeError("the Windows SDK manifest tool is required for this build check")
+    manifest = profile / "embedded.manifest"
+    subprocess.run([tools[0], "-nologo", f"-inputresource:{binary};#1", f"-out:{manifest}"],
+                   check=True, timeout=30)
+    identities = ElementTree.parse(manifest).findall(".//{urn:schemas-microsoft-com:asm.v1}dependentAssembly/{urn:schemas-microsoft-com:asm.v1}assemblyIdentity")
+    if not any(item.get("name") == "Microsoft.Windows.Common-Controls"
+               and item.get("version") == "6.0.0.0"
+               and item.get("publicKeyToken") == "6595b64144ccf1df" for item in identities):
+        raise RuntimeError("executable lacks the native dialog's Common Controls v6 dependency")
 
 
 def check(binary, focus_window):
     with TemporaryDirectory(prefix="thalion-language-") as temporary:
         profile = Path(temporary).resolve()
+        if os.name == "nt":
+            verify_windows_manifest(binary, profile)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                verify_windows_manifest(binary.parent.parent / "thalion-desktop.exe", profile)
+                print("Windows product and probe: embedded Common Controls v6 verified.", flush=True)
         (profile / ".thalion-language-smoke").write_bytes(b"temporary-language-probe-v1\n")
         env = dict(os.environ, THALION_SMOKE_HOME=str(profile), THALION_HOME=str(profile))
 
