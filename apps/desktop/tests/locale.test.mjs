@@ -20,9 +20,18 @@ test('both desktop catalogs have matching complete sets',()=>{
   assert.equal(isCompleteCatalog(zh),true);
   const modelKeys = Object.keys(en).filter(key => /^(onboarding\.(model|preset|feature|fallback)|errors\.model)\./u.test(key));
   const folderKeys = Object.keys(en).filter(key => /^(onboarding|errors)\.folder\./u.test(key));
-  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length,19);
+  const chatKeys = Object.keys(en).filter(key => /^(onboarding|errors)\.chat\./u.test(key));
+  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length,19);
+  assert.equal(chatKeys.length,60);
   assert.equal(folderKeys.length,12);
   assert.equal(modelKeys.length,57);
+});
+test('task receipts interpolate localized counts without inventing missing usage', async () => {
+  const display = buildLocaleDisplay(async () => zh);
+  await display.ready;
+  await display.loadChinese();
+  assert.equal(display.text('en','onboarding.chat.step',{step:2}),'Model step 2');
+  assert.equal(display.text('zh-CN','onboarding.chat.restored',{amount:5}),'本次已恢复的文件数：5。');
 });
 test('English exists before Chinese is loaded; Chinese uses the complete catalog',async()=>{let calls=0;const l=buildLocaleDisplay(async()=>{calls++;return zh;});await l.ready;assert.equal(calls,0);assert.equal(l.text('en','onboarding.language.title'),'Choose your language');assert.equal(await l.loadChinese(),true);assert.equal(l.text('zh-CN','onboarding.language.title'),'选择界面语言');assert.equal(l.text('zh-CN','onboarding.language.sessionOnly'),zh['onboarding.language.sessionOnly']);assert.equal(calls,1);});
 test('partial Chinese bundles cannot replace English and can be retried',async()=>{let calls=0;const l=buildLocaleDisplay(async()=>++calls===1?{...zh,'common.app.name':''}:zh);await l.ready;assert.equal(await l.loadChinese(),false);assert.equal(l.text('en','common.app.name'),'Thalion');assert.equal(l.text('zh-CN','onboarding.language.title'),'Choose your language');assert.equal(await l.loadChinese(),true);assert.equal(l.text('zh-CN','onboarding.language.title'),'选择界面语言');});
