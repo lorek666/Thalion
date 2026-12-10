@@ -111,7 +111,7 @@ jobs:
             node ./node_modules/vite/bin/vite.js build
             test -s dist/index.html
           )
-          git diff --exit-code -- pnpm-lock.yaml Cargo.lock
+          git -c safe.directory="${GITHUB_WORKSPACE:-$PWD}" diff --exit-code HEAD -- pnpm-lock.yaml Cargo.lock
       - run: cargo fmt --all --check
       - run: cargo build --workspace --all-targets --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
