@@ -1,0 +1,88 @@
+
+:root {
+  color-scheme: light;
+  --frame: #e7eeec;
+  --surface: #fbfcf9;
+  --ink: #172e31;
+  --quiet: #465c5e;
+  --line: #b8c9c3;
+  --accent: #006b5b;
+  --ink-on-accent: #ffffff;
+  --selected: #e4f2eb;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 2rem clamp(14px, 4vw, 56px);
+  background: var(--frame);
+  color: var(--ink);
+  font-family: "Avenir Next", "PingFang SC", system-ui, sans-serif;
+  font-size: 16px;
+}
+.shell {
+  width: min(100%, 630px);
+  min-height: 460px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--surface);
+  border: 1px solid #a9bdb6;
+  border-radius: 14px;
+  overflow: hidden;
+}
+.panel {
+  padding: clamp(25px, 5vw, 61px) clamp(21px, 5vw, 61px) clamp(22px, 4vw, 36px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+}
+.content { max-width: 35rem; min-width: 0; }
+h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); line-height: 1.16; margin: 0 0 .65rem; letter-spacing: -.026em; }
+p { margin: 0; color: var(--quiet); line-height: 1.52; font-size: .98rem; max-width: 43ch; }
+fieldset { border: 0; margin: 1.7rem 0 0; padding: 0; min-inline-size: 0; }
+legend { margin-bottom: .42rem; padding: 0; font-size: .82rem; font-weight: 700; color: var(--quiet); }
+.options { display: grid; gap: .51rem; }
+.option { position: relative; }
+.option input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
+.option label {
+  min-height: 48px;
+  padding: .5rem .75rem;
+  display: flex;
+  gap: .68rem;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+  font-weight: 610;
+}
+.option input:checked + label { background: var(--selected); border-color: var(--accent); }
+.option label:hover { border-color: var(--accent); }
+.dot { width: 15px; height: 15px; border: 1.5px solid var(--quiet); border-radius: 50%; }
+.option input:checked + label .dot { border: 4px solid var(--accent); }
+.option input:focus-visible + label,
+button:focus-visible,
+#done-title:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+.notice { min-height: 1.27rem; margin-top: .52rem; font-size: .83rem; }
+.actions { display: flex; justify-content: flex-end; }
+button {
+  min-height: 44px; min-width: 105px;
+  background: var(--accent); color: var(--ink-on-accent); border: 1px solid var(--accent);
+  border-radius: 7px; padding: .52rem 1.08rem; font: inherit; font-weight: 700; cursor: pointer;
+}
+button:disabled { cursor: default; opacity: .64; }
+button.secondary { background: var(--surface); color: var(--accent); }
+@media (max-width: 580px) {
+  body { align-items: start; padding-block: max(13px, env(safe-area-inset-top)); }
+  .shell { display: block; min-height: 0; }
+  .panel { min-height: 350px; }
+}
+@media (forced-colors: active) {
+  .option input:checked + label, .option input:checked + label .dot { border-color: Highlight; }
+  .option input:focus-visible + label, button:focus-visible { outline-color: Highlight; }
+}
+
+.boundary { font-size: .8rem; color: var(--quiet); }

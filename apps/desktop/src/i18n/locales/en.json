@@ -1,0 +1,18 @@
+{
+  "common.actions.continue": "Continue",
+  "common.language.chinese": "Simplified Chinese",
+  "common.language.english": "English",
+  "onboarding.language.title": "Choose your language",
+  "onboarding.language.description": "Choose the language you want to use in Thalion.",
+  "onboarding.language.loading": "Preparing the selected language.",
+  "onboarding.language.fallback": "That language couldn’t load. English is shown for now.",
+  "settings.language.title": "App language",
+  "common.actions.back": "Back",
+  "common.app.name": "Thalion",
+  "errors.language.storage": "We couldn’t save the language choice. Try saving it again.",
+  "onboarding.language.sessionOnly": "This choice is remembered only while Thalion is open.",
+  "onboarding.language.saving": "Saving your language choice…",
+  "onboarding.language.retrySave": "Retry saving",
+  "onboarding.language.completeTitle": "Language is ready",
+  "onboarding.language.completeDescription": "You can go back to change your choice."
+}
