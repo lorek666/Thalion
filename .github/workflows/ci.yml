@@ -145,6 +145,15 @@ jobs:
           else
             python3 apps/desktop/tests/native_language.py target/debug/examples/native-language-smoke
           fi
+      - name: Verify model onboarding against a private loopback fixture
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python apps/desktop/tests/native_model.py target/debug/examples/native-language-smoke.exe --publish-on-disposable-runner
+          else
+            python3 apps/desktop/tests/native_model.py target/debug/examples/native-language-smoke --publish-on-disposable-runner
+          fi
 
   deny:
     runs-on: ubuntu-latest
