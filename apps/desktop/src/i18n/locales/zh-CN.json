@@ -1,0 +1,18 @@
+{
+  "common.actions.continue": "继续",
+  "common.language.chinese": "简体中文",
+  "common.language.english": "英语",
+  "onboarding.language.title": "选择界面语言",
+  "onboarding.language.description": "选择你想在泰然中使用的语言。",
+  "onboarding.language.loading": "正在准备所选语言。",
+  "onboarding.language.fallback": "未能加载所选语言，暂用英语显示。",
+  "settings.language.title": "应用语言",
+  "common.actions.back": "返回",
+  "common.app.name": "泰然",
+  "errors.language.storage": "无法保存所选语言。请重试保存。",
+  "onboarding.language.sessionOnly": "关闭泰然后，不会保留本次语言选择。",
+  "onboarding.language.saving": "正在保存所选语言…",
+  "onboarding.language.retrySave": "重试保存",
+  "onboarding.language.completeTitle": "已设置界面语言",
+  "onboarding.language.completeDescription": "可以返回更改语言选择。"
+}

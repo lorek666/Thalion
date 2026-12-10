@@ -1,0 +1,12 @@
+{
+  "productName": "Thalion",
+  "version": "0.0.0",
+  "identifier": "com.thalion.language-host",
+  "build": { "frontendDist": "../dist" },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [{ "label": "main", "create": false, "title": "", "width": 800, "height": 620, "minWidth": 400, "minHeight": 460, "incognito": true }],
+    "security": { "capabilities": [], "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'" }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+}

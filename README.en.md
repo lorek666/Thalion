@@ -53,6 +53,20 @@ Check the counts of restored files and conflicts. Conflicting files are not over
 
 Enter a new message when prompted. Thalion restores recent, verified, completed conversation text only; it neither replays tools nor carries forward approvals. If there is no matching history, omit `--resume` to start a new chat. To select the interface language explicitly, add `--locale en` or `--locale zh-CN`.
 
+## Try the desktop language step from source
+
+The desktop window lets you choose English or Simplified Chinese, continue, and go back. It remembers the choice only while the app is open. It does not contact a model or access a workspace folder. This is not an installer.
+
+With the repository's pinned Rust, Node and pnpm versions on your development machine, run these commands from the repository root:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+pnpm -C apps/desktop build
+cargo run --locked -p thalion-desktop
+```
+
+Building the entire Rust workspace also requires building those frontend assets first. A CLI-only build does not.
+
 ## Contributing
 See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security issues privately as described in [SECURITY.md](SECURITY.md).
 

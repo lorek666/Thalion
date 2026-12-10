@@ -53,6 +53,20 @@ cargo build --locked -p thalion-cli --bins
 
 看到提示后输入一条新消息。泰然只恢复能核实的近期已完成对话文本，不会重跑工具或沿用上次的批准。如果找不到匹配记录，去掉 `--resume` 可开始新对话。需要切换界面语言时，加 `--locale zh-CN` 或 `--locale en`。
 
+## 从源码试用桌面语言选择
+
+目前桌面窗口只支持选择中英文、继续和返回。本次选择只在应用打开期间保留；不会访问模型或你的工作文件夹，也不是安装包。
+
+开发机需要仓库固定版本的 Rust、Node 和 pnpm。在仓库根目录运行：
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+pnpm -C apps/desktop build
+cargo run --locked -p thalion-desktop
+```
+
+完整 Rust 工作区构建也需要先生成上述前端资源。只试用命令行时不需要这一步。
+
 ## 参与贡献
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 

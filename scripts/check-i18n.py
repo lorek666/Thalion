@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check that the Rust CLI locale files have the same translation keys."""
+"""Check that each CLI and desktop catalog has the same keys in both languages."""
 
+import json
 from pathlib import Path
 
 
@@ -30,17 +31,36 @@ def load_keys(path):
     return keys
 
 
-def main():
-    english = load_keys(LOCALES / "en.yml")
-    chinese = load_keys(LOCALES / "zh-CN.yml")
+def desktop_keys(path):
+    def catalog(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result or not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{path}: duplicate key or invalid translation: {key}")
+            result[key] = value
+        return result
+
+    entries = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=catalog)
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError(f"{path}: expected a nonempty translation catalog")
+    return set(entries)
+
+
+def check_pair(label, english, chinese):
     if english != chinese:
         missing_english = sorted(chinese - english)
         missing_chinese = sorted(english - chinese)
         raise SystemExit(
-            "i18n key mismatch: "
+            f"{label} key mismatch: "
             f"missing in en={missing_english}, missing in zh-CN={missing_chinese}"
         )
-    print(f"i18n keys match: {len(english)} in zh-CN and en")
+    print(f"{label} keys match: {len(english)} in zh-CN and en")
+
+
+def main():
+    desktop = ROOT / "apps" / "desktop" / "src" / "i18n" / "locales"
+    check_pair("i18n", load_keys(LOCALES / "en.yml"), load_keys(LOCALES / "zh-CN.yml"))
+    check_pair("desktop i18n", desktop_keys(desktop / "en.json"), desktop_keys(desktop / "zh-CN.json"))
 
 
 if __name__ == "__main__":
