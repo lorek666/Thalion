@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Seek, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use cap_fs_ext::{DirExt, MetadataExt};
 use cap_std::ambient_authority;
@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use thalion_core::permission::{is_sensitive_path, normalize_path};
 use thalion_core::store::Store;
 use thalion_core::tool::{
-    CheckpointError, CheckpointOp, CheckpointStore, Effect, EffectState, FileSnapshot, Intent,
-    UndoReport, new_tool_id, snapshot_reader,
+    CancelToken, CheckpointError, CheckpointOp, CheckpointStore, Effect, EffectState, FileSnapshot,
+    Intent, ReadLedger, ToolCtx, UndoReport, new_tool_id, snapshot_reader,
 };
 
 use super::{WorkspaceFs, modified_time};
@@ -223,6 +223,15 @@ impl FileCheckpointStore {
         }
         let workspace = normalize_path(workspace, workspace)
             .ok_or_else(|| denied("invalid checkpoint workspace"))?;
+        let workspace_dir = Dir::open_ambient_dir(&workspace, ambient_authority())?;
+        Self::open_bound(home, workspace, workspace_dir)
+    }
+
+    pub(crate) fn open_bound(
+        home: &Path,
+        workspace: PathBuf,
+        workspace_dir: Dir,
+    ) -> Result<Self, CheckpointError> {
         let canonical_home =
             normalize_path(home, home).ok_or_else(|| denied("invalid checkpoint home"))?;
         if canonical_home.starts_with(&workspace)
@@ -243,7 +252,6 @@ impl FileCheckpointStore {
         .into_std();
         lock.try_lock().map_err(io::Error::from)?;
         let lock = CheckpointLock(lock);
-        let workspace_dir = Dir::open_ambient_dir(&workspace, ambient_authority())?;
         let mut store = Self {
             workspace,
             workspace_dir,
@@ -256,6 +264,24 @@ impl FileCheckpointStore {
         store.recovered = store.recover()?;
         store.prune(std::time::SystemTime::now(), None)?;
         Ok(store)
+    }
+
+    /// Start a new task with the same directory handle used for its recovery points.
+    pub fn task_context(
+        self: &Arc<Self>,
+        session_id: String,
+        task_id: String,
+    ) -> io::Result<ToolCtx> {
+        crate::workspace::same_directory(&self.workspace_dir, &self.workspace)?;
+        Ok(ToolCtx {
+            session_id,
+            task_id,
+            workspace: self.workspace.clone(),
+            workspace_dir: Arc::new(self.workspace_dir.try_clone()?),
+            cancel: CancelToken::new(),
+            ledger: Arc::new(ReadLedger::default()),
+            checkpoints: self.clone(),
+        })
     }
 
     /// Use THALION_HOME when set, or the standard user's `.thalion` directory.

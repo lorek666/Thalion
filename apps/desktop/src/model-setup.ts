@@ -46,6 +46,7 @@ export function createModelSetup(invoke: ModelInvoke, notify: (view: ModelView) 
       suggestions:[],partial:false,checks:null,error:null});
   };
   return {
+    confirmedSession() { return !disposed && state.stage === 'saved' ? session : null; },
     async open() {
       if (disposed || state.stage === 'saving') return;
       const init = ++mount;

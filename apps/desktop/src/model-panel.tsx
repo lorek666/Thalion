@@ -5,15 +5,16 @@ import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
 import {isMessageKey, type MessageKey} from './locale-display.ts';
 import {createModelSetup, initialModelView} from './model-setup.ts';
 import {checkKinds} from './model-wire.ts';
+import {FolderStep} from './folder-panel.tsx';
 
 export function ModelStep({locale, back}: {locale: UiLocale; back: () => void}) {
   const [view, setView] = useState(initialModelView);
+  const [folderSession,setFolderSession] = useState<number | null>(null);
   const editor = useRef<ReturnType<typeof createModelSetup> | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const keyField = useRef<HTMLInputElement>(null);
   const savedTitle = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
-    title.current?.focus();
     const controller = createModelSetup(invoke, setView);
     editor.current = controller;
     void controller.open();
@@ -33,6 +34,16 @@ export function ModelStep({locale, back}: {locale: UiLocale; back: () => void}) 
   const connected = ['models','checking','review','saving'].includes(stage);
   const saving = stage === 'saving';
   const custom = view.presets.find(preset => preset.id === view.preset)?.custom_endpoint;
+
+  useLayoutEffect(() => {
+    if (folderSession === null) title.current?.focus();
+  }, [folderSession]);
+  if (folderSession !== null) {
+    return <FolderStep locale={locale} session={folderSession} back={() => {
+      setFolderSession(null);
+      void editor.current?.open();
+    }} />;
+  }
 
   return <section className="panel model-panel" aria-labelledby="done-title">
     <div className="content">
@@ -107,8 +118,10 @@ export function ModelStep({locale, back}: {locale: UiLocale; back: () => void}) 
       <button type="button" id="back" className="secondary" disabled={saving} onClick={back}>{text('common.actions.back')}</button>
       {(stage === 'review' || saving) && <button type="button" id="model-save" disabled={saving}
         onClick={() => void editor.current?.save()}>{text(saving ? 'onboarding.model.saving' : 'onboarding.model.save')}</button>}
-      {(stage === 'unavailable' || stage === 'saved') && <button type="button" id="model-reopen"
+      {(stage === 'unavailable' || stage === 'saved') && <button type="button" id="model-reopen" className={stage === 'saved' ? 'secondary' : undefined}
         onClick={() => { title.current?.focus(); void editor.current?.open(); }}>{text('onboarding.model.reopen')}</button>}
+      {stage === 'saved' && <button type="button" id="folder-next"
+        onClick={() => setFolderSession(editor.current?.confirmedSession() ?? null)}>{text('onboarding.folder.next')}</button>}
     </footer>
   </section>;
 }

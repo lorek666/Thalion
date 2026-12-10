@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createFolderPicker} from '../src/folder-picker.ts';
+
+test('the page sends only its confirmed session and preserves the last choice on cancel or error', async () => {
+  let view;
+  const calls = [];
+  const replies = [{kind:'selected',id:1,display_path:'/fixture/资料'}, {kind:'cancelled'}, 'restricted'];
+  const picker = createFolderPicker(4, async (command, args) => {
+    calls.push([command,args]);
+    const reply = replies.shift();
+    if (typeof reply === 'string') throw reply;
+    return reply;
+  }, next => { view=next; });
+  await picker.choose();
+  assert.deepEqual(view.folder,{id:1,displayPath:'/fixture/资料'});
+  await picker.choose();
+  assert.equal(view.message,'onboarding.folder.cancelled');
+  await picker.choose();
+  assert.equal(view.folder.id,1);
+  assert.equal(view.error,'errors.folder.restricted');
+  assert.deepEqual(calls,Array.from({length:3},() => ['choose_work_folder',{session:4}]));
+});
+
+test('while a picker is open a second click does not open another, and Back discards its late reply', async () => {
+  let resolve, updates = 0;
+  const calls = [];
+  const picker = createFolderPicker(6, (command, args) => {
+    calls.push([command,args]);
+    return command === 'leave_work_folder' ? Promise.resolve(true) : new Promise(done => {resolve=done;});
+  }, () => { ++updates; });
+  const started = picker.choose();
+  await picker.choose();
+  picker.leave();
+  resolve({kind:'selected',id:3,display_path:'/old'});
+  await started;
+  assert.equal(updates,1);
+  assert.deepEqual(calls,[['choose_work_folder',{session:6}],['leave_work_folder',{session:6}]]);
+});

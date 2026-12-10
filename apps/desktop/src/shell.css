@@ -113,3 +113,6 @@ button.secondary { background: var(--surface); color: var(--accent); }
 .model-panel bdi { overflow-wrap: anywhere; }
 .model-panel [role="alert"] { margin-top: .8rem; font-weight: 650; }
 .model-panel .actions { flex-wrap: wrap; gap: .6rem; justify-content: space-between; margin-top: 1rem; }
+.folder-panel .actions { gap: .6rem; flex-wrap: wrap; justify-content: space-between; }
+.folder-choice { margin-top: 1rem; font-weight: 650; overflow-wrap: anywhere; }
+#folder-title:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }

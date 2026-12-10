@@ -59,7 +59,9 @@ On first use, Thalion follows your system language, falling back to English if i
 
 Select **Continue** to connect a model. The default is a custom relay with no prefilled address; official providers are also available. Enter your key and, for a relay, its address. Select **Test connection**. A relay can see everything sent to the model, including file contents and command results. Search the model list or enter an exact model ID. **Check model** sends test messages, not your files, and may incur token charges.
 
-Review the four results and select **Save this model**. Models without tool support are limited to chat. The key stays in your system credential store; leave the key field blank to reuse it for the same destination next time. Going back without saving leaves the previous selection intact. This source preview does not yet include workspace selection, desktop chat or an installer.
+Review the four results and select **Save this model**. Models without tool support are limited to chat. The key stays in your system credential store; leave the key field blank to reuse it for the same destination next time. Going back without saving leaves the previous selection intact.
+
+Select **Choose a working folder**, then browse using the system folder picker. Cancelling keeps any previous choice. Choosing a folder does not read its files, send them to your provider or approve changes. This source preview does not yet include desktop chat, a file organization results page or an installer.
 
 With the repository's pinned Rust, Node and pnpm versions on your development machine, run these commands from the repository root:
 
