@@ -7,6 +7,7 @@ use crate::{app, eval, interactive, resume};
 use anyhow::{Context, anyhow};
 use clap::{Args, Parser, Subcommand};
 use thalion_core::provider::Provider;
+use thalion_core::store::UiLanguage;
 
 #[derive(Parser)]
 #[command(name = "thalion", version)]
@@ -81,24 +82,29 @@ enum EvalCommand {
 
 pub async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let locale = cli.locale.unwrap_or_else(detected_locale);
+    let locale = cli
+        .locale
+        .as_deref()
+        .and_then(UiLanguage::from_locale)
+        .unwrap_or_else(detected_locale)
+        .tag();
     match cli.command {
-        Command::Chat(args) => chat(args, &locale).await,
+        Command::Chat(args) => chat(args, locale).await,
         Command::TestConnection(args) => {
-            let plan = connection_plan(&args.provider, &locale)?;
-            let provider = plan.connect(&locale)?;
+            let plan = connection_plan(&args.provider, locale)?;
+            let provider = plan.connect(locale)?;
             let result = app::connection_test(
                 &provider,
                 args.provider.model.as_deref(),
                 args.retest,
-                &locale,
+                locale,
             )
             .await?;
-            app::write_connection_result(io::stdout().lock(), &result, &locale)
+            app::write_connection_result(io::stdout().lock(), &result, locale)
         }
         Command::Undo { task, workspace } => {
-            let workspace = canonical_workspace(&workspace, &locale)?;
-            app::undo_from_environment(&workspace, &task, &locale)
+            let workspace = canonical_workspace(&workspace, locale)?;
+            app::undo_from_environment(&workspace, &task, locale)
         }
         Command::Eval {
             command:
@@ -107,7 +113,7 @@ pub async fn run() -> anyhow::Result<()> {
                     min_pass,
                     force_compaction,
                 },
-        } => eval::run(&tasks, min_pass, &locale, force_compaction).await,
+        } => eval::run(&tasks, min_pass, locale, force_compaction).await,
     }
 }
 
@@ -268,17 +274,13 @@ pub(crate) fn canonicalize_path(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn detected_locale() -> String {
+fn detected_locale() -> UiLanguage {
     let system = std::env::var("LC_ALL")
         .ok()
         .filter(|locale| !locale.is_empty())
         .or_else(|| std::env::var("LANG").ok())
         .unwrap_or_default();
-    if system.to_ascii_lowercase().starts_with("zh") {
-        "zh-CN".to_owned()
-    } else {
-        "en".to_owned()
-    }
+    UiLanguage::from_locale(&system).unwrap_or(UiLanguage::English)
 }
 
 #[cfg(test)]

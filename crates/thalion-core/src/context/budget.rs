@@ -255,7 +255,10 @@ impl TokenEstimator {
         let current_turn = request.messages[split..]
             .iter()
             .map(|message| self.count_message(message))
-            .fold(0, u64::saturating_add);
+            .fold(
+                self.count_text(&request.dynamic_environment),
+                u64::saturating_add,
+            );
         let output_reserve = u64::from(request.max_output).min(OUTPUT_RESERVE_CAP);
         let total = system
             .saturating_add(tools)

@@ -182,6 +182,7 @@ async fn check_tools(
             }),
         }],
         max_output: 128,
+        dynamic_environment: String::new(),
         cache_key: None,
     };
 
@@ -215,6 +216,7 @@ async fn check_streaming(
         messages: vec![user_message("Count from one to five.".to_owned())],
         tools: Vec::new(),
         max_output: 32,
+        dynamic_environment: String::new(),
         cache_key: None,
     };
 
@@ -245,6 +247,7 @@ async fn check_long_context(
         ))],
         tools: Vec::new(),
         max_output: 32,
+        dynamic_environment: String::new(),
         cache_key: None,
     };
 
@@ -290,6 +293,7 @@ async fn sample_usage(
         messages: vec![user_message("Reply with OK.".to_owned())],
         tools: Vec::new(),
         max_output: 8,
+        dynamic_environment: String::new(),
         cache_key: Some(CACHE_PROBE_KEY.to_owned()),
     };
     let mut events = provider.stream(request).await?;

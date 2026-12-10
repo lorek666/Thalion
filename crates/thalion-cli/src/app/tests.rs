@@ -324,6 +324,15 @@ async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k()
     let requests = provider.requests();
     assert_eq!(requests.len(), 1);
     let sent = &requests[0];
+    assert_eq!(
+        history.messages()[0].parts,
+        [thalion_core::session::Part::Text("你好".into())]
+    );
+    assert_eq!(sent.messages, history.messages()[..1]);
+    assert_eq!(
+        serde_json::to_value(sent).unwrap()["dynamic_environment"],
+        "Reply in the user's UI language: zh-CN"
+    );
     for name in ["read_artifact", "run_command", "http_request", "web_read"] {
         assert!(sent.tools.iter().any(|tool| tool.name == name));
     }

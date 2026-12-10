@@ -70,6 +70,7 @@ pub(crate) async fn verify(
         }],
         tools: vec![],
         max_output: 16,
+        dynamic_environment: String::new(),
         cache_key: None,
     };
     let mut events = provider

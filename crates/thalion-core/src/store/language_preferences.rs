@@ -15,7 +15,20 @@ pub enum UiLanguage {
 }
 
 impl UiLanguage {
-    fn tag(self) -> &'static str {
+    /// Project a system locale onto a language shipped by the application.
+    pub fn from_locale(raw: &str) -> Option<Self> {
+        let language = raw.trim().split(['-', '_', '.', '@']).next()?;
+        if language.is_empty() {
+            None
+        } else if language.eq_ignore_ascii_case("zh") {
+            Some(Self::Chinese)
+        } else {
+            Some(Self::English)
+        }
+    }
+
+    /// Canonical tag used by both translation catalogs and model replies.
+    pub fn tag(self) -> &'static str {
         match self {
             Self::English => "en",
             Self::Chinese => "zh-CN",

@@ -58,6 +58,7 @@ pub(super) async fn prime(
                     model: "mock".into(),
                     system: "Synthetic fixture setup.".into(),
                     user_message: prompt,
+                    dynamic_environment: String::new(),
                     max_output: 400,
                     limits: TaskLimits {
                         max_steps: 1,

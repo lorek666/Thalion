@@ -197,6 +197,9 @@ pub struct ChatRequest {
     pub model: String,
     pub system: String,
     pub messages: Vec<Message>,
+    /// Ephemeral host context sent after the current turn, never part of history.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dynamic_environment: String,
     /// Already sorted by name.
     pub tools: Vec<ToolSpec>,
     pub max_output: u32,

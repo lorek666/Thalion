@@ -42,6 +42,7 @@ fn request(
         messages,
         tools,
         max_output,
+        dynamic_environment: String::new(),
         cache_key: None,
     }
 }
@@ -67,6 +68,27 @@ fn estimate_for(total: u64) -> TokenEstimate {
         output_reserve: 0,
         total,
     }
+}
+
+#[test]
+fn environment_counts_only_towards_the_current_request_and_old_captures_still_decode() {
+    let baseline = request("static", vec![text(Role::User, "question")], vec![], 1024);
+    let old = serde_json::to_value(&baseline).unwrap();
+    assert!(old.get("dynamic_environment").is_none());
+    let mut current: ChatRequest = serde_json::from_value(old).unwrap();
+    assert_eq!(current, baseline);
+    current.dynamic_environment = "Reply in the user's UI language: zh-CN".into();
+    let before = ESTIMATOR.estimate(&baseline);
+    let after = ESTIMATOR.estimate(&current);
+    let added = ESTIMATOR.count_text(&current.dynamic_environment);
+    assert!(added > 0);
+    assert_eq!(after.total - before.total, added);
+    assert_eq!(after.current_turn - before.current_turn, added);
+    assert_eq!(
+        (before.system, before.history),
+        (after.system, after.history)
+    );
+    crate::prompt::layout::assert_cache_prefix_stable(&baseline, &current);
 }
 
 #[test]

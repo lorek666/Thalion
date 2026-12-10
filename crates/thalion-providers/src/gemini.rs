@@ -577,7 +577,21 @@ impl RequestMode {
 }
 
 fn build_request(request: &ChatRequest, mode: RequestMode) -> Result<WireRequest, ProviderError> {
-    let contents = wire_contents(&request.messages)?;
+    let mut contents = wire_contents(&request.messages)?;
+    if !request.dynamic_environment.is_empty() {
+        let part = json!({"text": request.dynamic_environment});
+        if let Some(last) = contents
+            .last_mut()
+            .filter(|last| last.role.as_deref() == Some("user"))
+        {
+            last.parts.push(part);
+        } else {
+            contents.push(WireContent {
+                role: Some("user".into()),
+                parts: vec![part],
+            });
+        }
+    }
     let system_instruction = if request.system.is_empty() {
         None
     } else {

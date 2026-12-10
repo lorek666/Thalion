@@ -17,20 +17,11 @@ impl LanguageHome {
     }
 }
 
-fn project_locale(raw: &str) -> Option<UiLanguage> {
-    let language = raw.trim().split(['-', '_', '.', '@']).next()?;
-    if language.is_empty() {
-        None
-    } else if language.eq_ignore_ascii_case("zh") {
-        Some(UiLanguage::Chinese)
-    } else {
-        Some(UiLanguage::English)
-    }
-}
-
 #[tauri::command]
 fn system_ui_language() -> Option<UiLanguage> {
-    sys_locale::get_locale().as_deref().and_then(project_locale)
+    sys_locale::get_locale()
+        .as_deref()
+        .and_then(UiLanguage::from_locale)
 }
 
 async fn preferences<T: Send + 'static>(
@@ -92,12 +83,12 @@ mod tests {
     #[test]
     fn native_locale_is_projected_to_shipped_languages_only() {
         for locale in ["zh", "ZH-Hant-TW", "zh_HK.UTF-8"] {
-            assert_eq!(project_locale(locale), Some(UiLanguage::Chinese));
+            assert_eq!(UiLanguage::from_locale(locale), Some(UiLanguage::Chinese));
         }
         for locale in ["en-US", "fr-FR", "C", "zha"] {
-            assert_eq!(project_locale(locale), Some(UiLanguage::English));
+            assert_eq!(UiLanguage::from_locale(locale), Some(UiLanguage::English));
         }
-        assert_eq!(project_locale(" "), None);
+        assert_eq!(UiLanguage::from_locale(" "), None);
     }
 
     #[test]

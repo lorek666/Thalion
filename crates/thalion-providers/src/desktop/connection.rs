@@ -191,6 +191,7 @@ impl ActiveConnection {
             }],
             tools: Vec::new(),
             max_output: 32,
+            dynamic_environment: String::new(),
             cache_key: None,
         };
         let open = |streaming| {
