@@ -9,13 +9,29 @@ permissions:
 
 jobs:
   rust:
+    name: rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+            image: ubuntu:24.04@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.image }}
     steps:
+      - name: Provision the ephemeral Ubuntu native build environment
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends \
+            ca-certificates git build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+            python3 rustup xz-utils zstd
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install
       - run: rustc --version
