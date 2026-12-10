@@ -27,7 +27,8 @@
     "w02-web-media",
     "w03-web-charset",
     "x01-fix-test",
-    "z01-hello-budget"
+    "z01-hello-budget",
+    "z02-usage-dashboard"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

@@ -5,6 +5,7 @@
 
 mod capabilities;
 mod checkpoints;
+mod dashboard;
 mod events;
 mod language_preferences;
 mod messages;
@@ -35,6 +36,9 @@ use crate::event::Event;
 
 pub use capabilities::{CapabilityPersistence, SelfCheckRecord};
 pub use checkpoints::CheckpointRecord;
+pub use dashboard::{
+    CacheShare, MeasuredTokens, UsageAxis, UsageGroup, UsageGroupKey, UsagePage, read_usage_page,
+};
 pub use events::{event_json_line, events_to_jsonl, redact_args};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
@@ -112,6 +116,8 @@ pub enum StoreError {
     InvalidTelemetryBatch,
     #[error("a usage count exceeds SQLite integer range")]
     UsageCountOutOfRange,
+    #[error("the usage cursor does not match the requested grouping")]
+    InvalidUsageCursor,
     #[error("the blocking store worker stopped")]
     WorkerStopped,
 }
