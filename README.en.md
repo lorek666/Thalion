@@ -55,7 +55,7 @@ Enter a new message when prompted. Thalion restores recent, verified, completed 
 
 ## Try the desktop language step from source
 
-The desktop window lets you choose English or Simplified Chinese, continue, and go back. It remembers the choice only while the app is open. It does not contact a model or access a workspace folder. This is not an installer.
+The desktop window lets you choose English or Simplified Chinese, continue, and go back. On first use it follows your system language, falling back to English when the language is unavailable or unsupported. Your explicit choice is saved on this device and takes precedence the next time you open the app. If saving fails, you can retry or use the language for this session only without replacing your existing setting. The window does not contact a model or access a workspace folder. This is not an installer.
 
 With the repository's pinned Rust, Node and pnpm versions on your development machine, run these commands from the repository root:
 

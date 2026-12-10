@@ -1,0 +1,108 @@
+use std::path::PathBuf;
+
+use tauri::State;
+use thalion_core::store::{LanguagePreferences, SavedLanguage, StoreError, UiLanguage};
+
+struct LanguageHome(PathBuf);
+const STORAGE_UNAVAILABLE: &str = "language-storage-unavailable";
+
+impl LanguageHome {
+    fn absolute_path(&self) -> Result<PathBuf, &'static str> {
+        self.0
+            .is_absolute()
+            .then(|| self.0.clone())
+            .ok_or(STORAGE_UNAVAILABLE)
+    }
+}
+
+fn project_locale(raw: &str) -> Option<UiLanguage> {
+    let language = raw.trim().split(['-', '_', '.', '@']).next()?;
+    if language.is_empty() {
+        None
+    } else if language.eq_ignore_ascii_case("zh") {
+        Some(UiLanguage::Chinese)
+    } else {
+        Some(UiLanguage::English)
+    }
+}
+
+#[tauri::command]
+fn system_ui_language() -> Option<UiLanguage> {
+    sys_locale::get_locale().as_deref().and_then(project_locale)
+}
+
+async fn preferences<T: Send + 'static>(
+    home: PathBuf,
+    operation: impl FnOnce(&LanguagePreferences) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = LanguagePreferences::open_at(&home)?;
+        operation(&store)
+    })
+    .await
+    .map_err(|_| STORAGE_UNAVAILABLE)?
+    .map_err(|_| STORAGE_UNAVAILABLE)
+}
+
+#[tauri::command]
+async fn read_ui_language(home: State<'_, LanguageHome>) -> Result<SavedLanguage, &'static str> {
+    preferences(home.absolute_path()?, LanguagePreferences::read).await
+}
+
+#[tauri::command]
+async fn set_ui_language(
+    home: State<'_, LanguageHome>,
+    expected: Option<UiLanguage>,
+    replacement: UiLanguage,
+) -> Result<bool, &'static str> {
+    preferences(home.absolute_path()?, move |store| {
+        store.compare_and_swap(expected, replacement)
+    })
+    .await
+}
+
+/// Build the native host with only typed language commands and a host-owned data directory.
+pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default()
+        .manage(LanguageHome(home))
+        .invoke_handler(tauri::generate_handler![
+            system_ui_language,
+            read_ui_language,
+            set_ui_language
+        ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_locale_is_projected_to_shipped_languages_only() {
+        for locale in ["zh", "ZH-Hant-TW", "zh_HK.UTF-8"] {
+            assert_eq!(project_locale(locale), Some(UiLanguage::Chinese));
+        }
+        for locale in ["en-US", "fr-FR", "C", "zha"] {
+            assert_eq!(project_locale(locale), Some(UiLanguage::English));
+        }
+        assert_eq!(project_locale(" "), None);
+    }
+
+    #[test]
+    fn a_relative_profile_never_resolves_against_the_working_directory() {
+        assert_eq!(
+            LanguageHome(PathBuf::from(".thalion")).absolute_path(),
+            Err(STORAGE_UNAVAILABLE)
+        );
+        assert_eq!(
+            LanguageHome(PathBuf::new()).absolute_path(),
+            Err(STORAGE_UNAVAILABLE)
+        );
+        let profile = tempfile::tempdir().unwrap();
+        assert_eq!(
+            LanguageHome(profile.path().to_owned())
+                .absolute_path()
+                .unwrap(),
+            profile.path()
+        );
+    }
+}

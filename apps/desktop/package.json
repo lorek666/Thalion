@@ -12,6 +12,7 @@
     "check:tsx-type": "tsc --noEmit -p tsconfig.tsx.json"
   },
   "dependencies": {
+    "@tauri-apps/api": "2.13.0",
     "i18next": "27.2.11",
     "react": "19.3.1",
     "react-dom": "19.3.1"

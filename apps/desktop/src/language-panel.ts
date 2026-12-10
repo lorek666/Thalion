@@ -7,6 +7,7 @@ export type LanguagePanel = Readonly<{
   status: 'ready' | 'loading' | 'fallback';
   persistence: SelectionState['persistence'];
   source: SelectionState['source'] | 'pending';
+  readFailed?: true;
 }>;
 export const initialLanguagePanel: LanguagePanel = Object.freeze({
   selected: 'en', visible: 'en', status: 'ready', persistence: 'idle', source: 'pending',
@@ -14,7 +15,7 @@ export const initialLanguagePanel: LanguagePanel = Object.freeze({
 
 export function canContinueLanguagePanel(panel: LanguagePanel): boolean {
   return panel.source !== 'pending' && panel.status !== 'loading'
-    && (panel.source !== 'explicit' || panel.persistence === 'saved');
+    && (panel.source !== 'explicit' || panel.persistence === 'saved' || panel.persistence === 'session');
 }
 
 export function canRetryLanguagePanel(panel: LanguagePanel): boolean {
@@ -26,6 +27,8 @@ export function languagePanelNotice(panel: LanguagePanel): MessageKey | null {
   if (panel.status === 'loading') return 'onboarding.language.loading';
   if (panel.persistence === 'saving') return 'onboarding.language.saving';
   if (panel.status === 'fallback') return 'onboarding.language.fallback';
+  if (panel.persistence === 'session') return 'onboarding.language.sessionOnly';
+  if (panel.readFailed) return 'errors.language.read';
   return null;
 }
 
@@ -43,7 +46,8 @@ export function createLanguagePanelPresenter(
   return {
     apply(pick: SelectionState) {
       if (disposed) return;
-      const known = { persistence: pick.persistence, source: pick.source };
+      const known = { persistence: pick.persistence, source: pick.source,
+        ...(pick.readFailed ? {readFailed: true as const} : {}) };
       const turn = ++revision;
       if (pick.selected === 'en') {
         update({ ...known, selected: 'en', visible: 'en', status: 'ready' });

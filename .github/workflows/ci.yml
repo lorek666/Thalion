@@ -116,6 +116,16 @@ jobs:
       - run: cargo build --workspace --all-targets --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Reopen saved languages in the native desktop runtime
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --locked -p thalion-desktop --features native-smoke --example native-language-smoke
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python apps/desktop/tests/native_language.py --focus-window target/debug/examples/native-language-smoke.exe
+          else
+            python3 apps/desktop/tests/native_language.py target/debug/examples/native-language-smoke
+          fi
 
   deny:
     runs-on: ubuntu-latest

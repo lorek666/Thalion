@@ -1,4 +1,5 @@
 use std::io::{Write, stderr};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +86,7 @@ fn wait(window: &WebviewWindow, script: &'static str, phase: &'static str) -> Re
     Err(phase.into())
 }
 
-fn run(window: &WebviewWindow) -> Result<(), String> {
+fn run(window: &WebviewWindow, phase: &str, focus_window: bool) -> Result<(), String> {
     let once = |script, phase: &'static str| {
         (evaluate(window, script).as_deref() == Some("true"))
             .then_some(())
@@ -96,7 +97,60 @@ fn run(window: &WebviewWindow) -> Result<(), String> {
         "document.getElementById('continue')?.disabled === false",
         "initial",
     )?;
+    if focus_window {
+        let had_focus = evaluate(window, "document.hasFocus()").as_deref() == Some("true");
+        let _ = writeln!(
+            stderr().lock(),
+            "thalion-probe:document-focused-before-show={had_focus}"
+        );
+        window.show().map_err(|_| "show-probe-window")?;
+        window.set_focus().map_err(|_| "focus-probe-window")?;
+        window
+            .as_ref()
+            .set_focus()
+            .map_err(|_| "focus-probe-webview")?;
+        wait(window, "document.hasFocus()", "probe-document-not-focused")?;
+    }
     once(INSTALL, "observer")?;
+    match phase {
+        "chinese-to-english" => {
+            wait(
+                window,
+                "document.documentElement.lang === 'zh-CN' && document.getElementById('option-zh').checked",
+                "reopen-chinese",
+            )?;
+            once("languageRouteTest.select('en')", "switch-to-english")?;
+            return wait(window, "languageRouteTest.ready()", "english-saved");
+        }
+        "read-english" => {
+            return wait(
+                window,
+                "document.documentElement.lang === 'en' && document.getElementById('option-en').checked",
+                "reopen-english",
+            );
+        }
+        "session-only" => {
+            once("languageRouteTest.select('zh-CN')", "unsupported-choice")?;
+            wait(
+                window,
+                "!!document.getElementById('retry-language-save') && document.getElementById('continue').disabled",
+                "unsupported-save-blocked",
+            )?;
+            once(
+                "document.getElementById('use-session-language').click(); true",
+                "explicit-temporary-choice",
+            )?;
+            wait(
+                window,
+                "languageRouteTest.ready() && !document.getElementById('retry-language-save')",
+                "temporary-choice-ready",
+            )?;
+            once("languageRouteTest.next()", "temporary-continue")?;
+            return wait(window, "languageRouteTest.done()", "temporary-completion");
+        }
+        "round-trip" => {}
+        _ => return Err("unknown-test-phase".into()),
+    }
     for pick in [
         "languageRouteTest.select('en')",
         "languageRouteTest.select('zh-CN')",
@@ -108,7 +162,19 @@ fn run(window: &WebviewWindow) -> Result<(), String> {
         once("languageRouteTest.next()", "continue")?;
         wait(window, "languageRouteTest.done()", "done-focus-or-language")?;
         once("languageRouteTest.back()", "back")?;
-        wait(window, "languageRouteTest.focused()", "return-focus")?;
+        if wait(window, "languageRouteTest.focused()", "return-focus").is_err() {
+            let status = evaluate(
+                window,
+                "(!document.hasFocus() ? 'blurred' : document.activeElement?.id === document.querySelector('input:checked')?.id ? 'event-missing' : 'target-missing')",
+            );
+            return Err(match status.as_deref().map(|code| code.trim_matches('"')) {
+                Some("blurred") => "return-focus-document-blurred",
+                Some("event-missing") => "return-focus-event-missing",
+                Some("target-missing") => "return-focus-target-missing",
+                _ => "return-focus-unavailable",
+            }
+            .into());
+        }
         let value = evaluate(window, "languageRouteTest.result()").ok_or("return-receipt")?;
         let code = value.trim_matches('"');
         if code != "passed" {
@@ -130,10 +196,34 @@ fn run(window: &WebviewWindow) -> Result<(), String> {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let temporary = tempfile::tempdir()?;
+    let mut args = std::env::args().skip(1);
+    let phase = args.next().unwrap_or_else(|| "round-trip".to_owned());
+    let focus_window = match args.next().as_deref() {
+        None => false,
+        Some("--focus-window") if cfg!(windows) && args.next().is_none() => true,
+        _ => return Err("unsupported probe window option".into()),
+    };
+    let home = if let Some(requested) = std::env::var_os("THALION_SMOKE_HOME") {
+        let home = PathBuf::from(requested).canonicalize()?;
+        let root = std::env::temp_dir().canonicalize()?;
+        if !home.starts_with(&root)
+            || home == root
+            || std::fs::read(home.join(".thalion-language-smoke"))?
+                != b"temporary-language-probe-v1\n"
+        {
+            return Err("a provisioned temporary language profile is required".into());
+        }
+        home
+    } else {
+        temporary.path().to_path_buf()
+    };
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let renderer = temporary.path().join("renderer");
     let passed = Arc::new(AtomicBool::new(false));
     let receipt = Arc::clone(&passed);
     let app =
-        tauri::Builder::default()
+        thalion_desktop::desktop_builder(home)
             .setup(move |app| {
                 #[cfg(target_os = "macos")]
                 app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
@@ -141,7 +231,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     app.config().app.windows.first().ok_or_else(|| {
                         std::io::Error::other("missing desktop window configuration")
                     })?;
-                let window = WebviewWindowBuilder::from_config(app, config)?
+                let builder = WebviewWindowBuilder::from_config(app, config)?;
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                let builder = builder.data_directory(renderer);
+                let window = builder
                     .visible(false)
                     .focused(false)
                     .devtools(false)
@@ -160,7 +253,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 thread::Builder::new()
                     .name("language-route-check".into())
                     .spawn(move || {
-                        let result = run(&window);
+                        let result = run(&window, &phase, focus_window);
                         let ok = result.is_ok();
                         let _ = writeln!(
                             stderr().lock(),

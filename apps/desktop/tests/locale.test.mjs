@@ -4,15 +4,39 @@ import en from '../src/i18n/locales/en.json' with {type:'json'};
 import zh from '../src/i18n/locales/zh-CN.json' with {type:'json'};
 import { buildLocaleDisplay,isCompleteCatalog,sameInterpolations } from '../src/locale-display.ts';
 import { createDesktopLanguageRuntime } from '../src/host-language-runtime.ts';
-import { createSessionSlot } from '../src/desktop-runtime.ts';
-test('both desktop catalogs have matching complete sets',()=>{assert.equal(isCompleteCatalog(en),true);assert.equal(isCompleteCatalog(zh),true);assert.equal(Object.keys(en).length,16);});
+function createSessionSlot() {
+  let raw = null;
+  return {
+    async read() { return raw; },
+    async compareAndSwap(expected, next) {
+      if (raw !== expected) return false;
+      raw = next;
+      return true;
+    },
+  };
+}
+test('both desktop catalogs have matching complete sets',()=>{assert.equal(isCompleteCatalog(en),true);assert.equal(isCompleteCatalog(zh),true);assert.equal(Object.keys(en).length,19);});
 test('English exists before Chinese is loaded; Chinese uses the complete catalog',async()=>{let calls=0;const l=buildLocaleDisplay(async()=>{calls++;return zh;});await l.ready;assert.equal(calls,0);assert.equal(l.text('en','onboarding.language.title'),'Choose your language');assert.equal(await l.loadChinese(),true);assert.equal(l.text('zh-CN','onboarding.language.title'),'选择界面语言');assert.equal(l.text('zh-CN','onboarding.language.sessionOnly'),zh['onboarding.language.sessionOnly']);assert.equal(calls,1);});
 test('partial Chinese bundles cannot replace English and can be retried',async()=>{let calls=0;const l=buildLocaleDisplay(async()=>++calls===1?{...zh,'common.app.name':''}:zh);await l.ready;assert.equal(await l.loadChinese(),false);assert.equal(l.text('en','common.app.name'),'Thalion');assert.equal(l.text('zh-CN','onboarding.language.title'),'Choose your language');assert.equal(await l.loadChinese(),true);assert.equal(l.text('zh-CN','onboarding.language.title'),'选择界面语言');});
 test('explicit language carries across in-app remount, not to a fresh session',async()=>{const settings=createSessionSlot(),owner=createDesktopLanguageRuntime({settings,getSystemLocale:async()=>null});const view=owner.mount();await view.ready;assert.equal(await view.select('zh-CN'),true);view.dispose();const next=owner.mount();await next.ready;assert.equal(next.state().selected,'zh-CN');assert.equal(next.state().source,'saved');owner.dispose();assert.equal(await createSessionSlot().read(),null);});
 
-test('ordinary bootstrap falls back to English without reading browser or system preferences',async()=>{
+test('ordinary bootstrap uses the native bridge and never consults browser preferences',async()=>{
   let reads=0;
   const old=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+  const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window');
+  let saved=null;
+  const calls=[];
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{__TAURI_INTERNALS__:{
+    async invoke(command,args) {
+      calls.push(command);
+      if(command==='system_ui_language') return null;
+      if(command==='read_ui_language') return saved===null ? {kind:'missing'} : {kind:'present',locale:saved};
+      assert.equal(command,'set_ui_language');
+      assert.equal(args.expected,saved);
+      saved=args.replacement;
+      return true;
+    },
+  }}});
   Object.defineProperty(globalThis,'navigator',{
     configurable:true,value:{get language(){reads++;return 'zh-CN';}},
   });
@@ -23,6 +47,7 @@ test('ordinary bootstrap falls back to English without reading browser or system
       await view.ready;
       assert.equal(view.state().selected,'en');
       assert.equal(view.state().source,'fallback');
+      assert.deepEqual(calls,['read_ui_language','system_ui_language']);
       assert.equal(reads,0);
       assert.equal(await view.select('zh-CN'),true);
       view.dispose();
@@ -31,12 +56,16 @@ test('ordinary bootstrap falls back to English without reading browser or system
         await next.ready;
         assert.equal(next.state().selected,'zh-CN');
         assert.equal(next.state().source,'saved');
+        assert.equal(saved,'zh-CN');
+        assert.equal(calls.filter(name=>name==='system_ui_language').length,1);
         assert.equal(reads,0);
       } finally { next.dispose(); }
     } finally { view.dispose(); }
   } finally {
     if(old) Object.defineProperty(globalThis,'navigator',old);
     else Reflect.deleteProperty(globalThis,'navigator');
+    if(previousWindow) Object.defineProperty(globalThis,'window',previousWindow);
+    else Reflect.deleteProperty(globalThis,'window');
   }
 });
 
