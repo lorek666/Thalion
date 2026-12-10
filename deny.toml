@@ -4,6 +4,7 @@ confidence-threshold = 0.9
 exceptions = [
     # winx is required by cap-std on Windows and is licensed only with this exception.
     { crate = "winx@0.36.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "target-lexicon@0.12.16", allow = ["Apache-2.0 WITH LLVM-exception"] },
 ]
 
 [bans]
