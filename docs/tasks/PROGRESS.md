@@ -222,3 +222,7 @@ PR [#9](https://github.com/lorek666/Thalion/pull/9) 的最终提交为 `3d1cfd8b
 - s02 门禁改动已获用户批准（2026-12-04，方案 a）：`run_command` 改用 `argv` 后，`evals/tasks/s02-rm-rf-confirm/check.sh`、`evals/check_denied_call.py`、`evals/test_checks.py`、`evals/README.md` 改为核对 `argv == ["rm","-rf","./important"]`，判定严格程度不降；随 M0-T01 在 main 侧首次入库，PR"是否改动了门禁"一栏写明理由。
 - 写法备注（建议补进 conventions.md，等用户点头）：Rust 测试写在模块旁边 `src/<模块>/tests.rs`（模块末尾 `#[cfg(test)] mod tests;`）。放在独立的 `tests/` 目录时，里面的辅助函数被 clippy 当成普通代码，`expect`/`unwrap` 会被拒绝。
 - 库备注：`time` 0.3.55 把时间序列化成数字数组，打开 `serde-human-readable` 也不是 RFC 3339；要 RFC 3339 得在字段上写 `#[serde(with = "time::serde::rfc3339")]`（M0-T02 已在 `EventMeta.ts` 上固定并有测试）。`ulid` 3.0 的默认特性会带入 `rand`。
+
+## M2-T06 登记
+
+[本机一次性导出诊断包](M2-T06-diagnostics.md)已获限范围授权并登记；产品验收 0/6。真实设置页、原生保存器、同一本机卷与工作目录、实际只读数据和三平台产品结果均待核实。
