@@ -92,6 +92,7 @@ pub struct ChatRequest {
     pub model: String,
     pub system: String,
     pub messages: Vec<Message>,
+    pub dynamic_environment: String, // 当次前台请求的环境尾段；缺省为空，空值不序列化
     pub tools: Vec<ToolSpec>,        // 已按名称排序
     pub max_output: u32,             // 回答上限，怎么填见 context.md"预算"（D28）
     pub cache_key: Option<String>,   // OpenAI prompt_cache_key = session_id
