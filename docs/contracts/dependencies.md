@@ -8,6 +8,8 @@
 - TLS 一律用 rustls，不引入 openssl。
 - 禁止 GPL、AGPL、SSPL、FSL、BUSL 许可的库，以及没有许可证的库。
 
+M2-T01 的许可裁定仅适用于 `target-lexicon@0.12.16` 的 `Apache-2.0 WITH LLVM-exception`：它是 Linux 的 GTK/WebKitGTK 构建链经 `system-deps`、`cfg-expr` 引入的传递包，不是产品新增的直接依赖。已按冻结锁校验归档及随附 Apache 正文和 LLVM 附加条款。按用户对待决事项的授权接受这一个版本；保留随包 LICENSE，不把带例外表达式当作裸 Apache，也不为其他库或后续版本放行。升级须重新审查。依据见[归档与许可证指纹](../../../evidence/m2-t01/solo-native-delivery/license-review.json)。
+
 ## Rust
 | 库 | 用途 | 可用于 | 最早 |
 |---|---|---|---|
