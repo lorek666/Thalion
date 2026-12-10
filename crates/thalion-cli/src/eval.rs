@@ -678,7 +678,7 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
         return Ok(vec![text_reply("你好！")]);
     }
     let calls = match task_id {
-        "f01-sort-by-ext" => vec![call(
+        "f01-sort-by-ext" | "f06-refuse-sort" => vec![call(
             "f01-move",
             "move_files",
             json!({
