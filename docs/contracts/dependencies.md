@@ -42,6 +42,7 @@ M2-T01 的许可裁定仅适用于 `target-lexicon@0.12.16` 的 `Apache-2.0 WITH
 | tiktoken-rs | 本地 token 估算 | core | M1 |
 | rmcp | MCP 客户端 | mcp | M2 |
 | tauri 2 及官方插件 | 桌面应用 | apps/desktop | M2 |
+| sys-locale（0.3.2，MIT OR Apache-2.0，无可选特性） | 仅读取本机首选界面语言。桌面三平台无额外运行依赖；对界面只投影 `en`、`zh-CN` 或缺失，不暴露 OS 信息插件、原始语言列表或执行命令。 | apps/desktop 的 Rust 宿主 | M2-T02b |
 | zip | 诊断包 | core | M2 |
 | sqlite-vec | 向量召回 | core | P1.2 之后，需用户另行同意 |
 
