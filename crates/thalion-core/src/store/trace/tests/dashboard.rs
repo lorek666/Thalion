@@ -2,12 +2,17 @@ use super::*;
 use crate::store::{UsageAxis, UsageGroupKey};
 use serde_json::{Value, json};
 
+// The macOS temp root may be an alias. Pass only the physical fixture path to the read-only store.
+fn physical_fixture_root(temp: &tempfile::TempDir) -> std::path::PathBuf {
+    dunce::canonicalize(temp.path()).unwrap()
+}
+
 #[test]
 fn passive_usage_reader_does_not_create_a_profile_recover_a_task_or_migrate_its_database() {
     use crate::store::read_usage_page;
     use crate::store::test_support::{session_record, task_record};
     let temp = tempdir().unwrap();
-    let home = temp.path().join("data");
+    let home = physical_fixture_root(&temp).join("data");
     assert!(
         read_usage_page(&home, UsageAxis::Model, None)
             .unwrap()
@@ -165,12 +170,12 @@ fn dashboard_groups_exact_reported_counts_and_preserves_unknowns_across_reopen()
 
 #[test]
 fn a_pre_span_database_keeps_its_counts_without_migrating_or_guessing_cache_accounting() {
-    let home = tempdir().unwrap();
-    let mut database =
-        rusqlite::Connection::open(home.path().join(crate::store::DATABASE_FILE)).unwrap();
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp);
+    let mut database = rusqlite::Connection::open(home.join(crate::store::DATABASE_FILE)).unwrap();
     crate::store::migrate::migrate_to(&mut database, 1).unwrap();
     database.execute("INSERT INTO usage_records(id,session_id,provider,model,input,cached_input,created_at) VALUES('old','s','p','m',9,3,'now')",[]).unwrap();
-    let page = crate::store::read_usage_page(home.path(), UsageAxis::Session, None).unwrap();
+    let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
     assert_eq!(page.groups[0].actual["input"].tokens, 9);
     assert!(page.groups[0].cache_hit.is_none());
     assert_eq!(
