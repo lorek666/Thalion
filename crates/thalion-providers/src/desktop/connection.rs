@@ -114,6 +114,13 @@ impl PendingConnection {
 }
 
 impl VerifiedConnection {
+    pub(super) fn connection(&self) -> &ActiveConnection {
+        &self.active
+    }
+    pub(super) fn bound_key(&self) -> &BoundKey {
+        &self.key
+    }
+
     /// Activate on a blocking worker, only after checking the user still wants this attempt.
     pub fn activate(self) -> Result<ActiveConnection, ConnectionError> {
         self.activate_with(&NativeVault)

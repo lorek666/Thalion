@@ -14,7 +14,12 @@ pub mod native_smoke;
 mod vault;
 use vault::{BoundKey, NativeVault, SERVICE, Vault};
 mod connection;
+mod selection;
 pub use connection::{ActiveConnection, PendingConnection, VerifiedConnection};
+pub use selection::{
+    CheckedChoice, ConfiguredModel, DiscoveredChoice, ModelChoice, ModelSetup, PendingChoice,
+    SavedChoice,
+};
 
 /// Redacted connection outcomes; provider response bodies and keyring errors never cross the bridge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, thiserror::Error)]
@@ -28,6 +33,10 @@ pub enum ConnectionError {
     Keyring,
     #[error("local settings unavailable")]
     Storage,
+    #[error("the saved model selection changed")]
+    Changed,
+    #[error("the saved model selection is unsupported")]
+    UnsupportedSelection,
     #[error("invalid model")]
     Model,
     #[error("compatibility checks were inconclusive")]
@@ -155,7 +164,7 @@ fn secure_base(raw: &str) -> Option<Url> {
         return None;
     }
     let base = normalize_base_url(raw)?;
-    (base.scheme() == "https").then_some(base)
+    (base.scheme() == "https" && base.as_str().len() <= 2048).then_some(base)
 }
 
 #[cfg(test)]
