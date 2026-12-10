@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "folder-conversation"
+description = "Send a message and control its reviewed file moves in the confirmed folder."
+commands.allow = ["send_folder_message", "stop_folder_task", "answer_move_review", "undo_folder_task"]

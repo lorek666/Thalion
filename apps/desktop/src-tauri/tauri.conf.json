@@ -25,6 +25,12 @@
         "local": true,
         "webviews": ["main"],
         "permissions": ["choose-workspace"]
+      }, {
+        "identifier": "main-conversation",
+        "description": "Tasks in the confirmed workspace for the current main webview",
+        "local": true,
+        "webviews": ["main"],
+        "permissions": ["folder-conversation"]
       }],
       "csp": {
         "default-src": "'self'",

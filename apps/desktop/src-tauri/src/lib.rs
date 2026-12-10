@@ -1,8 +1,9 @@
 use std::path::PathBuf;
+mod folder_task;
 mod model_commands;
 mod model_editor;
 
-use tauri::State;
+use tauri::{Manager, State};
 use thalion_core::store::{LanguagePreferences, SavedLanguage, StoreError, UiLanguage};
 
 struct LanguageHome(PathBuf);
@@ -60,6 +61,20 @@ pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
         .plugin(tauri_plugin_dialog::init())
         .manage(model_commands::ModelHost::new(home.clone()))
         .manage(LanguageHome(home))
+        .on_page_load(|webview, page| {
+            if webview.label() == "main"
+                && matches!(page.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                webview
+                    .state::<model_commands::ModelHost>()
+                    .reset_document();
+            }
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<model_commands::ModelHost>().reset_document();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             system_ui_language,
             read_ui_language,
@@ -72,7 +87,11 @@ pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
             model_commands::check_model_choice,
             model_commands::save_model_choice,
             model_commands::folder::choose_work_folder,
-            model_commands::folder::leave_work_folder
+            model_commands::folder::leave_work_folder,
+            model_commands::chat::send_folder_message,
+            model_commands::chat::stop_folder_task,
+            model_commands::chat::answer_move_review,
+            model_commands::chat::undo_folder_task
         ])
 }
 

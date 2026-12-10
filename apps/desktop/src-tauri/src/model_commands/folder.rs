@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{State, WebviewWindow};
@@ -7,6 +8,7 @@ use thalion_tools::SelectedWorkspace;
 use tokio::sync::oneshot;
 
 use super::ModelHost;
+use crate::folder_task::{FolderConversation, TaskError};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,21 +23,34 @@ pub(crate) enum FolderError {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum FolderReply {
     Cancelled,
-    Selected { id: u32, display_path: String },
+    Selected {
+        id: u32,
+        display_path: String,
+        tools_available: bool,
+    },
 }
 
 #[derive(Default)]
 pub(super) struct FolderGate {
     model: Option<u32>,
+    tools_available: bool,
     pending: Option<u32>,
     generation: u32,
-    selected: Option<(u32, SelectedWorkspace)>,
+    selected: Option<(u32, Arc<FolderConversation>)>,
 }
 
 impl FolderGate {
+    pub(super) fn confirm(&mut self, session: u32, tools_available: bool) {
+        self.activate(Some(session));
+        self.tools_available = tools_available;
+    }
+
     pub(super) fn activate(&mut self, model: Option<u32>) {
         self.model = model;
-        self.selected = None;
+        self.tools_available = false;
+        if let Some((_, chat)) = self.selected.take() {
+            chat.close();
+        }
     }
 
     pub(super) fn leave(&mut self, session: u32) -> bool {
@@ -46,11 +61,27 @@ impl FolderGate {
         true
     }
 
+    fn release_choice(&mut self, session: u32, folder: u32) -> bool {
+        if self.model != Some(session) || self.pending.is_some() {
+            return false;
+        }
+        if let Some((_, chat)) = self.selected.take_if(|(id, _)| *id == folder) {
+            chat.close();
+            return true;
+        }
+        false
+    }
+
     fn begin(&mut self, session: u32) -> Result<(), FolderError> {
         if self.model != Some(session) {
             return Err(FolderError::Changed);
         }
-        if self.pending.is_some() {
+        if self.pending.is_some()
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|(_, chat)| !chat.pause_for_picker())
+        {
             return Err(FolderError::Busy);
         }
         self.pending = Some(session);
@@ -69,17 +100,56 @@ impl FolderGate {
         if self.model != Some(session) {
             return Err(FolderError::Changed);
         }
-        let Some(folder) = result? else {
-            return Ok(FolderReply::Cancelled);
+        let choice = result.and_then(|folder| {
+            folder
+                .map(|folder| {
+                    self.generation
+                        .checked_add(1)
+                        .map(|id| (id, folder))
+                        .ok_or(FolderError::Unavailable)
+                })
+                .transpose()
+        });
+        let (id, folder) = match choice {
+            Ok(Some(choice)) => choice,
+            other => {
+                if let Some((_, chat)) = &self.selected {
+                    chat.resume_after_picker();
+                }
+                return other.map(|_| FolderReply::Cancelled);
+            }
         };
-        let id = self
-            .generation
-            .checked_add(1)
-            .ok_or(FolderError::Unavailable)?;
         let display_path = folder.path().display().to_string();
-        self.selected = Some((id, folder));
+        if let Some((_, old)) = self
+            .selected
+            .replace((id, Arc::new(FolderConversation::new(folder))))
+        {
+            old.close();
+        }
         self.generation = id;
-        Ok(FolderReply::Selected { id, display_path })
+        Ok(FolderReply::Selected {
+            id,
+            display_path,
+            tools_available: self.tools_available,
+        })
+    }
+
+    pub(super) fn conversation(
+        &self,
+        session: u32,
+        id: u32,
+    ) -> Result<Arc<FolderConversation>, TaskError> {
+        if self.model != Some(session) {
+            return Err(TaskError::Changed);
+        }
+        if self.pending.is_some() {
+            return Err(TaskError::Busy);
+        }
+        self.selected
+            .as_ref()
+            .filter(|(current, _)| *current == id)
+            .map(|(_, chat)| chat.clone())
+            .ok_or(TaskError::Changed)
     }
 }
 
@@ -110,7 +180,13 @@ pub(crate) async fn choose_work_folder(
     host: State<'_, ModelHost>,
     session: u32,
 ) -> Result<FolderReply, FolderError> {
-    host.state.lock().await.folder.begin(session)?;
+    {
+        let mut state = host.state.lock().await;
+        if state.document.is_cancelled() {
+            return Err(FolderError::Changed);
+        }
+        state.folder.begin(session)?;
+    }
     let home = host.home.clone();
     let result = async {
         let Some(path) = directory_from_dialog(window).await? else {
@@ -126,15 +202,41 @@ pub(crate) async fn choose_work_folder(
             })
     }
     .await;
-    host.state.lock().await.folder.finish(session, result)
+    let mut state = host.state.lock().await;
+    if state.document.is_cancelled() {
+        state.folder.leave(session);
+    }
+    let reply = state.folder.finish(session, result)?;
+    if let FolderReply::Selected { id, .. } = &reply {
+        let chat = state
+            .folder
+            .conversation(session, *id)
+            .map_err(|_| FolderError::Changed)?;
+        if !host.document.bind(&state.document, &chat) {
+            state.folder.leave(session);
+            return Err(FolderError::Changed);
+        }
+    }
+    Ok(reply)
 }
 
 #[tauri::command]
 pub(crate) async fn leave_work_folder(
     host: State<'_, ModelHost>,
     session: u32,
+    folder_id: Option<u32>,
 ) -> Result<bool, FolderError> {
-    Ok(host.state.lock().await.folder.leave(session))
+    let mut state = host.state.lock().await;
+    Ok(match folder_id {
+        Some(id) => state.folder.release_choice(session, id),
+        None => state.folder.leave(session),
+    })
+}
+
+impl Drop for FolderGate {
+    fn drop(&mut self) {
+        self.activate(None);
+    }
 }
 
 #[cfg(test)]

@@ -63,6 +63,11 @@ impl SelectedWorkspace {
         &self.path
     }
 
+    /// The host-selected application directory bound to this workspace.
+    pub fn application_home(&self) -> &Path {
+        &self.home
+    }
+
     /// Open the recovery store only when the application actually starts work in this folder.
     pub fn open_checkpoints(&self) -> Result<Arc<FileCheckpointStore>, CheckpointError> {
         same_directory(&self.home_dir, &self.home)?;

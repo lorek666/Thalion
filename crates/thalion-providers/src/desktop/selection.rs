@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
-use thalion_core::provider::{Provider, SelfCheckReport};
+use thalion_core::provider::{Provider, SelfCheckKind, SelfCheckReport};
 use thalion_core::store::{ModelSelectionIndex, ModelSelectionRef, SavedModelRef};
 use thalion_core::tool::sha256_hex;
 
@@ -260,6 +260,11 @@ impl CheckedChoice {
         Ok(ConfiguredModel {
             source: self.source.clone(),
             choice: self.selected.clone(),
+            checked_tools: self
+                .report
+                .items
+                .iter()
+                .any(|item| item.kind == SelfCheckKind::Tools && item.passed),
             previous_retired: cleaned,
         })
     }
@@ -268,10 +273,16 @@ impl CheckedChoice {
 pub struct ConfiguredModel {
     source: Arc<DiscoveredChoice>,
     choice: ModelChoice,
+    checked_tools: bool,
     pub previous_retired: bool,
 }
 
 impl ConfiguredModel {
+    /// Only a confirmed model whose tool probe passed may receive the desktop catalog.
+    pub fn tools_available(&self) -> bool {
+        self.checked_tools && self.provider().capabilities(&self.choice.model).tools
+    }
+
     pub fn selection(&self) -> &ModelChoice {
         &self.choice
     }

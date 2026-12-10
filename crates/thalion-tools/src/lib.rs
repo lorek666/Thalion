@@ -9,7 +9,9 @@ mod web;
 mod workspace;
 
 pub use command::register_command_tool;
-pub use files::{FileCheckpointStore, RecoveryReport, register_file_tools};
+pub use files::{
+    FileCheckpointStore, RecoveryReport, register_file_tools, register_organizer_tools,
+};
 #[cfg(feature = "offline-eval")]
 #[doc(hidden)]
 pub use http::eval_fixture::{

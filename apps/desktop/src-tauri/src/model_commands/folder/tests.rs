@@ -34,6 +34,32 @@ fn a_picker_needs_a_confirmed_model_and_only_one_dialog_may_be_pending() {
 }
 
 #[test]
+fn returning_to_the_picker_only_revokes_the_matching_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let picked = tempfile::tempdir().unwrap();
+    let mut gate = FolderGate::default();
+    gate.confirm(4, false);
+    gate.begin(4).unwrap();
+    let selection = SelectedWorkspace::select(home.path(), picked.path()).unwrap();
+    let FolderReply::Selected {
+        id,
+        tools_available,
+        ..
+    } = gate.finish(4, Ok(Some(selection))).unwrap()
+    else {
+        unreachable!()
+    };
+    assert!(!tools_available);
+    let old = gate.conversation(4, id).unwrap();
+    assert!(!gate.release_choice(4, id + 1));
+    assert!(!gate.release_choice(5, id));
+    assert!(gate.release_choice(4, id));
+    assert!(!old.pause_for_picker());
+    assert!(matches!(gate.conversation(4, id), Err(TaskError::Changed)));
+    gate.begin(4).unwrap();
+}
+
+#[test]
 fn cancel_or_error_preserves_a_choice_but_leaving_discards_its_authority() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().join("app");
@@ -41,11 +67,18 @@ fn cancel_or_error_preserves_a_choice_but_leaving_discards_its_authority() {
     std::fs::create_dir(&home).unwrap();
     std::fs::create_dir(&chosen).unwrap();
     let mut gate = FolderGate::default();
-    gate.activate(Some(8));
+    gate.confirm(8, true);
     gate.begin(8).unwrap();
     let folder = SelectedWorkspace::select(&home, &chosen).unwrap();
     let (id, display_path) = match gate.finish(8, Ok(Some(folder))).unwrap() {
-        FolderReply::Selected { id, display_path } => Some((id, display_path)),
+        FolderReply::Selected {
+            id,
+            display_path,
+            tools_available,
+        } => {
+            assert!(tools_available);
+            Some((id, display_path))
+        }
         FolderReply::Cancelled => None,
     }
     .unwrap();
