@@ -57,3 +57,10 @@ CREATE TABLE ui_language_preference (
   record_version INTEGER NOT NULL CHECK (record_version > 0),
   locale TEXT NOT NULL CHECK (record_version <> 1 OR locale IN ('en', 'zh-CN'))
 ) STRICT;
+
+-- M2-T03c：保存本机随机引用，实际地址、型号和密钥均不进此表。
+CREATE TABLE desktop_model_selection (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  record_version INTEGER NOT NULL CHECK (record_version > 0),
+  selection_ref BLOB NOT NULL CHECK (record_version <> 1 OR length(selection_ref) = 16)
+) STRICT;
