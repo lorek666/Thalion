@@ -33,7 +33,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the toolchain pinned in rust-toolchain.toml
+        if: runner.os != 'Linux'
         run: rustup toolchain install
+      - name: Install the pinned toolchain with Ubuntu rustup
+        if: runner.os == 'Linux'
+        shell: python3 {0}
+        run: |
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]
+          subprocess.run(["rustup", "toolchain", "install", toolchain["channel"],
+                          "--profile", toolchain["profile"], "--component",
+                          ",".join(toolchain["components"]), "--no-self-update"], check=True)
       - run: rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
