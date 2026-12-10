@@ -12,7 +12,7 @@ pub(crate) struct Migration {
 }
 
 /// The current schema version. Migrations only move forward.
-pub const LATEST_VERSION: u32 = 5;
+pub const LATEST_VERSION: u32 = 6;
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -34,6 +34,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 5,
         sql: V5_SQL,
+    },
+    Migration {
+        version: 6,
+        sql: V6_SQL,
     },
 ];
 
@@ -181,6 +185,14 @@ CREATE TABLE spans (
   parent_id TEXT, name TEXT NOT NULL, start_ts TEXT NOT NULL, end_ts TEXT,
   status TEXT NOT NULL, error_kind TEXT, tokens INTEGER, cache_hit INTEGER,
   attributes_json TEXT);
+"#;
+
+const V6_SQL: &str = r#"
+CREATE TABLE ui_language_preference (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  record_version INTEGER NOT NULL CHECK (record_version > 0),
+  locale TEXT NOT NULL CHECK (record_version <> 1 OR locale IN ('en', 'zh-CN'))
+) STRICT;
 "#;
 
 #[cfg(test)]
