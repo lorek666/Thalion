@@ -56,8 +56,8 @@ export function buildLocaleDisplay(loadChinese: () => Promise<unknown>) {
   let pending: Promise<boolean> | undefined;
   return {
     ready,
-    text(locale: UiLocale, key: MessageKey): string {
-      return String(i18n.getFixedT(locale)(key));
+    text(locale: UiLocale, key: MessageKey, values: Record<string,string | number> = {}): string {
+      return String(i18n.getFixedT(locale)(key,values));
     },
     loadChinese(): Promise<boolean> {
       if (pending) return pending;

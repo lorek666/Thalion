@@ -14,6 +14,7 @@ use thalion_tools::{SelectedWorkspace, ToolRegistry, register_organizer_tools};
 use tokio::sync::Mutex as AsyncMutex;
 
 mod activity;
+mod counters;
 mod review;
 use activity::Activity;
 pub(crate) use review::ReviewKey;
@@ -40,7 +41,9 @@ pub(crate) enum TaskNotice {
 #[derive(Clone, Serialize)]
 pub(crate) struct MeterReading {
     step: u32,
+    #[serde(serialize_with = "counters::usage")]
     usage: Usage,
+    #[serde(serialize_with = "counters::estimate")]
     estimated_input: Option<u64>,
 }
 

@@ -29,6 +29,7 @@ tokio.workspace = true
 tauri-build.workspace = true
 
 [dev-dependencies]
+keyring.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thalion-providers = { path = "../../../crates/thalion-providers", features = ["desktop-connections", "mock"] }

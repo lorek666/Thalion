@@ -88,6 +88,34 @@ button.secondary { background: var(--surface); color: var(--accent); }
 
 .boundary { font-size: .8rem; color: var(--quiet); }
 
+.conversation-panel { gap: 1rem; }
+.conversation-panel header p, .conversation-panel .chat-text, .task-dialog p { max-width: none; }
+.conversation-panel h3, .conversation-panel h4 { margin: .8rem 0 .2rem; }
+.chat-text, .move-list bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-history:empty { display: none; }
+.task-report + .task-report, .pending-task { border-top: 1px solid var(--line); padding-top: .6rem; }
+.chat-examples { display: grid; gap: .4rem; margin: 0; }
+.chat-examples button { text-align: start; }
+.conversation-panel label { display: block; font-weight: 700; }
+.conversation-panel textarea { width: 100%; resize: vertical; font: inherit; padding: .6rem; margin-block: .3rem; }
+.conversation-panel .actions, .task-dialog .actions { flex-wrap: wrap; gap: .6rem; }
+.usage-report { margin-block: .8rem .3rem; }
+.usage-report summary { color: var(--accent); cursor: pointer; }
+.usage-report dl { margin: .4rem 0; }
+.usage-report dl div { display: flex; justify-content: space-between; gap: .8rem; }
+.usage-report dd { margin: 0; font-variant-numeric: tabular-nums; }
+.task-dialog { width: min(34rem, 90vw); max-height: 85vh; overflow: auto; padding: 1.5rem;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.task-dialog::backdrop { background: rgb(23 46 49 / 48%); }
+.task-dialog h2 { margin: 0 0 .5rem; }
+.task-dialog .actions { margin-block: 1rem .5rem; }
+.move-list { padding: 0; list-style: none; }
+.move-list li { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: baseline;
+  gap: .65rem; padding: .42rem 0; border-bottom: 1px solid var(--line); }
+.move-arrow { color: var(--quiet); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+
 .model-panel fieldset { margin-block: 1.25rem .75rem; }
 .model-panel h2 { font-size: 1.15rem; margin: 1rem 0 .5rem; }
 .model-panel legend { font-weight: 700; font-size: 1.05rem; color: var(--ink); }

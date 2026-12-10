@@ -57,8 +57,28 @@ async fn set_ui_language(
 
 /// Build the native host with typed onboarding commands and a host-owned data directory.
 pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
+    build_host(home, model_commands::folder::DirectorySource::System)
+}
+
+/// The smoke executable supplies a workspace it created itself, never a webview argument.
+#[cfg(feature = "native-smoke")]
+pub fn organizer_probe_builder(
+    home: PathBuf,
+    folder: thalion_tools::SelectedWorkspace,
+) -> tauri::Builder<tauri::Wry> {
+    build_host(
+        home,
+        model_commands::folder::DirectorySource::Fixture(folder),
+    )
+}
+
+fn build_host(
+    home: PathBuf,
+    source: model_commands::folder::DirectorySource,
+) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(source)
         .manage(model_commands::ModelHost::new(home.clone()))
         .manage(LanguageHome(home))
         .on_page_load(|webview, page| {

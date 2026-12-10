@@ -12,6 +12,26 @@ const FILES: [(&str, &str); 5] = [
     ("e.txt", "TXT/e.txt"),
 ];
 
+#[test]
+fn native_receipts_preserve_large_counters_and_the_difference_between_missing_and_zero() {
+    let reading = MeterReading {
+        step: 1,
+        usage: Usage {
+            input: Some(0),
+            total: Some((1_u64 << 53) + 1),
+            ..Usage::default()
+        },
+        estimated_input: Some(u64::MAX),
+    };
+    assert_eq!(
+        serde_json::to_value(reading).unwrap(),
+        json!({
+            "step": 1, "usage": {"input": 0, "total": "9007199254740993"},
+            "estimated_input": "18446744073709551615"
+        })
+    );
+}
+
 fn move_call() -> Reply {
     Reply::Stream(vec![
         Ok(StreamEvent::ToolCall(ToolCall {
