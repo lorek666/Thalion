@@ -273,6 +273,16 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     } else {
         temporary.path().to_path_buf()
     };
+    if matches!(phase.as_str(), "model-check" | "model-save") {
+        use thalion_core::store::{LanguagePreferences, SavedLanguage, UiLanguage};
+        let preferences = LanguagePreferences::open_at(&home)?;
+        match preferences.read()? {
+            SavedLanguage::Missing
+                if preferences.compare_and_swap(None, UiLanguage::English)? => {}
+            SavedLanguage::Present(UiLanguage::English) => {}
+            _ => return Err("expected an isolated English model fixture".into()),
+        }
+    }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let renderer = temporary.path().join("renderer");
     let passed = Arc::new(AtomicBool::new(false));

@@ -19,9 +19,12 @@ async function runModelProbe(port, phase) {
   }
   const buttons = () => [...document.querySelectorAll('.suggestions button')];
   try {
-    languageRouteTest.select(reopening ? 'zh-CN' : 'en');
-    await wait('model-language', () => languageRouteTest.ready());
-    languageRouteTest.next();
+    const locale = reopening ? 'zh-CN' : 'en';
+    if (!get(reopening ? 'option-zh' : 'option-en').checked || document.documentElement.lang !== locale) {
+      languageRouteTest.select(locale);
+      await wait('model-language', () => languageRouteTest.ready());
+    }
+    get('continue').click();
     await wait('model-presets', () => get('model-service')?.options.length === 4 && get('model-key')?.type === 'password');
     if (get('model-service').value !== 'relay' || get('model-key').value !== '') throw new Error();
     if (reopening) {
@@ -62,6 +65,6 @@ async function runModelProbe(port, phase) {
     await wait('model-back', () => !!get(reopening ? 'option-zh' : 'option-en')?.checked);
     window.modelProbeResult = 'passed';
   } catch {
-    window.modelProbeResult = stage;
+    window.modelProbeResult = stage === 'model-presets' && get('language-panel') ? 'model-still-on-language' : stage;
   }
 }
