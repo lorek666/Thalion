@@ -50,3 +50,10 @@ CREATE TABLE memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, content TEXT NO
   status TEXT NOT NULL CHECK (status IN ('inbox','active','archived')),
   source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='trigram');
+
+-- M2-T02a：只存显式选择。未知记录版本不回传、不覆盖。
+CREATE TABLE ui_language_preference (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  record_version INTEGER NOT NULL CHECK (record_version > 0),
+  locale TEXT NOT NULL CHECK (record_version <> 1 OR locale IN ('en', 'zh-CN'))
+) STRICT;
