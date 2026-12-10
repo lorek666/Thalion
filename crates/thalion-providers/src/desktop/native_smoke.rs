@@ -1,5 +1,6 @@
 //! Opt-in cross-process QA for a synthetic account. Never accepts an endpoint or a secret.
 
+pub use super::selection::probe::run as run_selection_phase;
 use super::{BoundKey, ConnectionError, ConnectionProfile, NativeVault, SERVICE};
 use crate::openai::KeySource;
 

@@ -68,6 +68,41 @@ fn every_migration_applies_from_empty_and_from_the_previous_version() {
 }
 
 #[test]
+fn model_selection_adds_only_an_empty_opaque_reference_after_v6() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    migrate_to(&mut connection, 6).unwrap();
+    connection
+        .execute(
+            "INSERT INTO ui_language_preference VALUES (1, 1, 'zh-CN')",
+            [],
+        )
+        .unwrap();
+    assert!(!table_exists(&connection, "desktop_model_selection"));
+    migrate(&mut connection).unwrap();
+    assert!(table_exists(&connection, "desktop_model_selection"));
+    let columns: Vec<String> = connection
+        .prepare("SELECT name FROM pragma_table_info('desktop_model_selection') ORDER BY cid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(columns, ["id", "record_version", "selection_ref"]);
+    let rows: u32 = connection
+        .query_row("SELECT count(*) FROM desktop_model_selection", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    let language: String = connection
+        .query_row("SELECT locale FROM ui_language_preference", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(language, "zh-CN");
+}
+
+#[test]
 fn the_initial_migration_has_no_tasks_and_the_second_adds_it() {
     let directory = tempdir().expect("temporary directory");
     let path = directory.path().join("stepwise.sqlite");
@@ -230,7 +265,7 @@ fn schema_migrations_are_recorded_once_and_in_order() {
         assert!(!applied_at.is_empty());
         versions.push(version);
     }
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
     assert!(store.path().ends_with(DATABASE_FILE));
 }
 

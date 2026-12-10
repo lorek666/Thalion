@@ -12,7 +12,7 @@ pub(crate) struct Migration {
 }
 
 /// The current schema version. Migrations only move forward.
-pub const LATEST_VERSION: u32 = 6;
+pub const LATEST_VERSION: u32 = 7;
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -38,6 +38,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 6,
         sql: V6_SQL,
+    },
+    Migration {
+        version: 7,
+        sql: V7_SQL,
     },
 ];
 
@@ -192,6 +196,14 @@ CREATE TABLE ui_language_preference (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   record_version INTEGER NOT NULL CHECK (record_version > 0),
   locale TEXT NOT NULL CHECK (record_version <> 1 OR locale IN ('en', 'zh-CN'))
+) STRICT;
+"#;
+
+const V7_SQL: &str = r#"
+CREATE TABLE desktop_model_selection (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  record_version INTEGER NOT NULL CHECK (record_version > 0),
+  selection_ref BLOB NOT NULL CHECK (record_version <> 1 OR length(selection_ref) = 16)
 ) STRICT;
 "#;
 

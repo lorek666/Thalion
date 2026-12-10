@@ -47,6 +47,25 @@ pub(super) struct BoundKey {
 }
 
 impl BoundKey {
+    pub(super) fn secret(&self) -> &SecretKey {
+        &self.key
+    }
+
+    pub(super) fn validate(
+        key: &SecretKey,
+        profile: &ConnectionProfile,
+    ) -> Result<(), ConnectionError> {
+        let raw = key.expose();
+        if raw.is_empty()
+            || raw.len() > 1024
+            || !raw.bytes().all(|byte| byte.is_ascii_graphic())
+            || profile.base.as_str().contains(raw)
+        {
+            return Err(ConnectionError::InvalidKey);
+        }
+        Ok(())
+    }
+
     pub(super) fn resolve(
         profile: &ConnectionProfile,
         input: Option<String>,
@@ -60,14 +79,7 @@ impl BoundKey {
                 _ => ConnectionError::Keyring,
             })?,
         };
-        let raw = key.expose();
-        if raw.is_empty()
-            || raw.len() > 1024
-            || !raw.bytes().all(|byte| byte.is_ascii_graphic())
-            || profile.base.as_str().contains(raw)
-        {
-            return Err(ConnectionError::InvalidKey);
-        }
+        Self::validate(&key, profile)?;
         Ok(Self {
             slot: profile.slot.clone(),
             key,
