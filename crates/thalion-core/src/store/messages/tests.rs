@@ -344,6 +344,102 @@ fn concurrent_message_appends_do_not_duplicate_seq() {
     assert_eq!(sequences, (1..=100_u64).collect::<Vec<_>>());
 }
 
+#[test]
+fn concurrent_history_writers_do_not_depend_on_sqlite_busy_polling() {
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    let (directory, observer) = store_with_session();
+    let writers: Vec<_> = (0..4)
+        .map(|_| {
+            let store = Store::open_at(directory.path()).unwrap();
+            store.conn.busy_timeout(Duration::ZERO).unwrap();
+            store
+        })
+        .collect();
+    let start = Arc::new(Barrier::new(writers.len()));
+    let workers: Vec<_> = writers
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut store)| {
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                for offset in 0..12 {
+                    let id = (index * 12 + offset) as u64;
+                    if index % 2 == 0 {
+                        store.append_message(
+                            SESSION,
+                            NewMessage::new("cw-1", user("item"), timestamp())
+                                .with_event(user_event(id)),
+                        )?;
+                    } else {
+                        store.append_event(Event::Compacted(crate::event::Compacted {
+                            context_window_id: "cw-2".into(),
+                            before_tokens: 140,
+                            after_tokens: 30,
+                            meta: meta(SESSION, id),
+                        }))?;
+                    }
+                }
+                Ok::<_, crate::store::StoreError>(())
+            })
+        })
+        .collect();
+    let results: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    for result in results {
+        result.unwrap();
+    }
+    let messages = observer.session_messages(SESSION).unwrap();
+    let events = observer.events(SESSION).unwrap();
+    assert_eq!(
+        messages.iter().map(|row| row.seq).collect::<Vec<_>>(),
+        (1..=24).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.meta().seq)
+            .collect::<Vec<_>>(),
+        (1..=48).collect::<Vec<_>>()
+    );
+    let linked: std::collections::HashSet<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::UserMessage(user) => Some(user.message_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(linked, messages.iter().map(|row| row.id.as_str()).collect());
+}
+
+#[test]
+fn a_foreign_busy_writer_returns_an_error_without_partial_or_duplicate_history() {
+    let (_directory, mut store) = store_with_session();
+    let foreign = rusqlite::Connection::open(store.path()).unwrap();
+    foreign.execute_batch("BEGIN IMMEDIATE").unwrap();
+    store.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let append = |store: &mut Store| {
+        store.append_message(
+            SESSION,
+            NewMessage::new("cw-1", user("one"), timestamp()).with_event(user_event(7)),
+        )
+    };
+    let result = append(&mut store);
+    assert!(
+        matches!(result, Err(crate::store::StoreError::Sqlite(error))
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+    );
+    assert!(store.session_messages(SESSION).unwrap().is_empty());
+    assert!(store.events(SESSION).unwrap().is_empty());
+    foreign.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(append(&mut store).unwrap().message.seq, 1);
+    assert_eq!(store.events(SESSION).unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn async_store_persists_messages_on_the_blocking_pool() {
     let (directory, mut store) = store_with_session();

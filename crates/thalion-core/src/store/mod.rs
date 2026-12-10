@@ -196,6 +196,7 @@ pub struct Store {
     pub(crate) conn: Connection,
     path: PathBuf,
     active_lock: fs::File,
+    history_lock_path: PathBuf,
 }
 
 impl Store {
@@ -221,6 +222,7 @@ impl Store {
             conn,
             path,
             active_lock: active,
+            history_lock_path: std::path::absolute(home.join("thalion.db.history.lock"))?,
         };
         if first_connection {
             store.recover_running_tasks(OffsetDateTime::now_utc())?;
@@ -233,6 +235,12 @@ impl Store {
     /// The database file path.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn history_writer(&self) -> Result<fs::File, StoreError> {
+        let permit = open_lock_file(&self.history_lock_path)?;
+        permit.lock()?;
+        Ok(permit)
     }
 
     /// Insert or update a session.
