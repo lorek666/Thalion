@@ -2,7 +2,7 @@
 
 **当前交接（2026-12-10，优先于后面的历史快照）：** M1-T17 的离线组合项已由 [#44](https://github.com/lorek666/Thalion/pull/44) 合入 `ef35584`；PR 首轮 9/9，主线因 macOS 容量只补跑一个作业后 9/9。D25 手动入口已由 [#45](https://github.com/lorek666/Thalion/pull/45) 合入 `7bcc3bf`；PR 第二轮 9/9，[主线首轮 9/9](https://github.com/lorek666/Thalion/actions/runs/48438726578)。两棵专属工作树均已清理。三个仅限 main、需所有者批准的环境没有测试账户 Secrets；真实 Provider 运行未验。[#44 收据](../../../evidence/m1-t17/solo-pr44/receipt.md) · [D25 收据](../../../evidence/m1-t17/solo-d25-delivery/receipt.md)。
 
-M2-T01 已由 [#46](https://github.com/lorek666/Thalion/pull/46) 合入 `b0ff762`；[PR 与主线均 9/9，任务树已清理](../../../evidence/m2-t01/solo-native-delivery/receipt.md)。当前推进[持久语言与系统语言](M2-T02-language.md)：T02a [#47](https://github.com/lorek666/Thalion/pull/47) 后端已完成本机专项及全工作区验证，T02b 先验界面失败恢复，正式桌面接线另验。待办：[#45 Windows 首轮](https://github.com/lorek666/Thalion/actions/runs/48437023493/job/148778412839) 的既有并发消息写入遇到 `DatabaseBusy`，同 SHA 单作业重跑通过不等于根治。下方为历史快照。
+M2：[桌面首步 #46](../../../evidence/m2-t01/solo-native-delivery/receipt.md) 与[持久语言存储 #47](../../../evidence/m2-t02a-language-preference/receipt.md) 已合入，后者主线 `37e803b`。两项 PR 与合并提交 CI 均 9/9，专属工作树已清理。当前推进 [T02b](M2-T02-language.md)：系统语言与真实窗口接线、跨进程读回、保存失败时不破坏原设置。待办：[#45 Windows 首轮](https://github.com/lorek666/Thalion/actions/runs/48437023493/job/148778412839) 的既有并发消息写入遇到 `DatabaseBusy`，同 SHA 单作业重跑通过不等于根治。下方为历史快照。
 
 当前里程碑：M1
 当前优先事项：M1-T10 会话恢复派发中，基线 `4b73181040080a3a14211be650fc1a9bd37d6d04`。M1-T07 已合并为 `4b73181`（main CI 48086683646 attempt 2 9/9）。全部 D 决策已定；后续 T11/T13 → T12/T15 → T16 → T14 → T17 → T18。
