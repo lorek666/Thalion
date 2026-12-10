@@ -62,8 +62,8 @@ impl GeminiTransport for Client {
 
 /// How to reach the official Gemini API.
 ///
-/// The base URL is private: production callers can only select the official
-/// endpoint. Tests use the crate-private constructor for a local mock server.
+/// The public constructor uses the official endpoint. Desktop choices supply
+/// a bundled preset; tests can use a local fixture.
 #[derive(Debug, Clone)]
 pub struct GeminiConfig {
     base_url: String,
@@ -78,15 +78,9 @@ impl GeminiConfig {
         keyring_service: impl Into<String>,
         keyring_account: impl Into<String>,
     ) -> Self {
-        Self {
-            base_url: OFFICIAL_BASE_URL.to_owned(),
-            keyring_service: keyring_service.into(),
-            keyring_account: keyring_account.into(),
-            timeout: DEFAULT_TIMEOUT,
-        }
+        Self::with_base_url(OFFICIAL_BASE_URL, keyring_service, keyring_account)
     }
 
-    #[cfg(test)]
     pub(crate) fn with_base_url(
         base_url: impl Into<String>,
         keyring_service: impl Into<String>,
@@ -122,10 +116,18 @@ impl fmt::Debug for GeminiProvider {
 impl GeminiProvider {
     /// Read the key from the OS keyring and create the provider.
     pub fn connect(config: GeminiConfig) -> Result<Self, ProviderInitError> {
-        let mut provider = Self::connect_with_source(config, &KeyringSource)?;
+        Self::connect_in(config, &KeyringSource, &thalion_home())
+    }
+
+    pub(crate) fn connect_in(
+        config: GeminiConfig,
+        source: &dyn KeySource,
+        home: &std::path::Path,
+    ) -> Result<Self, ProviderInitError> {
+        let mut provider = Self::connect_with_source(config, source)?;
         let endpoint = provider.endpoint("models");
         provider.capabilities =
-            CapabilityStore::persisted(&thalion_home(), endpoint.as_str(), OffsetDateTime::now_utc)
+            CapabilityStore::persisted(home, endpoint.as_str(), OffsetDateTime::now_utc)
                 .map_err(|_| ProviderInitError::CapabilityStorage)?;
         Ok(provider)
     }
@@ -251,10 +253,7 @@ impl GeminiProvider {
     }
 
     fn endpoint(&self, suffix: &str) -> Url {
-        let mut url = self.base_url.clone();
-        let base_path = url.path().trim_end_matches('/');
-        url.set_path(&format!("{base_path}/{GEMINI_API_VERSION}/{suffix}"));
-        url
+        api_endpoint(&self.base_url, suffix)
     }
 
     fn http_request(
@@ -316,13 +315,14 @@ impl GeminiProvider {
                 Some(ModelInfo { id, context_window })
             })
             .collect();
-        Ok(Page {
+        Page {
             models: parsed,
             next: list
                 .next_page_token
                 .filter(|token| !token.is_empty())
                 .map_or(Continuation::End, Continuation::Cursor),
-        })
+        }
+        .checked(&self.api_key)
     }
 
     async fn read_error_body(&self, response: ProviderResponse) -> ErrorResponse {
@@ -342,13 +342,20 @@ impl GeminiProvider {
         ErrorResponse::parse(&body, self.api_key.expose(), false)
     }
 
-    async fn open_stream(
+    pub(crate) async fn open_stream(
         &self,
         request: ChatRequest,
+        streaming: Option<bool>,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
+        if request.model.contains(self.api_key.expose()) {
+            return Err(ProviderError::Unsupported(
+                "invalid model identifier".into(),
+            ));
+        }
         validate_model_id(&request.model)?;
         let capabilities = self.capabilities.resolve(Vendor::Google, &request.model);
-        let mode = RequestMode::for_request(&request, &capabilities);
+        let mut mode = RequestMode::for_request(&request, &capabilities);
+        mode.streaming = streaming.unwrap_or(mode.streaming);
         let wire = build_request(&request, mode)?;
         let body = serde_json::to_vec(&wire).map_err(|_| {
             ProviderError::Unsupported("the request was not serializable".to_owned())
@@ -531,7 +538,7 @@ impl Provider for GeminiProvider {
         &self,
         request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
-        self.open_stream(request).await
+        self.open_stream(request, None).await
     }
 }
 
@@ -977,6 +984,13 @@ fn convert_schema(schema: &Value) -> Result<Value, ProviderError> {
         }
     }
     Ok(Value::Object(out))
+}
+
+pub(crate) fn api_endpoint(base: &Url, suffix: &str) -> Url {
+    let mut url = base.clone();
+    let base_path = base.path().trim_end_matches('/');
+    url.set_path(&format!("{base_path}/{GEMINI_API_VERSION}/{suffix}"));
+    url
 }
 
 /// Reject model identifiers that could change the request path.

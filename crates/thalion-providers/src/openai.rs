@@ -116,7 +116,12 @@ impl From<CredentialError> for ProviderInitError {
 pub(crate) struct SecretKey(String);
 
 impl SecretKey {
-    #[cfg(any(target_os = "macos", test, feature = "manual-smoke"))]
+    #[cfg(any(
+        target_os = "macos",
+        test,
+        feature = "manual-smoke",
+        feature = "desktop-connections"
+    ))]
     pub(crate) fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -187,8 +192,16 @@ impl fmt::Debug for OpenAiCompatibleProvider {
 impl OpenAiCompatibleProvider {
     /// Read the key from the OS keyring and create the provider.
     pub fn connect(config: OpenAiCompatibleConfig) -> Result<Self, ProviderInitError> {
-        Self::connect_with_source(config, &KeyringSource)?
-            .with_capability_home(&thalion_home(), OffsetDateTime::now_utc)
+        Self::connect_in(config, &KeyringSource, &thalion_home())
+    }
+
+    pub(crate) fn connect_in(
+        config: OpenAiCompatibleConfig,
+        source: &dyn KeySource,
+        home: &Path,
+    ) -> Result<Self, ProviderInitError> {
+        Self::connect_with_source(config, source)?
+            .with_capability_home(home, OffsetDateTime::now_utc)
     }
 
     fn with_capability_home(
@@ -339,7 +352,7 @@ impl OpenAiCompatibleProvider {
                 Err(error) => error,
             });
         }
-        Ok(parse_models(read_page(response).await?))
+        parse_models(read_page(response).await?).checked(&self.api_key)
     }
 
     fn authorization(&self) -> String {
@@ -364,12 +377,19 @@ impl OpenAiCompatibleProvider {
         Ok(ErrorResponse::parse(&body, self.api_key.expose(), false))
     }
 
-    async fn open_stream(
+    pub(crate) async fn open_stream(
         &self,
         request: ChatRequest,
+        streaming: Option<bool>,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
+        if request.model.contains(self.api_key.expose()) {
+            return Err(ProviderError::Unsupported(
+                "invalid model identifier".into(),
+            ));
+        }
         let capabilities = self.capabilities.resolve_compatible(&request.model);
-        let mode = RequestMode::for_request(&request, &capabilities);
+        let mut mode = RequestMode::for_request(&request, &capabilities);
+        mode.streaming = streaming.unwrap_or(mode.streaming);
         self.open_stream_with_mode(request, mode).await
     }
 
@@ -769,7 +789,7 @@ impl Provider for OpenAiCompatibleProvider {
         &self,
         request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
-        self.open_stream(request).await
+        self.open_stream(request, None).await
     }
 }
 
@@ -1225,12 +1245,14 @@ fn build_request(request: ChatRequest, mode: RequestMode) -> WireRequest {
     };
     let tool_choice = tools.as_ref().map(|_| "auto");
     let mut messages = Vec::with_capacity(request.messages.len() + 1);
-    messages.push(WireMessage {
-        role: "system",
-        content: Some(request.system),
-        tool_calls: None,
-        tool_call_id: None,
-    });
+    if !request.system.is_empty() {
+        messages.push(WireMessage {
+            role: "system",
+            content: Some(request.system),
+            tool_calls: None,
+            tool_call_id: None,
+        });
+    }
     messages.extend(wire_messages(&request.messages));
     WireRequest {
         model: request.model,
