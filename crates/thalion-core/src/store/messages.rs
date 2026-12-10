@@ -78,6 +78,7 @@ impl Store {
         if messages.is_empty() {
             return Ok(Vec::new());
         }
+        let _writer = self.history_writer()?;
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -65,6 +65,7 @@ impl Store {
             .usage
             .last()
             .ok_or(StoreError::InvalidTelemetryBatch)?;
+        let _writer = self.history_writer()?;
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
