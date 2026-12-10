@@ -2,7 +2,8 @@ export type Move = {from:string; to:string};
 export type ReviewKey = {task:string; call:string; digest:string; ticket:string};
 export type Review = {key:ReviewKey; moves:Move[]};
 export const usageFields = ['input','cached_input','cache_write_input','output','reasoning_output','total'] as const;
-export type Meter = {step:number; usage:Partial<Record<typeof usageFields[number],number>>; estimated_input:number | null};
+type Tokens = number | string;
+export type Meter = {step:number; usage:Partial<Record<typeof usageFields[number],Tokens>>; estimated_input:Tokens | null};
 const outcomes = ['completed','limit_reached','cancelled','truncated','error'] as const;
 export type TaskReply = {task:string; outcome:typeof outcomes[number]; detail:string | null; steps:number;
   telemetry_saved:boolean; answers:string[]; meter:Meter[]; moves:Move[]; can_undo:boolean;
@@ -13,12 +14,14 @@ export function record(value: unknown): value is Record<string,unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 const count = (value:unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const tokens = (value:unknown) => count(value) || (typeof value === 'string' && /^[1-9]\d{15,19}$/u.test(value)
+  && BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER) && BigInt(value) <= (1n << 64n) - 1n);
 const id = (value:unknown) => typeof value === 'string' && value.length > 0;
 const pair = (value:unknown) => record(value) && id(value.from) && id(value.to);
 
 export function isMeter(value:unknown): value is Meter {
-  return record(value) && count(value.step) && (value.estimated_input === null || count(value.estimated_input)) &&
-    record(value.usage) && Object.values(value.usage).every(count);
+  return record(value) && count(value.step) && (value.estimated_input === null || tokens(value.estimated_input)) &&
+    record(value.usage) && Object.values(value.usage).every(tokens);
 }
 export function isReview(value:unknown): value is Review {
   if (!record(value) || !record(value.key) || !Array.isArray(value.moves) || !value.moves.length) return false;

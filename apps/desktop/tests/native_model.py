@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import ssl
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 
@@ -103,3 +104,5 @@ if __name__ == "__main__":
     parser.add_argument("--publish-on-disposable-runner", action="store_true")
     options = parser.parse_args()
     check(options.binary.resolve(strict=True), options.publish_on_disposable_runner)
+    subprocess.run([sys.executable, Path(__file__).with_name("native_organizer.py"),
+                    options.binary.resolve(strict=True)], check=True)

@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
 
+#[path = "../../tests/organizer_probe.rs"]
+mod organizer_probe;
+
 const INSTALL: &str = r#"
 window.languageRouteTest = (() => {
   const get = id => document.getElementById(id);
@@ -93,7 +96,12 @@ fn wait(window: &WebviewWindow, script: &'static str, phase: &'static str) -> Re
     Err(phase.into())
 }
 
-fn run(window: &WebviewWindow, phase: &str, focus_window: bool) -> Result<(), String> {
+fn run(
+    window: &WebviewWindow,
+    phase: &str,
+    focus_window: bool,
+    folder: Option<&std::path::Path>,
+) -> Result<(), String> {
     let once = |script, phase: &'static str| {
         (evaluate(window, script).as_deref() == Some("true"))
             .then_some(())
@@ -119,6 +127,9 @@ fn run(window: &WebviewWindow, phase: &str, focus_window: bool) -> Result<(), St
         wait(window, "document.hasFocus()", "probe-document-not-focused")?;
     }
     once(INSTALL, "observer")?;
+    if let Some(folder) = folder {
+        return organizer_probe::run(window, phase, folder);
+    }
     match phase {
         "model-check" | "model-save" | "model-reopen" => {
             return model_flow(window, phase);
@@ -287,8 +298,17 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let renderer = temporary.path().join("renderer");
     let passed = Arc::new(AtomicBool::new(false));
     let receipt = Arc::clone(&passed);
+    let (builder, folder) = if matches!(
+        phase.as_str(),
+        "organizer-en" | "organizer-zh" | "organizer-advice"
+    ) {
+        let (builder, folder) = organizer_probe::setup(temporary.path())?;
+        (builder, Some(folder))
+    } else {
+        (thalion_desktop::desktop_builder(home), None)
+    };
     let app =
-        thalion_desktop::desktop_builder(home)
+        builder
             .setup(move |app| {
                 #[cfg(target_os = "macos")]
                 app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
@@ -318,7 +338,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 thread::Builder::new()
                     .name("language-route-check".into())
                     .spawn(move || {
-                        let result = run(&window, &phase, focus_window);
+                        let result = run(&window, &phase, focus_window, folder.as_deref());
                         let ok = result.is_ok();
                         let _ = writeln!(
                             stderr().lock(),

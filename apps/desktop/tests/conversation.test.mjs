@@ -99,3 +99,40 @@ test('wrong-task receipts cannot expose undo and disposed conversations discard 
   assert.equal(fixture.view,last);
   assert.equal(fixture.calls.some(([cmd]) => cmd === 'undo_folder_task'),false);
 });
+
+test('unreadable move previews stop rather than offering a blind approval', async () => {
+  const fixture = setup(), running = fixture.chat.send('preview');
+  fixture.emit({kind:'started',task:'t1'});
+  fixture.emit({kind:'review',preview:{key,moves:[{from:'a.txt'}]}});
+  assert.equal(fixture.view.pending.review,null);
+  assert.equal(fixture.view.error,'errors.chat.review');
+  assert.deepEqual(fixture.calls.slice(1),[['stop_folder_task',{session:3,folderId:5,task:'t1'}]]);
+  fixture.finish(receipt({outcome:'cancelled'}));
+  await running;
+});
+
+test('missing native evidence is not presented as a successful move or a zero-token reading', async () => {
+  for (const invalid of [receipt({can_undo:'true'}),receipt({meter:[{...meter,usage:{input:-1}}]})]) {
+    const fixture = setup(), running = fixture.chat.send('receipt');
+    fixture.finish(invalid);
+    await running;
+    assert.equal(fixture.view.turns[0].reply,null);
+    await fixture.chat.undo('t1');
+    assert.equal(fixture.calls.length,1);
+  }
+  const fixture = setup(), running = fixture.chat.send('usage');
+  fixture.finish(receipt({meter:[{step:1,usage:{},estimated_input:45}]}));
+  await running;
+  assert.deepEqual(fixture.view.turns[0].reply.meter[0].usage,{});
+});
+
+test('a large provider counter preserves exact digits without hiding verified file undo', async () => {
+  const fixture = setup(), running = fixture.chat.send('move');
+  fixture.finish(receipt({moves:[move],can_undo:true,meter:[
+    {step:2,usage:{total:'9007199254740993'},estimated_input:128},
+  ]}));
+  await running;
+  const turn = fixture.view.turns[0];
+  assert.equal(turn.reply?.can_undo,true);
+  assert.equal(turn.reply.meter[0].usage.total,'9007199254740993');
+});

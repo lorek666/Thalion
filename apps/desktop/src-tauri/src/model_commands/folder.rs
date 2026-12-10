@@ -174,10 +174,27 @@ async fn directory_from_dialog(window: WebviewWindow) -> Result<Option<PathBuf>,
     }
 }
 
+pub(crate) enum DirectorySource {
+    System,
+    #[cfg(feature = "native-smoke")]
+    Fixture(SelectedWorkspace),
+}
+
+impl DirectorySource {
+    async fn choose(&self, window: WebviewWindow) -> Result<Option<PathBuf>, FolderError> {
+        match self {
+            Self::System => directory_from_dialog(window).await,
+            #[cfg(feature = "native-smoke")]
+            Self::Fixture(folder) => Ok(Some(folder.path().to_owned())),
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn choose_work_folder(
     window: WebviewWindow,
     host: State<'_, ModelHost>,
+    source: State<'_, DirectorySource>,
     session: u32,
 ) -> Result<FolderReply, FolderError> {
     {
@@ -189,7 +206,7 @@ pub(crate) async fn choose_work_folder(
     }
     let home = host.home.clone();
     let result = async {
-        let Some(path) = directory_from_dialog(window).await? else {
+        let Some(path) = source.choose(window).await? else {
             return Ok(None);
         };
         tauri::async_runtime::spawn_blocking(move || SelectedWorkspace::select(&home, &path))

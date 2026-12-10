@@ -41,9 +41,9 @@ export function UsageReport({locale,rows}:{locale:UiLocale;rows:Meter[]}) {
       {!usageFields.some(field => row.usage[field] !== undefined) && <p>{text('onboarding.chat.noUsage')}</p>}
       <dl>{usageFields.flatMap(field => {
         const amount = row.usage[field];
-        return amount === undefined ? [] : [<div key={field}><dt>{text(`onboarding.chat.${field}`)}</dt><dd>{number.format(amount)}</dd></div>];
+        return amount === undefined ? [] : [<div key={field}><dt>{text(`onboarding.chat.${field}`)}</dt><dd>{number.format(BigInt(amount))}</dd></div>];
       })}
-      {row.estimated_input !== null && <div><dt>{text('onboarding.chat.estimated')}</dt><dd>{number.format(row.estimated_input)}</dd></div>}</dl>
+      {row.estimated_input !== null && <div><dt>{text('onboarding.chat.estimated')}</dt><dd>{number.format(BigInt(row.estimated_input))}</dd></div>}</dl>
     </div>)}
   </details>;
 }
