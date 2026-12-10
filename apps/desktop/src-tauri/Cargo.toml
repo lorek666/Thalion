@@ -15,10 +15,15 @@ path = "src/native_smoke.rs"
 required-features = ["native-smoke"]
 
 [dependencies]
+sys-locale.workspace = true
 tauri.workspace = true
+thalion-core = { path = "../../../crates/thalion-core" }
 
 [build-dependencies]
 tauri-build.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

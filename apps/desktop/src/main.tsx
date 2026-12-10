@@ -29,22 +29,24 @@ function useLanguageSelection() {
     const panel = current.current?.presenter.state();
     if (panel && canContinueLanguagePanel(panel)) complete(panel);
   };
-  const retrySave = (focus: (locale: UiLocale) => void) => {
+  const recover = (mode: 'retry' | 'session', focus: (locale: UiLocale) => void) => {
     const active = current.current;
     const panel = active?.presenter.state();
     if (!active || !panel || !canRetryLanguagePanel(panel)) return;
     focus(panel.selected);
-    void active.selection.select(panel.selected);
+    if (mode === 'session') active.selection.useForThisSession();
+    else void active.selection.select(panel.selected);
   };
-  return { view, choose, continueIfReady, retrySave };
+  return { view, choose, continueIfReady, recover };
 }
 
 function LanguageStep({ language, complete, prior }: {
   language: ReturnType<typeof useLanguageSelection>;
   complete: (pick: LanguagePanel) => void; prior: UiLocale | null;
 }) {
-  const { view, choose, continueIfReady, retrySave } = language;
+  const { view, choose, continueIfReady, recover } = language;
   const en = useRef<HTMLInputElement>(null), zh = useRef<HTMLInputElement>(null);
+  const focusChoice = (locale: UiLocale) => (locale === 'en' ? en : zh).current?.focus();
   const text = (key: MessageKey) => display.text(view.visible, key);
   useLayoutEffect(() => {
     document.documentElement.lang = view.visible;
@@ -76,12 +78,14 @@ function LanguageStep({ language, complete, prior }: {
       </fieldset>
       <p id="language-status" className="notice" role="status" aria-live="polite">{hint ? text(hint) : ''}</p>
       {canRetryLanguagePanel(view) && (
-        <button type="button" id="retry-language-save" className="secondary" aria-describedby="language-status"
-          onClick={() => retrySave(locale => (locale === 'en' ? en : zh).current?.focus())}>
-          {text('onboarding.language.retrySave')}
-        </button>
+        <div className="recovery">
+          <button type="button" id="retry-language-save" className="secondary" aria-describedby="language-status"
+            onClick={() => recover('retry', focusChoice)}>{text('onboarding.language.retrySave')}</button>
+          <button type="button" id="use-session-language" className="secondary" aria-describedby="language-status"
+            onClick={() => recover('session', focusChoice)}>{text('onboarding.language.useSession')}</button>
+        </div>
       )}
-      <p className="boundary">{text('onboarding.language.sessionOnly')}</p>
+      <p className="boundary">{text('onboarding.language.systemDefault')}</p>
     </div>
     <footer className="actions"><button type="button" id="continue" disabled={!canContinueLanguagePanel(view)}
       onClick={() => continueIfReady(complete)}>{text('common.actions.continue')}</button></footer>

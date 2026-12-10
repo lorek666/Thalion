@@ -1,7 +1,3 @@
-/**
- * Isolated M2 candidate. This module has no I/O: the integrator supplies a
- * locale source and one versioned locale-only slot. It does not register IPC.
- */
 export type UiLocale = 'en' | 'zh-CN';
 
 export interface LanguagePreferencePort {
@@ -21,9 +17,9 @@ class PreferenceError extends Error {
   readonly code: ErrorCode;
   constructor(code: ErrorCode) { super(code); this.name = 'PreferenceError'; this.code = code; }
 }
-const isLocale = (v: unknown): v is UiLocale => v === 'en' || v === 'zh-CN';
+export const isLocale = (value: unknown): value is UiLocale => value === 'en' || value === 'zh-CN';
 
-// This is a separate candidate record, NOT a schema for general app settings.
+// The frontend slot represents only a language, not general app settings.
 // Unknown versions, extended v1 documents, or unreadable bytes are read-only.
 function decode(raw: string | null): UiLocale | null | 'preserve' {
   if (raw === null) return null;
@@ -48,30 +44,31 @@ export function createLanguagePreferencePort(slot: VersionedLocaleSlot,
     getSystemLocale: systemLocale,
     async readPreferredLocale() {
       const value = decode(await slot.read());
-      return value === 'preserve' ? null : value;
+      if (value === 'preserve') throw new PreferenceError('preserve-record');
+      return value;
     },
     async writePreferredLocale(locale: UiLocale) {
       if (!isLocale(locale)) throw new PreferenceError('invalid-locale');
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const previous = await slot.read();
-        const value = decode(previous);
-        if (value === 'preserve') throw new PreferenceError('preserve-record');
-        if (value === locale) return;
-        const encoded = JSON.stringify({version:1, locale});
-        if (await slot.compareAndSwap(previous, encoded)) return;
-      }
+      const previous = await slot.read();
+      const value = decode(previous);
+      if (value === 'preserve') throw new PreferenceError('preserve-record');
+      if (value === locale) return;
+      const encoded = JSON.stringify({version:1, locale});
+      if (await slot.compareAndSwap(previous, encoded)) return;
+      if (decode(await slot.read()) === locale) return;
       throw new PreferenceError('contention');
     },
   };
 }
 
 type Origin = 'fallback' | 'system' | 'saved' | 'explicit';
-type Persistence = 'idle' | 'saving' | 'saved' | 'failed';
-export type SelectionState = Readonly<{source: Origin; selected: UiLocale; persistence: Persistence}>;
+type Persistence = 'idle' | 'saving' | 'saved' | 'failed' | 'session';
+export type SelectionState = Readonly<{source: Origin; selected: UiLocale; persistence: Persistence; readFailed?: true}>;
 export interface LanguageSelection {
   readonly ready: Promise<void>;
   state(): SelectionState;
   select(locale: UiLocale): Promise<boolean>;
+  useForThisSession(): boolean;
   dispose(): void;
 }
 const detected = (value: unknown): UiLocale | null => {
@@ -82,7 +79,7 @@ const detected = (value: unknown): UiLocale | null => {
   catch { return null; }
 };
 
-type SessionWrite = { locale: UiLocale; completed: Promise<boolean>; persistence: 'saving' | 'saved' | 'failed' };
+type SessionWrite = { locale: UiLocale; completed: Promise<boolean>; persistence: Exclude<Persistence, 'idle'> };
 // The stable injected port is the session owner; views can be disposed and
 // remounted while its accepted operations are still in flight.
 const sessionWrites = new WeakMap<LanguagePreferencePort, SessionWrite>();
@@ -123,13 +120,14 @@ export function openLanguageSelection(port: LanguagePreferencePort,
       }
       return;
     }
-    let saved: unknown;
-    try { saved = await port.readPreferredLocale(); } catch { /* fall back to injected locale */ }
+    let saved: unknown, readFailed = false;
+    try { saved = await port.readPreferredLocale(); } catch { readFailed = true; }
     if (disposed || revision !== 0) return;
     if (isLocale(saved)) { set({source:'saved', selected:saved, persistence:'idle'}); return; }
     let system: UiLocale | null = null;
     try { system = detected(await port.getSystemLocale()); } catch { /* leave as fallback */ }
-    if (!disposed && revision === 0) set({source:system ? 'system' : 'fallback', selected:system ?? 'en', persistence:'idle'});
+    if (!disposed && revision === 0) set({source:system ? 'system' : 'fallback', selected:system ?? 'en',
+      persistence:'idle', ...(readFailed ? {readFailed:true} : {})});
   })();
   return {
     ready,
@@ -149,6 +147,14 @@ export function openLanguageSelection(port: LanguagePreferencePort,
       });
       set({source:'explicit', selected:locale, persistence:'saving'});
       return outcome;
+    },
+    useForThisSession() {
+      const intent = sessionWrites.get(port);
+      if (disposed || state.persistence !== 'failed' || intent?.persistence !== 'failed'
+          || intent.locale !== state.selected) return false;
+      intent.persistence = 'session';
+      set({...state, persistence:'session'});
+      return true;
     },
     dispose() { disposed = true; },
   };

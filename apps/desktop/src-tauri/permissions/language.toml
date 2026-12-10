@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "language-preference"
+description = "Read the supported UI language and conditionally save a typed language choice."
+commands.allow = ["system_ui_language", "read_ui_language", "set_ui_language"]

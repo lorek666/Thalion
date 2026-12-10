@@ -1,4 +1,5 @@
 use std::io::{Write, stderr};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +86,7 @@ fn wait(window: &WebviewWindow, script: &'static str, phase: &'static str) -> Re
     Err(phase.into())
 }
 
-fn run(window: &WebviewWindow) -> Result<(), String> {
+fn run(window: &WebviewWindow, phase: &str) -> Result<(), String> {
     let once = |script, phase: &'static str| {
         (evaluate(window, script).as_deref() == Some("true"))
             .then_some(())
@@ -97,6 +98,45 @@ fn run(window: &WebviewWindow) -> Result<(), String> {
         "initial",
     )?;
     once(INSTALL, "observer")?;
+    match phase {
+        "chinese-to-english" => {
+            wait(
+                window,
+                "document.documentElement.lang === 'zh-CN' && document.getElementById('option-zh').checked",
+                "reopen-chinese",
+            )?;
+            once("languageRouteTest.select('en')", "switch-to-english")?;
+            return wait(window, "languageRouteTest.ready()", "english-saved");
+        }
+        "read-english" => {
+            return wait(
+                window,
+                "document.documentElement.lang === 'en' && document.getElementById('option-en').checked",
+                "reopen-english",
+            );
+        }
+        "session-only" => {
+            once("languageRouteTest.select('zh-CN')", "unsupported-choice")?;
+            wait(
+                window,
+                "!!document.getElementById('retry-language-save') && document.getElementById('continue').disabled",
+                "unsupported-save-blocked",
+            )?;
+            once(
+                "document.getElementById('use-session-language').click(); true",
+                "explicit-temporary-choice",
+            )?;
+            wait(
+                window,
+                "languageRouteTest.ready() && !document.getElementById('retry-language-save')",
+                "temporary-choice-ready",
+            )?;
+            once("languageRouteTest.next()", "temporary-continue")?;
+            return wait(window, "languageRouteTest.done()", "temporary-completion");
+        }
+        "round-trip" => {}
+        _ => return Err("unknown-test-phase".into()),
+    }
     for pick in [
         "languageRouteTest.select('en')",
         "languageRouteTest.select('zh-CN')",
@@ -130,10 +170,30 @@ fn run(window: &WebviewWindow) -> Result<(), String> {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let temporary = tempfile::tempdir()?;
+    let phase = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "round-trip".to_owned());
+    let home = if let Some(requested) = std::env::var_os("THALION_SMOKE_HOME") {
+        let home = PathBuf::from(requested).canonicalize()?;
+        let root = std::env::temp_dir().canonicalize()?;
+        if !home.starts_with(&root)
+            || home == root
+            || std::fs::read(home.join(".thalion-language-smoke"))?
+                != b"temporary-language-probe-v1\n"
+        {
+            return Err("a provisioned temporary language profile is required".into());
+        }
+        home
+    } else {
+        temporary.path().to_path_buf()
+    };
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let renderer = temporary.path().join("renderer");
     let passed = Arc::new(AtomicBool::new(false));
     let receipt = Arc::clone(&passed);
     let app =
-        tauri::Builder::default()
+        thalion_desktop::desktop_builder(home)
             .setup(move |app| {
                 #[cfg(target_os = "macos")]
                 app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
@@ -141,7 +201,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     app.config().app.windows.first().ok_or_else(|| {
                         std::io::Error::other("missing desktop window configuration")
                     })?;
-                let window = WebviewWindowBuilder::from_config(app, config)?
+                let builder = WebviewWindowBuilder::from_config(app, config)?;
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                let builder = builder.data_directory(renderer);
+                let window = builder
                     .visible(false)
                     .focused(false)
                     .devtools(false)
@@ -160,7 +223,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 thread::Builder::new()
                     .name("language-route-check".into())
                     .spawn(move || {
-                        let result = run(&window);
+                        let result = run(&window, &phase);
                         let ok = result.is_ok();
                         let _ = writeln!(
                             stderr().lock(),

@@ -1,4 +1,4 @@
-use tauri::{Builder, Url, WebviewWindowBuilder};
+use tauri::{Url, WebviewWindowBuilder};
 
 fn is_internal_app_url(url: &Url) -> bool {
     let (scheme, host) = if cfg!(windows) {
@@ -14,7 +14,7 @@ fn is_internal_app_url(url: &Url) -> bool {
 }
 
 fn main() -> tauri::Result<()> {
-    Builder::default()
+    thalion_desktop::desktop_builder(thalion_core::store::thalion_home())
         .setup(|app| {
             let config = app
                 .config()
