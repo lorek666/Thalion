@@ -4,6 +4,7 @@
 //! Gemini official providers.
 
 pub mod anthropic;
+pub mod catalog;
 pub mod gemini;
 pub mod openai;
 pub(crate) mod registry;

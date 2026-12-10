@@ -1685,6 +1685,41 @@ async fn truncated_json_keeps_only_complete_tool_inputs() {
 }
 
 #[tokio::test]
+async fn catalog_searches_later_anthropic_pages_and_keeps_cursor_in_its_parameter() {
+    use wiremock::matchers::{query_param, query_param_is_missing};
+    let server = WiremockMockServer::start().await;
+    let cursor = "opaque/next+page=2";
+    let entries: Vec<_> = (0..12)
+        .map(|index| json!({"id":format!("other-{index}")}))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(query_param_is_missing("after_id"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data":entries, "has_more":true, "last_id":cursor
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET")).and(path("/v1/models")).and(query_param("after_id", cursor))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data":[{"id":"other-0"},{"id":"claude-later","max_input_tokens":32000}], "has_more":false
+        }))).expect(1).mount(&server).await;
+    let provider = AnthropicProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let catalog = provider.model_catalog().await.unwrap();
+    let initial = catalog.search("");
+    assert_eq!(initial.len(), 8);
+    assert_eq!(initial[0].id, "claude-later");
+    assert_eq!(initial[0].context_window, Some(32000));
+    assert_eq!(catalog.search("OTHER-0").len(), 1);
+    assert!(!catalog.is_partial());
+}
+
+#[tokio::test]
 async fn models_prefer_reported_input_window_and_limit_the_first_page() {
     let mut models: Vec<_> = (0..10)
         .map(|i| json!({"id":format!("other-{i}")}))

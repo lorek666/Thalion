@@ -24,6 +24,7 @@ use thalion_core::store::{StoreError, thalion_home};
 use thalion_core::tool::new_tool_id;
 use time::OffsetDateTime;
 
+use crate::catalog::{Continuation, MAX_PAGES, ModelCatalog, Page, collect_pages, read_page};
 use crate::openai::{
     ErrorResponse, HttpRequest, HttpTransport, KeySource, KeyringSource, ProviderInitError,
     ProviderResponse, ReqwestTransport, SecretKey, endpoint_url, looks_context_overflow,
@@ -33,7 +34,6 @@ use crate::openai::{
 use crate::registry::{CapabilityStore, Vendor, builtin, conservative_default};
 use crate::selfcheck::{
     CACHE_PROBE_KEY, LONG_CONTEXT_PROBE_SYSTEM, STREAMING_PROBE_SYSTEM, TOOLS_PROBE_SYSTEM_PREFIX,
-    sort_models_by_mainstream_priority,
 };
 
 /// The official Anthropic API root. No relay or third-party address is built in.
@@ -43,7 +43,6 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 const PROVIDER_ID: &str = "anthropic";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 
 /// How to reach the official Anthropic API.
@@ -194,6 +193,14 @@ impl AnthropicProvider {
         self.list_models().await
     }
 
+    /// Discover chat models across bounded pages of the official models endpoint.
+    pub async fn model_catalog(&self) -> Result<ModelCatalog, ProviderError> {
+        collect_pages(self.timeout, MAX_PAGES, |cursor, timeout| {
+            self.model_page(cursor, timeout, true)
+        })
+        .await
+    }
+
     #[cfg(any(test, feature = "manual-smoke"))]
     pub(crate) async fn manual_smoke(
         &self,
@@ -256,9 +263,19 @@ impl AnthropicProvider {
         headers
     }
 
-    async fn fetch_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        let url = self.endpoint("models");
-        let timeout = self.timeout.min(MODELS_TIMEOUT);
+    async fn model_page(
+        &self,
+        cursor: Option<String>,
+        timeout: Duration,
+        paged: bool,
+    ) -> Result<Page, ProviderError> {
+        let mut url = self.endpoint("models");
+        if paged {
+            url.query_pairs_mut().append_pair("limit", "1000");
+        }
+        if let Some(cursor) = cursor {
+            url.query_pairs_mut().append_pair("after_id", &cursor);
+        }
         let mut headers = self.headers(None);
         headers.push(("accept".to_owned(), "application/json".to_owned()));
         let request = HttpRequest {
@@ -274,10 +291,8 @@ impl AnthropicProvider {
             let body = self.read_error_body(response).await;
             return Err(map_http_error(status, &body));
         }
-        let body = response.text().await?;
-        let models: WireModels = serde_json::from_str(&body)
-            .map_err(|_| ProviderError::Network("the model list was not valid JSON".to_owned()))?;
-        let mut parsed: Vec<ModelInfo> = models
+        let models: WireModels = read_page(response).await?;
+        let parsed = models
             .data
             .into_iter()
             .map(|model| ModelInfo {
@@ -288,10 +303,16 @@ impl AnthropicProvider {
                 id: model.id,
             })
             .collect();
-        sort_models_by_mainstream_priority(&mut parsed);
-        parsed.dedup_by(|left, right| left.id == right.id);
-        parsed.truncate(8);
-        Ok(parsed)
+        Ok(Page {
+            models: parsed,
+            next: if models.has_more {
+                models
+                    .last_id
+                    .map_or(Continuation::Unavailable, Continuation::Cursor)
+            } else {
+                Continuation::End
+            },
+        })
     }
 
     async fn read_error_body(&self, response: ProviderResponse) -> ErrorResponse {
@@ -506,7 +527,11 @@ impl Provider for AnthropicProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        self.fetch_models().await
+        Ok(collect_pages(self.timeout, 1, |cursor, timeout| {
+            self.model_page(cursor, timeout, false)
+        })
+        .await?
+        .search(""))
     }
 
     fn cache_input_accounting(&self) -> CacheInputAccounting {
@@ -782,8 +807,10 @@ const CACHE_EPHEMERAL: WireCacheControl = WireCacheControl { kind: "ephemeral" }
 
 #[derive(Deserialize)]
 struct WireModels {
-    #[serde(default)]
     data: Vec<WireModel>,
+    #[serde(default)]
+    has_more: bool,
+    last_id: Option<String>,
 }
 
 #[derive(Deserialize)]

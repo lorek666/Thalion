@@ -1422,6 +1422,34 @@ fn capabilities_resolve_builtin_google_and_user_override() {
 }
 
 #[tokio::test]
+async fn catalog_follows_gemini_pages_without_including_non_chat_models() {
+    let replies = [
+        json!({"models":[{"name":"models/embed","supportedGenerationMethods":["embedContent"]}],
+            "nextPageToken":"opaque+/="}),
+        json!({"models":[{"name":"models/gemini-later","supportedGenerationMethods":["generateContent"],
+            "inputTokenLimit":65432}]}),
+    ];
+    let transport = Arc::new(RecordingTransport::new(
+        replies
+            .into_iter()
+            .map(|page| Ok(ProviderResponse::mock_json(200, page)))
+            .collect(),
+    ));
+    let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(30));
+    let catalog = provider.model_catalog().await.unwrap();
+    assert!(!catalog.is_partial());
+    assert!(catalog.search("embed").is_empty());
+    assert_eq!(catalog.search("later")[0].context_window, Some(65432));
+    assert_eq!(catalog.search("")[0].id, "gemini-later");
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].path, "/v1beta/models");
+    assert!(requests[1].query_has("pageSize=1000"));
+    assert!(requests[1].query_has("pageToken=opaque%2B%2F%3D"));
+    assert!(requests[1].timeout.unwrap() <= Duration::from_secs(10));
+}
+
+#[tokio::test]
 async fn model_list_uses_the_ten_second_cap_and_context_windows() {
     let transport = Arc::new(RecordingTransport::new(vec![Ok(
         ProviderResponse::mock_json(

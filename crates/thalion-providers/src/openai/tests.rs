@@ -243,6 +243,61 @@ async fn empty_key_from_source_is_rejected() {
 }
 
 #[tokio::test]
+async fn catalog_search_finds_the_ninth_model_without_another_request() {
+    let server = MockServer::start(|_| {
+        let mut models: Vec<_> = (0..8)
+            .map(|index| json!({"id":format!("gpt-chat-{index:02}")}))
+            .collect();
+        models.push(json!({"id":"Custom-Needle","context_window":76543}));
+        models.push(json!({"id":"custom-embedding-needle"}));
+        Ok(ProviderResponse::mock_json(200, json!({"data":models})))
+    });
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let catalog = provider.model_catalog().await.unwrap();
+    assert!(!catalog.is_partial());
+    assert_eq!(catalog.search("").len(), 8);
+    assert_eq!(catalog.search("gPt-chat").len(), 8);
+    assert!(catalog.search("not-offered").is_empty());
+    let matches = catalog.search(" nEeDlE ");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].id, "Custom-Needle");
+    assert_eq!(matches[0].context_window, Some(76543));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_reports_partial_when_a_relay_advertises_unspecified_pagination() {
+    let server = MockServer::start(|_| {
+        Ok(ProviderResponse::mock_json(
+            200,
+            json!({
+                "data":[{"id":"gpt-visible"}], "has_more":true
+            }),
+        ))
+    });
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let catalog = provider.model_catalog().await.unwrap();
+    assert!(catalog.is_partial());
+    assert_eq!(catalog.search("")[0].id, "gpt-visible");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_rejects_a_success_envelope_without_a_model_array() {
+    let server = MockServer::start(|_| {
+        Ok(ProviderResponse::mock_json(
+            200,
+            json!({"error":"opaque-example"}),
+        ))
+    });
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let result = provider.model_catalog().await;
+    assert!(
+        matches!(result, Err(ProviderError::Network(detail)) if !detail.contains("opaque-example"))
+    );
+}
+
+#[tokio::test]
 async fn test_connection_sorts_mainstream_models_and_filters_non_chat_models() {
     let server = MockServer::start(|_request| {
         Ok(ProviderResponse::mock_json(
