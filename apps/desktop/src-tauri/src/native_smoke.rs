@@ -41,6 +41,13 @@ window.languageRouteTest = (() => {
       return !!get('done-title') && document.activeElement === get('done-title')
         && document.documentElement.lang === locale && document.title === before.title;
     },
+    modelReady() {
+      const service = get('model-service');
+      return service?.value === 'relay' && service.options.length === 4
+        && get('model-key')?.type === 'password' && get('model-key').value === ''
+        && get('model-address')?.value === '' && !!get('relay-disclosure')?.textContent
+        && get('done-title').textContent === (locale === 'en' ? 'Connect a model' : '接入模型');
+    },
     back() {
       restored = null;
       function observe(event) {
@@ -65,7 +72,7 @@ window.languageRouteTest = (() => {
 })(); true
 "#;
 
-fn evaluate(window: &WebviewWindow, script: &'static str) -> Option<String> {
+fn evaluate(window: &WebviewWindow, script: &str) -> Option<String> {
     let (sender, receiver) = mpsc::channel();
     window
         .eval_with_callback(script, move |value| {
@@ -113,6 +120,9 @@ fn run(window: &WebviewWindow, phase: &str, focus_window: bool) -> Result<(), St
     }
     once(INSTALL, "observer")?;
     match phase {
+        "model-check" | "model-save" | "model-reopen" => {
+            return model_flow(window, phase);
+        }
         "chinese-to-english" => {
             wait(
                 window,
@@ -161,6 +171,11 @@ fn run(window: &WebviewWindow, phase: &str, focus_window: bool) -> Result<(), St
         wait(window, "languageRouteTest.ready()", "selection")?;
         once("languageRouteTest.next()", "continue")?;
         wait(window, "languageRouteTest.done()", "done-focus-or-language")?;
+        wait(
+            window,
+            "languageRouteTest.modelReady()",
+            "native-model-entry",
+        )?;
         once("languageRouteTest.back()", "back")?;
         if wait(window, "languageRouteTest.focused()", "return-focus").is_err() {
             let status = evaluate(
@@ -195,6 +210,46 @@ fn run(window: &WebviewWindow, phase: &str, focus_window: bool) -> Result<(), St
     once("languageRouteTest.bilingual()", "catalog")
 }
 
+fn model_flow(window: &WebviewWindow, phase: &str) -> Result<(), String> {
+    let port = std::env::var("THALION_SMOKE_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .ok_or("missing-loopback-fixture")?;
+    if phase != "model-check"
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+    {
+        return Err("model-save-requires-disposable-runner".into());
+    }
+    let script = include_str!("../../tests/native_model.js");
+    let launch = format!("{script}\nvoid runModelProbe({port}, '{phase}'); true");
+    if evaluate(window, &launch).as_deref() != Some("true") {
+        return Err("launch-model-probe".into());
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
+        if let Some(value) = evaluate(window, "window.modelProbeResult || 'pending'") {
+            let code = value.trim_matches('"');
+            match code {
+                "passed" => return Ok(()),
+                "pending" => {}
+                stage
+                    if stage.starts_with("model-")
+                        && stage.len() < 60
+                        && stage
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'-') =>
+                {
+                    return Err(stage.into());
+                }
+                _ => return Err("invalid-model-receipt".into()),
+            }
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+    Err("model-probe-timeout".into())
+}
+
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
     let mut args = std::env::args().skip(1);
@@ -218,6 +273,16 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     } else {
         temporary.path().to_path_buf()
     };
+    if matches!(phase.as_str(), "model-check" | "model-save") {
+        use thalion_core::store::{LanguagePreferences, SavedLanguage, UiLanguage};
+        let preferences = LanguagePreferences::open_at(&home)?;
+        match preferences.read()? {
+            SavedLanguage::Missing
+                if preferences.compare_and_swap(None, UiLanguage::English)? => {}
+            SavedLanguage::Present(UiLanguage::English) => {}
+            _ => return Err("expected an isolated English model fixture".into()),
+        }
+    }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let renderer = temporary.path().join("renderer");
     let passed = Arc::new(AtomicBool::new(false));

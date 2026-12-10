@@ -247,34 +247,36 @@ impl CheckedChoice {
     }
 
     /// The only public route to publication accepts an actual successful check, not a model ID.
-    pub fn save(self) -> Result<ConfiguredModel, ConnectionError> {
+    pub fn save(&self) -> Result<ConfiguredModel, ConnectionError> {
         self.save_with(&NativeRecords)
     }
 
-    fn save_with(self, records: &impl Records) -> Result<ConfiguredModel, ConnectionError> {
+    fn save_with(&self, records: &impl Records) -> Result<ConfiguredModel, ConnectionError> {
         let cleaned = self.source.setup.publish(
             &self.selected,
             self.source.verified.bound_key().secret(),
             records,
         )?;
         Ok(ConfiguredModel {
-            choice: self,
+            source: self.source.clone(),
+            choice: self.selected.clone(),
             previous_retired: cleaned,
         })
     }
 }
 
 pub struct ConfiguredModel {
-    choice: CheckedChoice,
+    source: Arc<DiscoveredChoice>,
+    choice: ModelChoice,
     pub previous_retired: bool,
 }
 
 impl ConfiguredModel {
     pub fn selection(&self) -> &ModelChoice {
-        &self.choice.selected
+        &self.choice
     }
     pub fn provider(&self) -> &dyn Provider {
-        self.choice.source.verified.connection().provider()
+        self.source.verified.connection().provider()
     }
 }
 

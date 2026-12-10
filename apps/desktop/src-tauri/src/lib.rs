@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+mod model_commands;
+mod model_editor;
 
 use tauri::State;
 use thalion_core::store::{LanguagePreferences, SavedLanguage, StoreError, UiLanguage};
@@ -61,14 +63,22 @@ async fn set_ui_language(
     .await
 }
 
-/// Build the native host with only typed language commands and a host-owned data directory.
+/// Build the native host with typed onboarding commands and a host-owned data directory.
 pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
+        .manage(model_commands::ModelHost::new(home.clone()))
         .manage(LanguageHome(home))
         .invoke_handler(tauri::generate_handler![
             system_ui_language,
             read_ui_language,
-            set_ui_language
+            set_ui_language,
+            model_commands::open_model_setup,
+            model_commands::invalidate_model_work,
+            model_commands::close_model_setup,
+            model_commands::discover_model_choices,
+            model_commands::search_model_choices,
+            model_commands::check_model_choice,
+            model_commands::save_model_choice
         ])
 }
 

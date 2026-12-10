@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "model-setup"
+description = "Verify an explicit model choice, search its local catalog and save the checked selection."
+commands.allow = ["open_model_setup", "invalidate_model_work", "close_model_setup", "discover_model_choices", "search_model_choices", "check_model_choice", "save_model_choice"]

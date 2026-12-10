@@ -4854,11 +4854,14 @@ dependencies = [
 name = "thalion-desktop"
 version = "0.0.0"
 dependencies = [
+ "serde",
  "sys-locale",
  "tauri",
  "tauri-build",
  "tempfile",
  "thalion-core",
+ "thalion-providers",
+ "tokio",
 ]
 
 [[package]]
