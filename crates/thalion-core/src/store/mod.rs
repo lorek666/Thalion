@@ -6,6 +6,7 @@
 mod capabilities;
 mod checkpoints;
 mod events;
+mod language_preferences;
 mod messages;
 mod migrate;
 mod resume;
@@ -34,6 +35,7 @@ use crate::event::Event;
 pub use capabilities::{CapabilityPersistence, SelfCheckRecord};
 pub use checkpoints::CheckpointRecord;
 pub use events::{event_json_line, events_to_jsonl, redact_args};
+pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
 pub use resume::{ResumeReport, UNKNOWN_TOOL_RESULT_CONTENT};
 pub use tool_calls::ToolCallRecord;

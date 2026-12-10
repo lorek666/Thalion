@@ -230,7 +230,7 @@ fn schema_migrations_are_recorded_once_and_in_order() {
         assert!(!applied_at.is_empty());
         versions.push(version);
     }
-    assert_eq!(versions, vec![1, 2, 3, 4, 5]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
     assert!(store.path().ends_with(DATABASE_FILE));
 }
 
@@ -239,6 +239,10 @@ fn schema_matches_the_contract() {
     let directory = tempdir().expect("temporary directory");
     let store = Store::open_at(directory.path()).expect("store opens");
     let expected: &[(&str, &[&str])] = &[
+        (
+            "ui_language_preference",
+            &["id", "record_version", "locale"],
+        ),
         (
             "spans",
             &[
