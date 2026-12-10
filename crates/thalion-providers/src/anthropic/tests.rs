@@ -27,6 +27,93 @@ use crate::registry::{Vendor, builtin};
 
 const TEST_KEY: &str = "sk-test-T03-anthropic";
 
+async fn manual_model_server() -> WiremockMockServer {
+    use wiremock::matchers::header;
+    let server = WiremockMockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("x-api-key", TEST_KEY))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"claude-sonnet-4-6"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn manual_smoke_anthropic_stops_at_first_rate_limit_on_selected_model() {
+    use wiremock::matchers::{body_partial_json, header};
+    let server = manual_model_server().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("x-api-key", TEST_KEY))
+        .and(body_partial_json(json!({"model":"claude-sonnet-4-6"})))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = AnthropicProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let failure = adapter.manual_smoke("claude-sonnet-4-6").await.unwrap_err();
+    assert_eq!(
+        serde_json::to_value(failure).unwrap(),
+        json!({"stage":"probe","code":"rate_limited"})
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn manual_smoke_anthropic_uses_measured_nonstreaming_for_the_text_task() {
+    use wiremock::matchers::body_partial_json;
+    let server = manual_model_server().await;
+    let one_chunk = message_start(json!({"input_tokens":4,"output_tokens":1}))
+        + &text_start(0)
+        + &text_delta(0, "one")
+        + &block_stop(0)
+        + &message_delta("end_turn", json!({"output_tokens":1}))
+        + &message_stop();
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_partial_json(json!({"stream":true})))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(one_chunk, "text/event-stream"))
+        .expect(5)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_partial_json(json!({"max_tokens":16})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"msg_last","type":"message","role":"assistant","model":"claude-sonnet-4-6",
+            "content":[{"type":"text","text":"3"}],"stop_reason":"end_turn",
+            "usage":{"input_tokens":4,"output_tokens":1}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = AnthropicProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let receipt = adapter.manual_smoke("claude-sonnet-4-6").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(receipt).unwrap(),
+        json!({
+            "tools":false,"streaming":false,"long_context":false,"prompt_cache":false,"text_task":true
+        })
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 7);
+    let last: Value = requests[6].body_json().unwrap();
+    assert_ne!(last["stream"], true);
+    assert!(last.get("tools").is_none());
+}
+
 struct StaticKeySource {
     key: SecretKey,
     loads: AtomicUsize,

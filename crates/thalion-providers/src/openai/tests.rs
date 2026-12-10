@@ -25,6 +25,74 @@ mod server;
 const TEST_KEY: &str = "sk-test-T03";
 const LONG_CONTEXT_MARKER: &str = "THALION-LONG-CONTEXT-MARKER-7F3A";
 
+#[tokio::test]
+async fn manual_smoke_real_adapter_finishes_degraded_without_executing_tools() {
+    let server = WiremockMockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(bearer_token(TEST_KEY))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"gpt-4o-mini"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST")).and(path("/v1/chat/completions")).and(bearer_token(TEST_KEY))
+        .respond_with(|request: &wiremock::Request| {
+            let body = request.body_json::<Value>().unwrap();
+            assert_eq!(body["model"], "gpt-4o-mini");
+            if body["max_tokens"] == 16 && body["stream"] == true {
+                ResponseTemplate::new(422)
+            } else if body["stream"] == true {
+                let events = data(json!({"choices":[{"delta":{"content":"3"}}]}))
+                    + &data(json!({"choices":[{"delta":{},"finish_reason":"stop"}]})) + done();
+                ResponseTemplate::new(200).set_body_raw(events, "text/event-stream")
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "choices":[{"message":{"content":"3"},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":8,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":0}}
+                }))
+            }
+        }).expect(6).mount(&server).await;
+    let adapter = OpenAiCompatibleProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let result = adapter.manual_smoke("gpt-4o-mini").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        json!({
+            "tools":false,"streaming":false,"long_context":false,"prompt_cache":false,"text_task":true
+        })
+    );
+}
+
+#[tokio::test]
+async fn manual_smoke_rejected_key_never_starts_completion_or_reports_provider_text() {
+    let server = WiremockMockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(bearer_token(TEST_KEY))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({"error":{"message":TEST_KEY}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = OpenAiCompatibleProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let failure = adapter.manual_smoke("gpt-4o-mini").await.unwrap_err();
+    assert_eq!(
+        serde_json::to_value(failure).unwrap(),
+        json!({"stage":"connection","code":"invalid_key"})
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
 #[test]
 fn outbound_credential_headers_are_sensitive_in_request_debug() {
     let transport = super::ReqwestTransport::new(reqwest::Client::new());

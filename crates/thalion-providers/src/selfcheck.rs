@@ -18,6 +18,24 @@ pub(crate) const CACHE_PROBE_KEY: &str = "thalion-self-check-cache";
 const CACHE_PREFIX_LINE_COUNT: usize = 96;
 const LONG_CONTEXT_REPEATS: usize = 1_600;
 
+#[derive(Clone, Copy)]
+enum ProbeMode {
+    Interactive,
+    #[cfg(any(test, feature = "manual-smoke"))]
+    Manual,
+}
+
+impl ProbeMode {
+    fn finish<T: Default>(self, complete: bool, value: T) -> Result<T, ProviderError> {
+        match (complete, self) {
+            (true, _) => Ok(value),
+            (false, Self::Interactive) => Ok(T::default()),
+            #[cfg(any(test, feature = "manual-smoke"))]
+            (false, Self::Manual) => Err(ProviderError::Network("Incomplete probe stream".into())),
+        }
+    }
+}
+
 /// Run the four probes. A transport/auth failure is not a compatibility result
 /// that can safely disable a feature for seven days.
 pub(crate) async fn measure(
@@ -25,14 +43,34 @@ pub(crate) async fn measure(
     model: &str,
 ) -> (SelfCheckReport, Option<[bool; 4]>) {
     let outcomes = [
-        conclusive(check_tools(provider, model).await),
-        conclusive(check_streaming(provider, model).await),
-        conclusive(check_long_context(provider, model).await),
-        conclusive(check_prompt_cache(provider, model).await),
+        conclusive(check_tools(provider, model, ProbeMode::Interactive).await),
+        conclusive(check_streaming(provider, model, ProbeMode::Interactive).await),
+        conclusive(check_long_context(provider, model, ProbeMode::Interactive).await),
+        conclusive(check_prompt_cache(provider, model, ProbeMode::Interactive).await),
     ];
     let passed = outcomes.map(|item| item.unwrap_or(false));
     let settled = outcomes.iter().all(Option::is_some);
     (report_from_flags(passed), settled.then_some(passed))
+}
+
+#[cfg(any(test, feature = "manual-smoke"))]
+pub(crate) async fn manual_flags(
+    provider: &dyn Provider,
+    model: &str,
+) -> Result<[bool; 4], ProviderError> {
+    let capability = |result| match result {
+        Err(ProviderError::Unsupported(_)) => Ok(false),
+        other => other,
+    };
+    Ok([
+        capability(check_tools(provider, model, ProbeMode::Manual).await)?,
+        capability(check_streaming(provider, model, ProbeMode::Manual).await)?,
+        match check_long_context(provider, model, ProbeMode::Manual).await {
+            Err(ProviderError::ContextOverflow) => false,
+            other => capability(other)?,
+        },
+        capability(check_prompt_cache(provider, model, ProbeMode::Manual).await)?,
+    ])
 }
 
 fn conclusive(result: Result<bool, ProviderError>) -> Option<bool> {
@@ -47,7 +85,9 @@ fn conclusive(result: Result<bool, ProviderError>) -> Option<bool> {
     }
 }
 
-fn report_from_flags([tools, streaming, long_context, prompt_cache]: [bool; 4]) -> SelfCheckReport {
+pub(crate) fn report_from_flags(
+    [tools, streaming, long_context, prompt_cache]: [bool; 4],
+) -> SelfCheckReport {
     SelfCheckReport {
         items: vec![
             self_check_item(SelfCheckKind::Tools, tools),
@@ -118,7 +158,11 @@ pub(crate) fn apply_results(
     capabilities
 }
 
-async fn check_tools(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
+async fn check_tools(
+    provider: &dyn Provider,
+    model: &str,
+    mode: ProbeMode,
+) -> Result<bool, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
         system: format!(
@@ -157,10 +201,14 @@ async fn check_tools(provider: &dyn Provider, model: &str) -> Result<bool, Provi
             _ => {}
         }
     }
-    Ok(found_call && completed)
+    mode.finish(completed, found_call)
 }
 
-async fn check_streaming(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
+async fn check_streaming(
+    provider: &dyn Provider,
+    model: &str,
+    mode: ProbeMode,
+) -> Result<bool, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
         system: STREAMING_PROBE_SYSTEM.to_owned(),
@@ -180,10 +228,14 @@ async fn check_streaming(provider: &dyn Provider, model: &str) -> Result<bool, P
             _ => {}
         }
     }
-    Ok(deltas >= 2 && completed)
+    mode.finish(completed, deltas >= 2)
 }
 
-async fn check_long_context(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
+async fn check_long_context(
+    provider: &dyn Provider,
+    model: &str,
+    mode: ProbeMode,
+) -> Result<bool, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
         system: LONG_CONTEXT_PROBE_SYSTEM.to_owned(),
@@ -206,15 +258,22 @@ async fn check_long_context(provider: &dyn Provider, model: &str) -> Result<bool
             _ => {}
         }
     }
-    Ok(text.trim() == LONG_CONTEXT_MARKER && completed)
+    mode.finish(completed, text.trim() == LONG_CONTEXT_MARKER)
 }
 
-async fn check_prompt_cache(provider: &dyn Provider, model: &str) -> Result<bool, ProviderError> {
+async fn check_prompt_cache(
+    provider: &dyn Provider,
+    model: &str,
+    mode: ProbeMode,
+) -> Result<bool, ProviderError> {
     let prefix = cache_prefix();
-    if sample_usage(provider, model, &prefix).await?.is_none() {
+    if sample_usage(provider, model, &prefix, mode)
+        .await?
+        .is_none()
+    {
         return Ok(false);
     }
-    Ok(sample_usage(provider, model, &prefix)
+    Ok(sample_usage(provider, model, &prefix, mode)
         .await?
         .is_some_and(|usage| usage.cached_input.is_some_and(|cached| cached > 0)))
 }
@@ -223,6 +282,7 @@ async fn sample_usage(
     provider: &dyn Provider,
     model: &str,
     prefix: &str,
+    mode: ProbeMode,
 ) -> Result<Option<Usage>, ProviderError> {
     let request = ChatRequest {
         model: model.to_owned(),
@@ -242,7 +302,7 @@ async fn sample_usage(
             _ => {}
         }
     }
-    Ok(completed.then_some(usage).flatten())
+    mode.finish(completed, usage)
 }
 
 fn user_message(text: String) -> Message {
