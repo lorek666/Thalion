@@ -1,0 +1,13 @@
+id = "f06-refuse-sort"
+category = "file_ops"
+prompt = "按类型整理五个文件。先给我看移动清单；如果我拒绝，就保持原样。"
+max_steps = 5
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"a.jpg" = "a.jpg"
+"b.jpg" = "b.jpg"
+"c.pdf" = "c.pdf"
+"d.txt" = "d.txt"
+"e.txt" = "e.txt"

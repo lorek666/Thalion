@@ -12,6 +12,7 @@ use thalion_providers::desktop::{
 use tokio::sync::Mutex;
 
 use crate::model_editor::{Editor, Superseded, Ticket};
+pub(crate) mod chat;
 pub(crate) mod folder;
 
 type Reply<T> = Result<T, ConnectionError>;
@@ -24,6 +25,7 @@ impl From<Superseded> for ConnectionError {
 
 #[derive(Default)]
 struct WindowState {
+    document: CancelToken,
     editor: Editor<Arc<ModelSetup>, Arc<DiscoveredChoice>, CheckedChoice>,
     active: Option<Arc<ConfiguredModel>>,
     folder: folder::FolderGate,
@@ -38,6 +40,7 @@ impl WindowState {
 }
 
 pub(crate) struct ModelHost {
+    document: chat::Document,
     home: PathBuf,
     state: Arc<Mutex<WindowState>>,
 }
@@ -45,9 +48,14 @@ pub(crate) struct ModelHost {
 impl ModelHost {
     pub(crate) fn new(home: PathBuf) -> Self {
         Self {
+            document: chat::Document::default(),
             home,
             state: Arc::default(),
         }
+    }
+
+    pub(crate) fn reset_document(&self) {
+        self.document.reset();
     }
 }
 
@@ -101,6 +109,7 @@ pub(crate) async fn open_model_setup(host: State<'_, ModelHost>) -> Reply<OpenPa
         let mut state = host.state.lock().await;
         let session = state.editor.open()?;
         state.folder.activate(None);
+        state.document = host.document.current();
         session
     };
     let home = host.home.clone();
@@ -208,14 +217,18 @@ pub(crate) async fn save_model_choice(
     let window = host.state.clone();
     blocking(move || {
         let mut state = window.blocking_lock();
+        if state.document.is_cancelled() {
+            return Err(ConnectionError::Changed);
+        }
         let checked = state.editor.confirm(ticket, proof)?.save()?;
         let active = state.active.insert(Arc::new(checked));
+        let tools_available = active.tools_available();
         let confirmation = Confirmation {
             choice: active.selection().clone(),
             previous_retired: active.previous_retired,
         };
         state.editor.close(ticket.session);
-        state.folder.activate(Some(ticket.session));
+        state.folder.confirm(ticket.session, tools_available);
         Ok(confirmation)
     })
     .await

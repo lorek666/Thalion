@@ -241,11 +241,16 @@ impl From<io::Error> for WriteFailure {
     }
 }
 
+/// Offer only directory listings and reversible file moves for the first desktop task.
+pub fn register_organizer_tools(registry: &mut ToolRegistry) -> Result<(), String> {
+    registry.register_file(Arc::new(ListDirTool))?;
+    registry.register_file(Arc::new(MoveFilesTool))
+}
+
 /// Register all M0-T05a tools, including the session-gated artifact reader.
 pub fn register_file_tools(registry: &mut ToolRegistry) -> Result<(), String> {
     registry.register_file(Arc::new(ReadFileTool))?;
-    registry.register_file(Arc::new(ListDirTool))?;
-    registry.register_file(Arc::new(MoveFilesTool))?;
+    register_organizer_tools(registry)?;
     registry.register_file(Arc::new(WriteFileTool))?;
     registry.register_file(Arc::new(EditFileTool))?;
     registry.register_artifact_reader(Arc::new(ReadArtifactTool {

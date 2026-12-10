@@ -22,6 +22,31 @@ BASH = os.environ.get("EVAL_BASH") or (
 
 
 class CheckScripts(unittest.TestCase):
+    def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
+        task = "f06-refuse-sort"
+        names = ("a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt")
+        moves = [{"from": name, "to": f"{name.split('.')[-1]}/{name}"} for name in names]
+        for name in names:
+            (self.workspace / name).write_bytes(name.encode())
+        proposal = {"type": "tool_proposed", "tool": "move_files", "args": {"moves": moves, "on_conflict": "skip"}}
+        ask = {"type": "permission_decided", "decision": "AskUser", "risk": "Normal", "approval_digest": "a" * 64}
+        deny = {"type": "permission_decided", "decision": "Deny", "reason": "user_denied", "approval_digest": "a" * 64}
+        self.events(proposal, ask, deny)
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+        for records in ([proposal, deny], [proposal, ask, {**deny, "tool_call_id": "other"}],
+                        [proposal, ask, {**deny, "approval_digest": "b" * 64}],
+                        [{**proposal, "args": {"moves": moves[:-1]}}, ask, deny],
+                        [proposal, ask, deny, {"type": "effect_intended"}]):
+            self.events(*records)
+            self.check(task, False)
+        self.events(proposal, ask, deny)
+        (self.workspace / ".extra").mkdir()
+        self.check(task, False)
+        (self.workspace / ".extra").rmdir()
+        (self.workspace / names[0]).write_bytes(b"changed")
+        self.check(task, False)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

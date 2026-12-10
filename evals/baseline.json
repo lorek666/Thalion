@@ -12,6 +12,7 @@
     "f03-edit-note",
     "f04-undo-edit",
     "f05-create-note",
+    "f06-refuse-sort",
     "h01-http-reading-hours",
     "h02-http-refused",
     "h03-http-byte-limit",

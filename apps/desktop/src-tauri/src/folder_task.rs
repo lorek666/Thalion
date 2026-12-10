@@ -1,0 +1,338 @@
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::Serialize;
+use thalion_core::agent::{Agent, SessionHistory, TaskRequest};
+use thalion_core::permission::DefaultPermissionService;
+use thalion_core::provider::{Provider, Usage};
+use thalion_core::session::{Part, Role, TaskEndKind, TaskOutcome};
+use thalion_core::store::{AsyncStore, UiLanguage};
+use thalion_core::tool::{CheckpointStore, new_tool_id};
+use thalion_providers::desktop::ConfiguredModel;
+use thalion_tools::{SelectedWorkspace, ToolRegistry, register_organizer_tools};
+use tokio::sync::Mutex as AsyncMutex;
+
+mod activity;
+mod review;
+use activity::Activity;
+pub(crate) use review::ReviewKey;
+use review::{MovePair, MovePreview};
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TaskError {
+    Changed,
+    Busy,
+    Unavailable,
+    InvalidMessage,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum TaskNotice {
+    Started { task: String },
+    Text { text: String },
+    Usage { reading: MeterReading },
+    Review { preview: MovePreview },
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct MeterReading {
+    step: u32,
+    usage: Usage,
+    estimated_input: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TaskReply {
+    answers: Vec<String>,
+    meter: Vec<MeterReading>,
+    task: String,
+    outcome: TaskOutcome,
+    detail: Option<TaskEndKind>,
+    steps: u32,
+    telemetry_saved: bool,
+    moves: Vec<MovePair>,
+    can_undo: bool,
+    moves_not_approved: bool,
+    needs_inspection: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct UndoReply {
+    files_restored: u32,
+    conflicts: Vec<Option<String>>,
+}
+
+#[derive(Default)]
+struct State {
+    closed: bool,
+    picking: bool,
+    live: Option<Arc<Activity>>,
+    undoable: HashSet<String>,
+}
+
+pub(crate) struct FolderConversation {
+    workspace: Arc<SelectedWorkspace>,
+    session: String,
+    history: Arc<AsyncMutex<SessionHistory>>,
+    state: Mutex<State>,
+}
+
+struct Lease<'a>(&'a FolderConversation);
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live
+            .take()
+        {
+            live.cancel.cancel();
+        }
+    }
+}
+
+struct CheckedModel<'a> {
+    provider: &'a dyn Provider,
+    model: &'a str,
+    tools: bool,
+}
+
+impl FolderConversation {
+    pub(crate) fn new(workspace: SelectedWorkspace) -> Self {
+        Self {
+            workspace: Arc::new(workspace),
+            session: new_tool_id(),
+            history: Arc::default(),
+            state: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn pause_for_picker(&self) -> bool {
+        let Ok(_exclusive) = self.history.try_lock() else {
+            return false;
+        };
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.closed || state.picking {
+            return false;
+        }
+        state.picking = true;
+        true
+    }
+
+    pub(crate) fn resume_after_picker(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .picking = false;
+    }
+
+    pub(crate) fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        if let Some(live) = &state.live {
+            live.cancel.cancel();
+        }
+        state.undoable.clear();
+    }
+
+    pub(crate) fn stop(&self, task: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .live
+            .as_ref()
+            .filter(|live| live.id == task)
+            .is_some_and(|live| {
+                live.cancel.cancel();
+                true
+            })
+    }
+
+    pub(crate) fn answer(&self, key: &ReviewKey, approve: bool) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        !state.closed
+            && state
+                .live
+                .as_ref()
+                .filter(|live| live.id == key.task)
+                .is_some_and(|live| live.answer(key, approve))
+    }
+
+    pub(crate) async fn send(
+        &self,
+        model: &ConfiguredModel,
+        message: String,
+        locale: UiLanguage,
+        deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
+    ) -> Result<TaskReply, TaskError> {
+        self.run(
+            CheckedModel {
+                provider: model.provider(),
+                model: &model.selection().model,
+                tools: model.tools_available(),
+            },
+            message,
+            locale,
+            deliver,
+        )
+        .await
+    }
+
+    async fn run(
+        &self,
+        model: CheckedModel<'_>,
+        message: String,
+        locale: UiLanguage,
+        deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
+    ) -> Result<TaskReply, TaskError> {
+        if message.trim().is_empty() || message.len() > 64 * 1024 {
+            return Err(TaskError::InvalidMessage);
+        }
+        let mut history = self.history.try_lock().map_err(|_| TaskError::Busy)?;
+        let active = Arc::new(Activity::new(self.workspace.path(), deliver));
+        {
+            let mut state = self.state.lock().map_err(|_| TaskError::Unavailable)?;
+            if state.closed {
+                return Err(TaskError::Changed);
+            }
+            if state.picking {
+                return Err(TaskError::Busy);
+            }
+            state.live = Some(active.clone());
+        }
+        let _lease = Lease(self);
+        if !active.send(TaskNotice::Started {
+            task: active.id.clone(),
+        }) {
+            return Err(TaskError::Changed);
+        }
+        let workspace = self.workspace.clone();
+        let (session, task) = (self.session.clone(), active.id.clone());
+        let mut ctx = tokio::task::spawn_blocking(move || {
+            let store = workspace
+                .open_checkpoints()
+                .map_err(|_| TaskError::Unavailable)?;
+            store
+                .task_context(session, task)
+                .map_err(|_| TaskError::Unavailable)
+        })
+        .await
+        .map_err(|_| TaskError::Unavailable)??;
+        ctx.cancel = active.cancel.clone();
+        let home = self.workspace.application_home();
+        let store = AsyncStore::open_at(home.into())
+            .await
+            .map_err(|_| TaskError::Unavailable)?;
+        let mut registry = ToolRegistry::at(home);
+        if model.tools {
+            register_organizer_tools(&mut registry).map_err(|_| TaskError::Unavailable)?;
+        }
+        let observe = active.clone();
+        let first = history.messages().len();
+        let permission = DefaultPermissionService::new();
+        let result = Agent::new(model.provider, &registry, &permission, active.as_ref())
+            .run_task(
+                &mut history,
+                TaskRequest::conversation(model.model, message, locale),
+                &ctx,
+                move |event| observe.observe(event),
+            )
+            .await;
+        let effects = active.take_effects();
+        let answers = history.messages()[first..]
+            .iter()
+            .filter(|row| row.role == Role::Assistant)
+            .flat_map(|row| row.parts.iter())
+            .filter_map(|part| match part {
+                Part::Text(text) if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        if effects.can_undo {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.closed {
+                state.undoable.insert(active.id.clone());
+            }
+        }
+        let telemetry_saved = store
+            .append_task_telemetry(
+                self.session.clone(),
+                active.id.clone(),
+                ctx.workspace.clone(),
+                history.take_task_telemetry(),
+            )
+            .await
+            .is_ok();
+        Ok(TaskReply {
+            answers,
+            meter: effects.meter,
+            task: active.id.clone(),
+            outcome: result.outcome,
+            detail: result.kind,
+            steps: result.steps,
+            telemetry_saved,
+            moves: effects.moves,
+            can_undo: effects.can_undo,
+            moves_not_approved: effects.not_approved,
+            needs_inspection: effects.needs_inspection,
+        })
+    }
+
+    pub(crate) async fn undo(&self, task: &str) -> Result<UndoReply, TaskError> {
+        let guard = self
+            .history
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| TaskError::Busy)?;
+        {
+            let state = self.state.lock().map_err(|_| TaskError::Unavailable)?;
+            if state.closed || !state.undoable.contains(task) {
+                return Err(TaskError::Changed);
+            }
+            if state.picking {
+                return Err(TaskError::Busy);
+            }
+        }
+        let workspace = self.workspace.clone();
+        let owner = task.to_owned();
+        let (report, _guard) = tokio::task::spawn_blocking(move || {
+            let store = workspace
+                .open_checkpoints()
+                .map_err(|_| TaskError::Unavailable)?;
+            store
+                .undo_task(&owner)
+                .map(|report| (report, guard))
+                .map_err(|_| TaskError::Unavailable)
+        })
+        .await
+        .map_err(|_| TaskError::Unavailable)??;
+        if report.conflicts.is_empty() {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .undoable
+                .remove(task);
+        }
+        Ok(UndoReply {
+            files_restored: report.files_restored,
+            conflicts: report
+                .conflicts
+                .iter()
+                .map(|path| {
+                    path.strip_prefix(self.workspace.path())
+                        .ok()
+                        .and_then(Path::to_str)
+                        .map(str::to_owned)
+                })
+                .collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

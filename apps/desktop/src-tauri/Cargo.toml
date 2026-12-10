@@ -15,6 +15,7 @@ path = "src/native_smoke.rs"
 required-features = ["native-smoke"]
 
 [dependencies]
+async-trait.workspace = true
 serde.workspace = true
 sys-locale.workspace = true
 tauri.workspace = true
@@ -28,7 +29,9 @@ tokio.workspace = true
 tauri-build.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
+thalion-providers = { path = "../../../crates/thalion-providers", features = ["desktop-connections", "mock"] }
 
 [lints]
 workspace = true

@@ -98,6 +98,7 @@ async fn actual_model_verification_is_not_publication_until_explicit_save() {
     assert!(records.values.borrow().is_empty());
     records.refuse_locator.set(false);
     let active = checked.save_with(&records).unwrap();
+    assert!(!active.tools_available());
     assert!(matches!(
         checked.save_with(&records),
         Err(ConnectionError::Changed)
