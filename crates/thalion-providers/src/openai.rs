@@ -27,6 +27,7 @@ use thalion_core::store::{StoreError, thalion_home};
 use time::macros::format_description;
 use time::{OffsetDateTime, PrimitiveDateTime};
 
+use crate::catalog::{Continuation, ModelCatalog, Page, collect_pages, read_page};
 use crate::registry::{CapabilityStore, builtin_compatible, conservative_default};
 use crate::selfcheck::{
     CACHE_PROBE_KEY, LONG_CONTEXT_PROBE_SYSTEM, STREAMING_PROBE_SYSTEM, TOOLS_PROBE_SYSTEM_PREFIX,
@@ -34,7 +35,6 @@ use crate::selfcheck::{
 
 const PROVIDER_ID: &str = "openai-compatible";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 const MAX_ERROR_DETAIL_CHARS: usize = 512;
 
@@ -264,7 +264,12 @@ impl OpenAiCompatibleProvider {
 
     /// The connection test: fetch `/v1/models` with the models timeout.
     pub async fn test_connection(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        self.fetch_models().await
+        self.list_models().await
+    }
+
+    /// Discover the full bounded list returned by the OpenAI-compatible models endpoint.
+    pub async fn model_catalog(&self) -> Result<ModelCatalog, ProviderError> {
+        collect_pages(self.timeout, 1, |_, timeout| self.model_page(timeout)).await
     }
 
     #[cfg(any(test, feature = "manual-smoke"))]
@@ -322,9 +327,8 @@ impl OpenAiCompatibleProvider {
         self.capabilities.clear_override(&model.into())
     }
 
-    async fn fetch_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+    async fn model_page(&self, timeout: Duration) -> Result<Page, ProviderError> {
         let url = endpoint_url(&self.base_url, "models");
-        let timeout = self.timeout.min(MODELS_TIMEOUT);
         let request = HttpRequest::get(url, self.authorization(), Some(timeout));
         let response = self.transport.send(request).await?;
         if !response.is_success() {
@@ -335,10 +339,7 @@ impl OpenAiCompatibleProvider {
                 Err(error) => error,
             });
         }
-        let body = response.text().await?;
-        let models: WireModels = serde_json::from_str(&body)
-            .map_err(|_| ProviderError::Network("the model list was not valid JSON".to_owned()))?;
-        Ok(parse_models(models))
+        Ok(parse_models(read_page(response).await?))
     }
 
     fn authorization(&self) -> String {
@@ -742,7 +743,7 @@ impl Provider for OpenAiCompatibleProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        self.fetch_models().await
+        Ok(self.model_catalog().await?.search(""))
     }
 
     fn cache_input_accounting(&self) -> CacheInputAccounting {
@@ -819,8 +820,8 @@ impl RequestMode {
     }
 }
 
-fn parse_models(models: WireModels) -> Vec<ModelInfo> {
-    let mut parsed: Vec<ModelInfo> = models
+fn parse_models(models: WireModels) -> Page {
+    let parsed = models
         .data
         .into_iter()
         .filter(|model| is_chat_model(&model.id))
@@ -829,10 +830,14 @@ fn parse_models(models: WireModels) -> Vec<ModelInfo> {
             context_window: model.context_window,
         })
         .collect();
-    crate::selfcheck::sort_models_by_mainstream_priority(&mut parsed);
-    parsed.dedup_by(|left, right| left.id == right.id);
-    parsed.truncate(8);
-    parsed
+    Page {
+        models: parsed,
+        next: if models.has_more {
+            Continuation::Unavailable
+        } else {
+            Continuation::End
+        },
+    }
 }
 
 fn is_chat_model(id: &str) -> bool {
@@ -1321,8 +1326,9 @@ fn wire_tool_call(call: &ToolCall) -> WireToolCall {
 
 #[derive(Deserialize)]
 struct WireModels {
-    #[serde(default)]
     data: Vec<WireModel>,
+    #[serde(default)]
+    has_more: bool,
 }
 
 #[derive(Deserialize)]

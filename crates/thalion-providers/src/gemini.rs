@@ -23,6 +23,7 @@ use thalion_core::session::{Message, Part, Role};
 use thalion_core::store::{StoreError, thalion_home};
 use time::OffsetDateTime;
 
+use crate::catalog::{Continuation, MAX_PAGES, ModelCatalog, Page, collect_pages, read_page};
 use crate::openai::{
     ErrorResponse, KeySource, KeyringSource, ProviderInitError, ProviderResponse, SecretKey,
     classify_reqwest_error, map_http_error, normalize_base_url, normalized_timeout, retry_after,
@@ -31,7 +32,6 @@ use crate::openai::{
 use crate::registry::{CapabilityStore, Vendor, builtin, conservative_default};
 use crate::selfcheck::{
     CACHE_PROBE_KEY, LONG_CONTEXT_PROBE_SYSTEM, STREAMING_PROBE_SYSTEM, TOOLS_PROBE_SYSTEM_PREFIX,
-    sort_models_by_mainstream_priority,
 };
 
 /// The official Gemini API root. No relay or third-party address is built in.
@@ -43,7 +43,6 @@ pub(crate) const MISSING_SIGNATURE: &str = "skip_thought_signature_validator";
 
 const PROVIDER_ID: &str = "gemini";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 
 #[async_trait]
@@ -196,6 +195,14 @@ impl GeminiProvider {
         self.list_models().await
     }
 
+    /// Discover generation-capable models across bounded pages of the native Gemini endpoint.
+    pub async fn model_catalog(&self) -> Result<ModelCatalog, ProviderError> {
+        collect_pages(self.timeout, MAX_PAGES, |cursor, timeout| {
+            self.model_page(cursor, timeout)
+        })
+        .await
+    }
+
     #[cfg(any(test, feature = "manual-smoke"))]
     pub(crate) async fn manual_smoke(
         &self,
@@ -267,21 +274,26 @@ impl GeminiProvider {
         Ok(request)
     }
 
-    async fn fetch_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+    async fn model_page(
+        &self,
+        cursor: Option<String>,
+        timeout: Duration,
+    ) -> Result<Page, ProviderError> {
         let mut url = self.endpoint("models");
         url.query_pairs_mut().append_pair("pageSize", "1000");
+        if let Some(cursor) = cursor {
+            url.query_pairs_mut().append_pair("pageToken", &cursor);
+        }
         let mut request = self.http_request(Method::GET, url, "application/json")?;
-        *request.timeout_mut() = Some(self.timeout.min(MODELS_TIMEOUT));
+        *request.timeout_mut() = Some(timeout);
         let response = self.transport.send(request).await?;
         if !response.is_success() {
             let status = response.status();
             let body = self.read_error_body(response).await;
             return Err(map_gemini_http_error(status, &body));
         }
-        let body = response.text().await?;
-        let list: WireModelList = serde_json::from_str(&body)
-            .map_err(|_| ProviderError::Network("the model list was not valid JSON".to_owned()))?;
-        let mut parsed: Vec<ModelInfo> = list
+        let list: WireModelList = read_page(response).await?;
+        let parsed = list
             .models
             .into_iter()
             .filter(|model| {
@@ -290,7 +302,7 @@ impl GeminiProvider {
                     .iter()
                     .any(|method| method == "generateContent")
             })
-            .map(|model| {
+            .filter_map(|model| {
                 let id = model
                     .name
                     .strip_prefix("models/")
@@ -300,13 +312,17 @@ impl GeminiProvider {
                     .input_token_limit
                     .filter(|limit| *limit > 0)
                     .or_else(|| builtin(Vendor::Google, &id).map(|cap| cap.context_window));
-                ModelInfo { id, context_window }
+                validate_model_id(&id).ok()?;
+                Some(ModelInfo { id, context_window })
             })
             .collect();
-        sort_models_by_mainstream_priority(&mut parsed);
-        parsed.dedup_by(|left, right| left.id == right.id);
-        parsed.truncate(8);
-        Ok(parsed)
+        Ok(Page {
+            models: parsed,
+            next: list
+                .next_page_token
+                .filter(|token| !token.is_empty())
+                .map_or(Continuation::End, Continuation::Cursor),
+        })
     }
 
     async fn read_error_body(&self, response: ProviderResponse) -> ErrorResponse {
@@ -496,7 +512,11 @@ impl Provider for GeminiProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        self.fetch_models().await
+        Ok(collect_pages(self.timeout, 1, |cursor, timeout| {
+            self.model_page(cursor, timeout)
+        })
+        .await?
+        .search(""))
     }
 
     fn cache_input_accounting(&self) -> CacheInputAccounting {
@@ -1091,8 +1111,8 @@ impl WireUsage {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct WireModelList {
-    #[serde(default)]
     models: Vec<WireModel>,
+    next_page_token: Option<String>,
 }
 
 #[derive(Deserialize)]
