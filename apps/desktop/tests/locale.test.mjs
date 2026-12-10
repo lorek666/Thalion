@@ -15,7 +15,13 @@ function createSessionSlot() {
     },
   };
 }
-test('both desktop catalogs have matching complete sets',()=>{assert.equal(isCompleteCatalog(en),true);assert.equal(isCompleteCatalog(zh),true);assert.equal(Object.keys(en).length,19);});
+test('both desktop catalogs have matching complete sets',()=>{
+  assert.equal(isCompleteCatalog(en),true);
+  assert.equal(isCompleteCatalog(zh),true);
+  const modelKeys = Object.keys(en).filter(key => /^(onboarding\.(model|preset|feature|fallback)|errors\.model)\./u.test(key));
+  assert.equal(Object.keys(en).length - modelKeys.length,19);
+  assert.equal(modelKeys.length,57);
+});
 test('English exists before Chinese is loaded; Chinese uses the complete catalog',async()=>{let calls=0;const l=buildLocaleDisplay(async()=>{calls++;return zh;});await l.ready;assert.equal(calls,0);assert.equal(l.text('en','onboarding.language.title'),'Choose your language');assert.equal(await l.loadChinese(),true);assert.equal(l.text('zh-CN','onboarding.language.title'),'选择界面语言');assert.equal(l.text('zh-CN','onboarding.language.sessionOnly'),zh['onboarding.language.sessionOnly']);assert.equal(calls,1);});
 test('partial Chinese bundles cannot replace English and can be retried',async()=>{let calls=0;const l=buildLocaleDisplay(async()=>++calls===1?{...zh,'common.app.name':''}:zh);await l.ready;assert.equal(await l.loadChinese(),false);assert.equal(l.text('en','common.app.name'),'Thalion');assert.equal(l.text('zh-CN','onboarding.language.title'),'Choose your language');assert.equal(await l.loadChinese(),true);assert.equal(l.text('zh-CN','onboarding.language.title'),'选择界面语言');});
 test('explicit language carries across in-app remount, not to a fresh session',async()=>{const settings=createSessionSlot(),owner=createDesktopLanguageRuntime({settings,getSystemLocale:async()=>null});const view=owner.mount();await view.ready;assert.equal(await view.select('zh-CN'),true);view.dispose();const next=owner.mount();await next.ready;assert.equal(next.state().selected,'zh-CN');assert.equal(next.state().source,'saved');owner.dispose();assert.equal(await createSessionSlot().read(),null);});

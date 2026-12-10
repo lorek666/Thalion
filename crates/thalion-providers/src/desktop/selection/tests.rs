@@ -90,7 +90,18 @@ async fn actual_model_verification_is_not_publication_until_explicit_save() {
     let checked = candidate.check("demo", false).await.unwrap();
     assert!(checked.report().items.iter().all(|item| !item.passed));
     assert!(records.values.borrow().is_empty());
+    records.refuse_locator.set(true);
+    assert!(matches!(
+        checked.save_with(&records),
+        Err(ConnectionError::Keyring)
+    ));
+    assert!(records.values.borrow().is_empty());
+    records.refuse_locator.set(false);
     let active = checked.save_with(&records).unwrap();
+    assert!(matches!(
+        checked.save_with(&records),
+        Err(ConnectionError::Changed)
+    ));
     assert_eq!(active.selection().model, "demo");
     let restored = ModelSetup::open_with(home.path(), &records).unwrap();
     assert!(

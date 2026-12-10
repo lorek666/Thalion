@@ -13,6 +13,12 @@
         "local": true,
         "webviews": ["main"],
         "permissions": ["language-preference"]
+      }, {
+        "identifier": "main-model",
+        "description": "Model onboarding for the local main webview",
+        "local": true,
+        "webviews": ["main"],
+        "permissions": ["model-setup"]
       }],
       "csp": {
         "default-src": "'self'",

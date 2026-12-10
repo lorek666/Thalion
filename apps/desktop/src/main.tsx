@@ -5,6 +5,7 @@ import type { MessageKey } from './locale-display.ts';
 import { desktopRuntime, display } from './desktop-runtime.ts';
 import { canContinueLanguagePanel, canRetryLanguagePanel, createLanguagePanelPresenter, initialLanguagePanel, languagePanelNotice, type LanguagePanel } from './language-panel.ts';
 import './shell.css';
+import { ModelStep } from './model-panel.tsx';
 
 function useLanguageSelection() {
   const current = useRef<{
@@ -96,22 +97,9 @@ function App() {
   const language = useLanguageSelection();
   const [completed, setCompleted] = useState<LanguagePanel | null>(null);
   const last = useRef<UiLocale | null>(null);
-  const title = useRef<HTMLHeadingElement>(null);
-  useLayoutEffect(() => { if (completed) title.current?.focus(); }, [completed]);
-  const text = (key: MessageKey) => display.text(completed?.visible ?? 'en', key);
   return <main className="shell">
     {completed
-      ? <section className="panel" id="done-panel" aria-labelledby="done-title">
-          <div className="content">
-            <h1 id="done-title" ref={title} tabIndex={-1}>{text('onboarding.language.completeTitle')}</h1>
-            <p>{text('onboarding.language.completeDescription')}</p>
-          </div>
-          <footer className="actions">
-            <button type="button" id="back" className="secondary" onClick={() => setCompleted(null)}>
-              {text('common.actions.back')}
-            </button>
-          </footer>
-        </section>
+      ? <ModelStep locale={completed.visible} back={() => setCompleted(null)} />
       : <LanguageStep language={language} prior={last.current} complete={pick => { last.current = pick.selected; setCompleted(pick); }} />}
   </main>;
 }

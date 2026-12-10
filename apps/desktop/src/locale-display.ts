@@ -6,6 +6,10 @@ export type MessageKey = keyof typeof english;
 export type Catalog = Record<MessageKey, string>;
 const keys = Object.keys(english) as MessageKey[];
 
+export function isMessageKey(value: string): value is MessageKey {
+  return Object.hasOwn(english, value);
+}
+
 function interpolations(text: string): string[] | null {
   const expressions: string[] = [];
   let start: number | undefined;

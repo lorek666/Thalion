@@ -53,9 +53,13 @@ Check the counts of restored files and conflicts. Conflicting files are not over
 
 Enter a new message when prompted. Thalion restores recent, verified, completed conversation text only; it neither replays tools nor carries forward approvals. If there is no matching history, omit `--resume` to start a new chat. To select the interface language explicitly, add `--locale en` or `--locale zh-CN`.
 
-## Try the desktop language step from source
+## Try desktop model setup from source
 
-The desktop window lets you choose English or Simplified Chinese, continue, and go back. On first use it follows your system language, falling back to English when the language is unavailable or unsupported. Your explicit choice is saved on this device and takes precedence the next time you open the app. If saving fails, you can retry or use the language for this session only without replacing your existing setting. The window does not contact a model or access a workspace folder. This is not an installer.
+On first use, Thalion follows your system language, falling back to English if it is unavailable or unsupported. Choose English or Simplified Chinese. Your saved choice takes precedence next time. If saving fails, retry or use the language for this session without replacing your existing setting.
+
+Select **Continue** to connect a model. The default is a custom relay with no prefilled address; official providers are also available. Enter your key and, for a relay, its address. Select **Test connection**. A relay can see everything sent to the model, including file contents and command results. Search the model list or enter an exact model ID. **Check model** sends test messages, not your files, and may incur token charges.
+
+Review the four results and select **Save this model**. Models without tool support are limited to chat. The key stays in your system credential store; leave the key field blank to reuse it for the same destination next time. Going back without saving leaves the previous selection intact. This source preview does not yet include workspace selection, desktop chat or an installer.
 
 With the repository's pinned Rust, Node and pnpm versions on your development machine, run these commands from the repository root:
 
