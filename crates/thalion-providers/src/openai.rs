@@ -1254,6 +1254,22 @@ fn build_request(request: ChatRequest, mode: RequestMode) -> WireRequest {
         });
     }
     messages.extend(wire_messages(&request.messages));
+    if !request.dynamic_environment.is_empty() {
+        if let Some(last) = messages.last_mut().filter(|last| last.role == "user") {
+            let text = last.content.get_or_insert_with(String::new);
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&request.dynamic_environment);
+        } else {
+            messages.push(WireMessage {
+                role: "user",
+                content: Some(request.dynamic_environment),
+                tool_calls: None,
+                tool_call_id: None,
+            });
+        }
+    }
     WireRequest {
         model: request.model,
         messages,

@@ -184,6 +184,7 @@ fn chat_request(model: &str) -> ChatRequest {
         }],
         tools: Vec::new(),
         max_output: 256,
+        dynamic_environment: String::new(),
         cache_key: Some("session-1".to_owned()),
     }
 }
@@ -652,6 +653,7 @@ async fn cache_prefix_is_stable_and_prompt_cache_key_is_the_session() {
     });
     let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
     let mut first = chat_request("gpt-4o-mini");
+    first.dynamic_environment = "Reply in the user's UI language: en".into();
     first.tools = vec![
         ToolSpec {
             name: "z_tool".to_owned(),
@@ -665,6 +667,7 @@ async fn cache_prefix_is_stable_and_prompt_cache_key_is_the_session() {
         },
     ];
     let mut second = first.clone();
+    second.dynamic_environment = "Reply in the user's UI language: zh-CN".into();
     second.messages.push(Message {
         role: Role::Assistant,
         parts: vec![Part::Text("ok".to_owned())],
@@ -697,6 +700,16 @@ async fn cache_prefix_is_stable_and_prompt_cache_key_is_the_session() {
     let first_body: Value = serde_json::from_slice(&requests[0].body).expect("first body");
     let second_body: Value = serde_json::from_slice(&requests[1].body).expect("second body");
     assert_eq!(first_body["prompt_cache_key"], "session-1");
+    assert_eq!(first_body["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        first_body["messages"][1]["content"],
+        "hello\n\nReply in the user's UI language: en"
+    );
+    assert_eq!(second_body["messages"][1]["content"], "hello");
+    assert_eq!(
+        second_body["messages"][3]["content"],
+        "next\n\nReply in the user's UI language: zh-CN"
+    );
     assert_eq!(second_body["prompt_cache_key"], "session-1");
     assert_eq!(first_body["tools"][0]["function"]["name"], "a_tool");
     assert_eq!(first_body["tools"][1]["function"]["name"], "z_tool");
@@ -715,6 +728,7 @@ async fn request_serializes_assistant_tool_calls_and_tool_results() {
     });
     let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
     let mut request = chat_request("gpt-4o-mini");
+    request.dynamic_environment = "Reply in the user's UI language: en".into();
     request.messages = vec![
         Message {
             role: Role::User,
@@ -762,6 +776,10 @@ async fn request_serializes_assistant_tool_calls_and_tool_results() {
     assert_eq!(body["messages"][3]["role"], "tool");
     assert_eq!(body["messages"][3]["tool_call_id"], "call_1");
     assert_eq!(body["messages"][3]["content"], "file contents");
+    assert_eq!(
+        body["messages"][4],
+        json!({"role":"user","content":"Reply in the user's UI language: en"})
+    );
 }
 
 #[tokio::test]

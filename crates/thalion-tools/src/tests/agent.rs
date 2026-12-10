@@ -39,6 +39,7 @@ fn request() -> TaskRequest {
         model: "fixture".into(),
         system: "fixture system".into(),
         user_message: "fixture prompt".into(),
+        dynamic_environment: String::new(),
         max_output: 400,
         limits: TaskLimits {
             max_steps: 10,

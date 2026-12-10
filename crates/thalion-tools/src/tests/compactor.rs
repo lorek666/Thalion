@@ -63,6 +63,7 @@ fn chat(messages: Vec<Message>) -> ChatRequest {
         messages,
         tools: vec![tool_spec()],
         max_output: 400,
+        dynamic_environment: String::new(),
         cache_key: Some("session-1".to_owned()),
     }
 }

@@ -635,6 +635,20 @@ fn build_request(request: ChatRequest, mode: RequestMode) -> WireRequest {
             block.set_cache_breakpoint();
         }
     }
+    if !request.dynamic_environment.is_empty() {
+        let block = WireContent::Text {
+            text: request.dynamic_environment,
+            cache_control: None,
+        };
+        if let Some(last) = messages.last_mut().filter(|last| last.role == "user") {
+            last.content.push(block);
+        } else {
+            messages.push(WireMessage {
+                role: "user",
+                content: vec![block],
+            });
+        }
+    }
     WireRequest {
         model: request.model,
         max_tokens: request.max_output,

@@ -213,6 +213,7 @@ fn request() -> ChatRequest {
         messages: vec![message("first")],
         tools: vec![tool("mcp_server_b__read"), tool("local")],
         max_output: 1024,
+        dynamic_environment: String::new(),
         cache_key: Some("session-1".to_owned()),
     }
 }

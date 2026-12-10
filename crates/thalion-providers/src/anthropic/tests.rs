@@ -273,6 +273,7 @@ fn chat_request(model: &str) -> ChatRequest {
         }],
         tools: Vec::new(),
         max_output: 256,
+        dynamic_environment: String::new(),
         cache_key: Some("session-1".to_owned()),
     }
 }
@@ -495,6 +496,7 @@ async fn request_body_has_top_level_system_and_paired_tool_results() {
     let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(5));
     let mut request = chat_request("claude-sonnet-4-6");
     request.system = "You are a test assistant.".to_owned();
+    request.dynamic_environment = "Reply in the user's UI language: zh-CN".into();
     request.messages = vec![
         Message {
             role: Role::User,
@@ -567,6 +569,10 @@ async fn request_body_has_top_level_system_and_paired_tool_results() {
     assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "toolu_1");
     assert_eq!(body["messages"][2]["content"][0]["content"], "hi");
     assert_eq!(body["messages"][2]["content"][0]["is_error"], true);
+    assert_eq!(
+        body["messages"][2]["content"][1],
+        json!({"type":"text","text":"Reply in the user's UI language: zh-CN"})
+    );
     assert_eq!(request.header("x-api-key"), Some(TEST_KEY));
     assert_eq!(request.header("anthropic-version"), Some(ANTHROPIC_VERSION));
     assert_eq!(request.header("content-type"), Some("application/json"));

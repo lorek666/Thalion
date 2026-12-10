@@ -296,6 +296,7 @@ fn chat_request(model: &str) -> ChatRequest {
         }],
         tools: Vec::new(),
         max_output: 256,
+        dynamic_environment: String::new(),
         cache_key: None,
     }
 }
@@ -523,6 +524,7 @@ async fn request_body_has_system_contents_tools_and_function_responses() {
     )]));
     let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(5));
     let mut request = chat_request_with_echo(MODEL);
+    request.dynamic_environment = "Reply in the user's UI language: en".into();
     request.messages.push(Message {
         role: Role::Assistant,
         parts: vec![
@@ -584,6 +586,11 @@ async fn request_body_has_system_contents_tools_and_function_responses() {
     assert_eq!(
         body["contents"][2]["parts"][0]["functionResponse"]["response"],
         json!({ "output": "hi" })
+    );
+    assert_eq!(body["contents"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        body["contents"][2]["parts"][1],
+        json!({"text":"Reply in the user's UI language: en"})
     );
     assert_eq!(
         body["contents"][2]["parts"][0]["functionResponse"]["id"],

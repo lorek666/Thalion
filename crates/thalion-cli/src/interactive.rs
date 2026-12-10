@@ -620,13 +620,19 @@ mod t18_console_path {
                 first: text,
                 one_shot: true,
                 mode: ChatMode::OfflineMock,
-                locale: "en",
+                locale: if index % 2 == 0 { "en" } else { "zh-CN" },
                 scope: scope.clone(),
                 proof,
             })
             .await?;
             let observed = fixture.requests();
             assert_eq!(observed.len(), 1, "only the fresh mock task is sent");
+            let locale = if index % 2 == 0 { "en" } else { "zh-CN" };
+            assert_eq!(
+                observed[0].dynamic_environment,
+                format!("Reply in the user's UI language: {locale}")
+            );
+            assert!(!serde_json::to_string(&observed[0].messages)?.contains("Reply in"));
             assert!(
                 observed[0]
                     .tools
@@ -638,6 +644,7 @@ mod t18_console_path {
             }
             let (anchor, actual) = scope.load(&home, &workspace, "mock", "mock").await?;
             assert_eq!(actual.messages().len(), (index + 1) * 2);
+            assert!(!serde_json::to_string(actual.messages())?.contains("Reply in"));
             proof = Some(anchor);
         }
         let anchor = proof
@@ -651,6 +658,7 @@ mod t18_console_path {
                 model: "mock".into(),
                 system: app::task_settings("mock", String::new(), 1, false, "en").system,
                 messages: safe_history.messages().to_vec(),
+                dynamic_environment: "Reply in the user's UI language: en".into(),
                 tools: full_tools,
                 max_output: 4_000,
                 cache_key: Some(anchor.session_id.clone()),
@@ -673,6 +681,7 @@ mod t18_console_path {
         let wire = fixture.requests();
         assert_eq!(wire.len(), 1);
         assert!(wire[0].tools.is_empty() && !serde_json::to_string(&wire)?.contains("/compact"));
+        assert!(wire[0].dynamic_environment.is_empty());
         let store = Store::open_at(&home)?;
         assert_eq!(store.session_messages(&anchor.session_id)?.len(), 8);
         let saved = store.events(&anchor.session_id)?;

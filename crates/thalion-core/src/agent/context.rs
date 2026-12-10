@@ -277,20 +277,20 @@ impl<'a> ContextRun<'a> {
             current_turn_at,
         } = projection;
         let current = messages.split_off(current_turn_at);
-        // Memory and environment injection are not added in this integration.
         let mut layout = PromptLayout::new(
             &frame.task.system,
             specs.to_vec(),
             "",
             messages,
             current,
-            "",
+            &frame.task.dynamic_environment,
         );
         layout.history.append(&mut layout.current_turn);
         let mut chat = ChatRequest {
             model: frame.task.model.clone(),
             system: layout.system,
             messages: layout.history,
+            dynamic_environment: layout.dynamic_environment,
             tools: layout.tools,
             max_output: frame.task.max_output,
             cache_key: Some(frame.ctx.session_id.clone()),

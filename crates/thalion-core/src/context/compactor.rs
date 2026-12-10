@@ -420,6 +420,7 @@ fn summary_request(
         messages,
         tools: Vec::new(),
         max_output: SUMMARY_MAX_OUTPUT_TOKENS,
+        dynamic_environment: String::new(),
         cache_key: None,
     }
 }

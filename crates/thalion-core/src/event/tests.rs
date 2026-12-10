@@ -1011,6 +1011,7 @@ async fn event_fallback_keeps_signature_when_rebuilding_a_provider_request() {
         messages: vec![message],
         tools: Vec::new(),
         max_output: 1_024,
+        dynamic_environment: String::new(),
         cache_key: None,
     };
     let provider = CapturingProvider::default();

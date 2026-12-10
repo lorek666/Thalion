@@ -41,10 +41,37 @@ pub struct TaskRequest {
     pub model: String,
     pub system: String,
     pub user_message: String,
+    pub dynamic_environment: String,
     pub max_output: u32,
     pub limits: TaskLimits,
     /// Include raw proposal arguments only in local, synthetic Eval fixtures.
     pub include_eval_args: bool,
+}
+
+impl TaskRequest {
+    /// Start a foreground conversation with the host's selected UI language.
+    pub fn conversation(
+        model: &str,
+        user_message: String,
+        language: crate::store::UiLanguage,
+    ) -> Self {
+        let tag = language.tag();
+        Self {
+            model: model.to_owned(),
+            system:
+                "You are Thalion, a helpful desktop assistant. Use tools for requested changes."
+                    .into(),
+            user_message,
+            dynamic_environment: format!("Reply in the user's UI language: {tag}"),
+            max_output: 4_000,
+            limits: TaskLimits {
+                max_steps: 20,
+                max_duration: Duration::from_secs(900),
+                max_tokens: 64_000,
+            },
+            include_eval_args: false,
+        }
+    }
 }
 
 /// The result of a user-requested, tool-free compaction.

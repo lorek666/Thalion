@@ -135,16 +135,18 @@ fn eval_rejects_a_failed_command_even_when_the_mock_answer_is_correct() -> Resul
 #[test]
 fn test_connection_reports_missing_service_url_in_the_selected_locale() -> Result<(), Box<dyn Error>>
 {
-    let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
-        .args(["test-connection", "--locale", "zh-CN"])
-        .env_remove("THALION_BASE_URL")
-        .output()?;
-    assert!(!output.status.success());
-    let error = String::from_utf8(output.stderr)?;
-    assert!(
-        error.contains("请通过 --base-url"),
-        "unexpected error {error}"
-    );
+    for tag in ["zh-CN", "ZH_HK.UTF-8"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+            .args(["test-connection", "--locale", tag])
+            .env_remove("THALION_BASE_URL")
+            .output()?;
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(
+            error.contains("请通过 --base-url"),
+            "unexpected error {error}"
+        );
+    }
     Ok(())
 }
 

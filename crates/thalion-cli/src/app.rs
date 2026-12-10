@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use crate::connection::{Connection, check_error};
 use anyhow::{Context, anyhow};
-use thalion_core::agent::{Agent, Approver, SessionHistory, TaskLimits, TaskRequest};
+use thalion_core::agent::{Agent, Approver, SessionHistory, TaskRequest};
 use thalion_core::event::TaskFinished;
 use thalion_core::permission::DefaultPermissionService;
 use thalion_core::provider::{ModelInfo, Provider, ProviderError, SelfCheckKind, SelfCheckReport};
-use thalion_core::store::{AsyncStore, StoreError};
+use thalion_core::store::{AsyncStore, StoreError, UiLanguage};
 use thalion_core::tool::{CancelToken, CheckpointStore, ReadLedger, ToolCtx, new_tool_id};
 use thalion_tools::{
     FileCheckpointStore, ToolRegistry, register_command_tool, register_file_tools,
@@ -123,19 +123,11 @@ pub fn task_settings(
     include_eval_args: bool,
     locale: &str,
 ) -> TaskRequest {
-    TaskRequest {
-        model: model.to_owned(),
-        system: "You are Thalion, a helpful desktop assistant. Use tools for requested changes."
-            .to_owned(),
-        user_message: format!("{user_message}\n\nReply in the interface language {locale}."),
-        max_output: 4_000,
-        limits: TaskLimits {
-            max_steps,
-            max_duration: std::time::Duration::from_secs(900),
-            max_tokens: 64_000,
-        },
-        include_eval_args,
-    }
+    let language = UiLanguage::from_locale(locale).unwrap_or(UiLanguage::English);
+    let mut request = TaskRequest::conversation(model, user_message, language);
+    request.limits.max_steps = max_steps;
+    request.include_eval_args = include_eval_args;
+    request
 }
 
 pub fn new_task_id() -> String {
