@@ -20,6 +20,69 @@ jobs:
         run: rustup toolchain install
       - run: rustc --version
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - name: Verify Linux native rendering prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          pkg-config --print-errors --exists "gtk+-3.0 >= 3.24" "webkit2gtk-4.1 >= 2.40"
+          pkg-config --modversion gtk+-3.0 webkit2gtk-4.1
+      - name: Verify installed Windows WebView2 Runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $versions = @(foreach ($root in 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE') {
+            $value = (Get-ItemProperty -LiteralPath "$root\$client" -Name pv -ErrorAction SilentlyContinue).pv
+            if ($value -match '^\d+\.\d+\.\d+\.\d+$' -and [version]$value -gt [version]'0.0.0.0') { $value }
+          })
+          if (!$versions.Count) { throw 'The x64 runner has no registered WebView2 Runtime.' }
+          Write-Output "WebView2 Runtime: $($versions -join ', ')"
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - name: Test and build frozen desktop sources before workspace Cargo
+        shell: bash
+        run: |
+          test -s pnpm-lock.yaml
+          test -s apps/desktop/package.json
+          test -z "${TAURI_CONFIG+x}"
+          test -z "${CARGO_BUILD_TARGET+x}"
+          for path in "${CARGO_TARGET_DIR:-target}" node_modules apps/desktop/node_modules apps/desktop/dist; do
+            test ! -e "$path"
+            test ! -L "$path"
+          done
+          case "$RUNNER_OS" in
+            Linux) arch=x64; machine=x86_64-unknown-linux-gnu ;;
+            macOS) arch=arm64; machine=aarch64-apple-darwin ;;
+            Windows) arch=x64; machine=x86_64-pc-windows-msvc ;;
+            *) exit 1 ;;
+          esac
+          rustc -vV | tr -d '\r' | grep -Fx "host: $machine"
+          rustc -vV | tr -d '\r' | grep -Fx "release: 1.99.0"
+          test "$(node -p 'process.arch' | tr -d '\r')" = "$arch"
+          test "$(node --version | tr -d '\r')" = "v24.22.2"
+          test "$(pnpm --pm-on-fail=error --offline --version | tr -d '\r')" = "11.20.0"
+          install_args=(--frozen-lockfile --ignore-scripts --ignore-pnpmfile
+            --pm-on-fail=error --config.runtimeOnFail=error
+            --config.minimumReleaseAgeStrict=true --config.verifyStoreIntegrity=true --config.fetchRetries=0)
+          if [[ -n "${THALION_OFFLINE_PNPM_STORE:-}" ]]; then
+            test -d "$THALION_OFFLINE_PNPM_STORE"
+            install_args+=(--offline --store-dir "$THALION_OFFLINE_PNPM_STORE")
+          fi
+          pnpm install "${install_args[@]}"
+          (
+            cd apps/desktop
+            node --test tests/*.test.mjs
+            node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
+            node node_modules/typescript/bin/tsc --noEmit -p tsconfig.tsx.json
+            node ./node_modules/vite/bin/vite.js build
+            test -s dist/index.html
+          )
+          git diff --exit-code -- pnpm-lock.yaml Cargo.lock
       - run: cargo fmt --all --check
       - run: cargo build --workspace --all-targets --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -48,16 +111,11 @@ jobs:
       - name: Verify fixture secret scanning with synthetic values
         run: python3 evals/test_secret_scan.py
 
-  # Check the CLI's Rust localization files. Frontend localization joins in M2.
   i18n:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-      - uses: pnpm/action-setup@v6
-      - run: pnpm i18n:check
+      - run: python3 scripts/check-i18n.py
 
   eval-checks:
     strategy:
