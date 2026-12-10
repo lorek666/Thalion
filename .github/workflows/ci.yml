@@ -122,7 +122,7 @@ jobs:
         run: |
           cargo build --locked -p thalion-desktop --features native-smoke --example native-language-smoke
           if [[ "$RUNNER_OS" == Windows ]]; then
-            python apps/desktop/tests/native_language.py target/debug/examples/native-language-smoke.exe
+            python apps/desktop/tests/native_language.py --focus-window target/debug/examples/native-language-smoke.exe
           else
             python3 apps/desktop/tests/native_language.py target/debug/examples/native-language-smoke
           fi

@@ -86,7 +86,7 @@ fn wait(window: &WebviewWindow, script: &'static str, phase: &'static str) -> Re
     Err(phase.into())
 }
 
-fn run(window: &WebviewWindow, phase: &str) -> Result<(), String> {
+fn run(window: &WebviewWindow, phase: &str, focus_window: bool) -> Result<(), String> {
     let once = |script, phase: &'static str| {
         (evaluate(window, script).as_deref() == Some("true"))
             .then_some(())
@@ -97,6 +97,20 @@ fn run(window: &WebviewWindow, phase: &str) -> Result<(), String> {
         "document.getElementById('continue')?.disabled === false",
         "initial",
     )?;
+    if focus_window {
+        let had_focus = evaluate(window, "document.hasFocus()").as_deref() == Some("true");
+        let _ = writeln!(
+            stderr().lock(),
+            "thalion-probe:document-focused-before-show={had_focus}"
+        );
+        window.show().map_err(|_| "show-probe-window")?;
+        window.set_focus().map_err(|_| "focus-probe-window")?;
+        window
+            .as_ref()
+            .set_focus()
+            .map_err(|_| "focus-probe-webview")?;
+        wait(window, "document.hasFocus()", "probe-document-not-focused")?;
+    }
     once(INSTALL, "observer")?;
     match phase {
         "chinese-to-english" => {
@@ -148,7 +162,19 @@ fn run(window: &WebviewWindow, phase: &str) -> Result<(), String> {
         once("languageRouteTest.next()", "continue")?;
         wait(window, "languageRouteTest.done()", "done-focus-or-language")?;
         once("languageRouteTest.back()", "back")?;
-        wait(window, "languageRouteTest.focused()", "return-focus")?;
+        if wait(window, "languageRouteTest.focused()", "return-focus").is_err() {
+            let status = evaluate(
+                window,
+                "(!document.hasFocus() ? 'blurred' : document.activeElement?.id === document.querySelector('input:checked')?.id ? 'event-missing' : 'target-missing')",
+            );
+            return Err(match status.as_deref().map(|code| code.trim_matches('"')) {
+                Some("blurred") => "return-focus-document-blurred",
+                Some("event-missing") => "return-focus-event-missing",
+                Some("target-missing") => "return-focus-target-missing",
+                _ => "return-focus-unavailable",
+            }
+            .into());
+        }
         let value = evaluate(window, "languageRouteTest.result()").ok_or("return-receipt")?;
         let code = value.trim_matches('"');
         if code != "passed" {
@@ -171,9 +197,13 @@ fn run(window: &WebviewWindow, phase: &str) -> Result<(), String> {
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
-    let phase = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "round-trip".to_owned());
+    let mut args = std::env::args().skip(1);
+    let phase = args.next().unwrap_or_else(|| "round-trip".to_owned());
+    let focus_window = match args.next().as_deref() {
+        None => false,
+        Some("--focus-window") if cfg!(windows) && args.next().is_none() => true,
+        _ => return Err("unsupported probe window option".into()),
+    };
     let home = if let Some(requested) = std::env::var_os("THALION_SMOKE_HOME") {
         let home = PathBuf::from(requested).canonicalize()?;
         let root = std::env::temp_dir().canonicalize()?;
@@ -223,7 +253,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 thread::Builder::new()
                     .name("language-route-check".into())
                     .spawn(move || {
-                        let result = run(&window, &phase);
+                        let result = run(&window, &phase, focus_window);
                         let ok = result.is_ok();
                         let _ = writeln!(
                             stderr().lock(),
