@@ -59,6 +59,10 @@ async function runModelProbe(port, phase) {
       if (phase === 'model-save') {
         get('model-save').click();
         await wait('model-published', () => get('model-saved')?.textContent === 'Model saved' && !get('model-key'));
+        get('folder-next').click();
+        await wait('model-folder-step', () => get('folder-title')?.textContent === 'Choose a working folder' && !!get('folder-pick'));
+        get('folder-back').click();
+        await wait('model-return-from-folder', () => get('model-address')?.value === address && get('model-key')?.value === '');
       }
     }
     get('back').click();

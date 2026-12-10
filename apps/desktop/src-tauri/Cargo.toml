@@ -18,8 +18,10 @@ required-features = ["native-smoke"]
 serde.workspace = true
 sys-locale.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog.workspace = true
 thalion-core = { path = "../../../crates/thalion-core" }
 thalion-providers = { path = "../../../crates/thalion-providers", features = ["desktop-connections"] }
+thalion-tools = { path = "../../../crates/thalion-tools" }
 tokio.workspace = true
 
 [build-dependencies]

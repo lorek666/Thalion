@@ -66,6 +66,7 @@ async fn set_ui_language(
 /// Build the native host with typed onboarding commands and a host-owned data directory.
 pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(model_commands::ModelHost::new(home.clone()))
         .manage(LanguageHome(home))
         .invoke_handler(tauri::generate_handler![
@@ -78,7 +79,9 @@ pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
             model_commands::discover_model_choices,
             model_commands::search_model_choices,
             model_commands::check_model_choice,
-            model_commands::save_model_choice
+            model_commands::save_model_choice,
+            model_commands::folder::choose_work_folder,
+            model_commands::folder::leave_work_folder
         ])
 }
 

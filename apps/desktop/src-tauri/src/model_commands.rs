@@ -12,6 +12,7 @@ use thalion_providers::desktop::{
 use tokio::sync::Mutex;
 
 use crate::model_editor::{Editor, Superseded, Ticket};
+pub(crate) mod folder;
 
 type Reply<T> = Result<T, ConnectionError>;
 
@@ -25,6 +26,15 @@ impl From<Superseded> for ConnectionError {
 struct WindowState {
     editor: Editor<Arc<ModelSetup>, Arc<DiscoveredChoice>, CheckedChoice>,
     active: Option<Arc<ConfiguredModel>>,
+    folder: folder::FolderGate,
+}
+
+impl WindowState {
+    fn close_model_page(&mut self, session: u32) -> bool {
+        let closed_editor = self.editor.close(session);
+        let left_folder = self.folder.leave(session);
+        closed_editor || left_folder
+    }
 }
 
 pub(crate) struct ModelHost {
@@ -87,7 +97,12 @@ async fn current<T>(cancel: CancelToken, operation: impl Future<Output = Reply<T
 
 #[tauri::command]
 pub(crate) async fn open_model_setup(host: State<'_, ModelHost>) -> Reply<OpenPage> {
-    let session = host.state.lock().await.editor.open()?;
+    let session = {
+        let mut state = host.state.lock().await;
+        let session = state.editor.open()?;
+        state.folder.activate(None);
+        session
+    };
     let home = host.home.clone();
     let setup = blocking(move || ModelSetup::open(&home)).await?;
     let saved = match setup.view() {
@@ -124,7 +139,7 @@ pub(crate) async fn invalidate_model_work(
 
 #[tauri::command]
 pub(crate) async fn close_model_setup(host: State<'_, ModelHost>, session: u32) -> Reply<bool> {
-    Ok(host.state.lock().await.editor.close(session))
+    Ok(host.state.lock().await.close_model_page(session))
 }
 
 #[tauri::command]
@@ -200,6 +215,7 @@ pub(crate) async fn save_model_choice(
             previous_retired: active.previous_retired,
         };
         state.editor.close(ticket.session);
+        state.folder.activate(Some(ticket.session));
         Ok(confirmation)
     })
     .await

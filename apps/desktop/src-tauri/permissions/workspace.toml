@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "choose-workspace"
+description = "Select a workspace in the native folder picker after confirming a model."
+commands.allow = ["choose_work_folder", "leave_work_folder"]
