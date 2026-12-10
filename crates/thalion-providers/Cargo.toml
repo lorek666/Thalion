@@ -9,6 +9,7 @@ publish.workspace = true
 
 [features]
 mock = []
+manual-smoke = []
 
 [dependencies]
 async-trait.workspace = true
@@ -26,8 +27,12 @@ keyring = { workspace = true, features = ["apple-native"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 wiremock.workspace = true
+
+[[example]]
+name = "provider-smoke"
+required-features = ["manual-smoke"]
 
 [lints]
 workspace = true

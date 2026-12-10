@@ -1,0 +1,37 @@
+name: Manual provider smoke
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Dedicated test account to measure
+        type: choice
+        required: true
+        options: [relay, anthropic, gemini]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d25-smoke-${{ inputs.provider }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && contains(fromJSON('["relay","anthropic","gemini"]'), inputs.provider)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ inputs.provider == 'relay' && 'd25-relay' || inputs.provider == 'anthropic' && 'd25-anthropic' || 'd25-gemini' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --locked -p thalion-providers --features manual-smoke --example provider-smoke
+      - name: Check the configured test account
+        env:
+          THALION_SMOKE_PROVIDER: ${{ inputs.provider }}
+          THALION_SMOKE_ACCOUNT_PROVIDER: ${{ vars.D25_PROVIDER }}
+          THALION_SMOKE_MODEL: ${{ secrets.D25_MODEL }}
+          THALION_SMOKE_RELAY_BASE: ${{ secrets.D25_RELAY_BASE }}
+          THALION_SMOKE_KEY: ${{ secrets.D25_TEST_KEY }}
+        run: ./target/debug/examples/provider-smoke

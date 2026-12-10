@@ -12,6 +12,13 @@ use super::LONG_CONTEXT_MARKER;
 
 const MODEL: &str = "mock-model";
 
+async fn scripted_smoke(
+    provider: &MockProvider,
+    model: &str,
+) -> Result<crate::manual_smoke::Receipt, crate::manual_smoke::Failure> {
+    crate::manual_smoke::verify(provider, model, &CapabilityStore::default()).await
+}
+
 fn passing_replies() -> Vec<Reply> {
     vec![
         Reply::Stream(vec![
@@ -35,6 +42,118 @@ fn passing_replies() -> Vec<Reply> {
         usage_reply(0),
         usage_reply(128),
     ]
+}
+
+#[tokio::test]
+async fn manual_smoke_measures_the_selected_model_then_checks_a_tool_free_answer() {
+    let mut replies = passing_replies();
+    replies.push(Reply::Stream(vec![
+        Ok(StreamEvent::TextDelta("3".into())),
+        Ok(StreamEvent::Done(StopReason::EndTurn)),
+    ]));
+    let provider = MockProvider::new(replies);
+    let receipt = scripted_smoke(&provider, "mock").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(receipt).unwrap(),
+        json!({
+            "tools":true, "streaming":true, "long_context":true, "prompt_cache":true, "text_task":true
+        })
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 6);
+    assert!(requests.iter().all(|request| request.model == "mock"));
+    assert!(requests[5].tools.is_empty());
+}
+
+#[tokio::test]
+async fn manual_smoke_does_not_probe_an_unlisted_model_or_continue_after_billing_failure() {
+    let provider = MockProvider::new([Reply::Error(ProviderError::InsufficientBalance)]);
+    assert!(scripted_smoke(&provider, "unknown").await.is_err());
+    assert!(provider.requests().is_empty());
+    let error = scripted_smoke(&provider, "mock").await.unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap(),
+        json!({"stage":"probe","code":"insufficient_balance"})
+    );
+    assert_eq!(provider.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn manual_smoke_requires_a_terminal_event_from_each_compatibility_request() {
+    for index in 0..5 {
+        let mut replies = passing_replies();
+        if let Reply::Stream(events) = &mut replies[index] {
+            events.retain(|event| !matches!(event, Ok(StreamEvent::Done(_))));
+        }
+        replies.push(Reply::Stream(vec![
+            Ok(StreamEvent::TextDelta("3".into())),
+            Ok(StreamEvent::Done(StopReason::EndTurn)),
+        ]));
+        let provider = MockProvider::new(replies);
+        let outcome = scripted_smoke(&provider, "mock").await;
+        assert!(
+            matches!(
+                outcome,
+                Err(crate::manual_smoke::Failure::Probe(
+                    thalion_core::provider::ProviderErrorKind::Network
+                ))
+            ),
+            "probe {index}"
+        );
+        assert_eq!(provider.requests().len(), index + 1);
+    }
+}
+
+#[tokio::test]
+async fn manual_smoke_does_not_guess_that_an_unclassified_http_error_is_a_capability_limit() {
+    let mut replies = passing_replies();
+    replies[0] = Reply::Error(ProviderError::Http(
+        400,
+        "private synthetic diagnostic".into(),
+    ));
+    replies.push(Reply::Stream(vec![
+        Ok(StreamEvent::TextDelta("3".into())),
+        Ok(StreamEvent::Done(StopReason::EndTurn)),
+    ]));
+    let provider = MockProvider::new(replies);
+    let result = scripted_smoke(&provider, "mock").await;
+    assert!(matches!(
+        result,
+        Err(crate::manual_smoke::Failure::Probe(
+            thalion_core::provider::ProviderErrorKind::Http
+        ))
+    ));
+    assert_eq!(provider.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn manual_smoke_reports_unsupported_separately_and_rejects_wrong_or_incomplete_answers() {
+    for (reply, passes) in [
+        (
+            vec![
+                Ok(StreamEvent::TextDelta("3".into())),
+                Ok(StreamEvent::Done(StopReason::EndTurn)),
+            ],
+            true,
+        ),
+        (
+            vec![
+                Ok(StreamEvent::TextDelta("4".into())),
+                Ok(StreamEvent::Done(StopReason::EndTurn)),
+            ],
+            false,
+        ),
+        (vec![Ok(StreamEvent::TextDelta("3".into()))], false),
+    ] {
+        let mut replies = passing_replies();
+        replies[0] = Reply::Error(ProviderError::Unsupported("synthetic detail".into()));
+        replies.push(Reply::Stream(reply));
+        let outcome = scripted_smoke(&MockProvider::new(replies), "mock").await;
+        assert_eq!(outcome.is_ok(), passes);
+        if let Ok(receipt) = outcome {
+            assert_eq!(serde_json::to_value(receipt).unwrap()["tools"], false);
+        }
+    }
 }
 
 fn usage_reply(cached_input: u64) -> Reply {

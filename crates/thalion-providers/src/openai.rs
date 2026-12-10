@@ -116,7 +116,7 @@ impl From<CredentialError> for ProviderInitError {
 pub(crate) struct SecretKey(String);
 
 impl SecretKey {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", test, feature = "manual-smoke"))]
     pub(crate) fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -202,7 +202,7 @@ impl OpenAiCompatibleProvider {
         Ok(self)
     }
 
-    fn connect_with_source(
+    pub(crate) fn connect_with_source(
         config: OpenAiCompatibleConfig,
         source: &dyn KeySource,
     ) -> Result<Self, ProviderInitError> {
@@ -265,6 +265,14 @@ impl OpenAiCompatibleProvider {
     /// The connection test: fetch `/v1/models` with the models timeout.
     pub async fn test_connection(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         self.fetch_models().await
+    }
+
+    #[cfg(any(test, feature = "manual-smoke"))]
+    pub(crate) async fn manual_smoke(
+        &self,
+        model: &str,
+    ) -> Result<crate::manual_smoke::Receipt, crate::manual_smoke::Failure> {
+        crate::manual_smoke::verify(self, model, &self.capabilities).await
     }
 
     /// Manually rerun all four compatibility checks even when cached.

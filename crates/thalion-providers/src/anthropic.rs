@@ -194,6 +194,14 @@ impl AnthropicProvider {
         self.list_models().await
     }
 
+    #[cfg(any(test, feature = "manual-smoke"))]
+    pub(crate) async fn manual_smoke(
+        &self,
+        model: &str,
+    ) -> Result<crate::manual_smoke::Receipt, crate::manual_smoke::Failure> {
+        crate::manual_smoke::verify(self, model, &self.capabilities).await
+    }
+
     /// Manually rerun all four compatibility checks even when cached.
     pub async fn run_self_check(&self, model: &str) -> SelfCheckReport {
         self.checked(model, true).await.0

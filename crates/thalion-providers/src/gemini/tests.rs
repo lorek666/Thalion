@@ -28,6 +28,101 @@ use crate::registry::{Vendor, builtin};
 const TEST_KEY: &str = "sk-test-T04-gemini";
 const MODEL: &str = "gemini-3.1-pro-preview";
 
+async fn manual_model_server() -> WiremockMockServer {
+    use wiremock::matchers::header;
+    let server = WiremockMockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .and(header("x-goog-api-key", TEST_KEY))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[{
+            "name":format!("models/{MODEL}"),"supportedGenerationMethods":["generateContent"]
+        }]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn manual_smoke_gemini_stops_at_first_rate_limit_on_selected_model() {
+    use wiremock::matchers::header;
+    let server = manual_model_server().await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1beta/models/{MODEL}:streamGenerateContent"
+        )))
+        .and(wiremock::matchers::query_param("alt", "sse"))
+        .and(header("x-goog-api-key", TEST_KEY))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = GeminiProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let failure = adapter.manual_smoke(MODEL).await.unwrap_err();
+    assert_eq!(
+        serde_json::to_value(failure).unwrap(),
+        json!({"stage":"probe","code":"rate_limited"})
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn manual_smoke_gemini_uses_generate_content_after_a_buffered_stream_probe() {
+    let server = manual_model_server().await;
+    let single = chunk(
+        json!([{"text":"one"}]),
+        Some("STOP"),
+        Some(json!({
+            "promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5
+        })),
+    );
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1beta/models/{MODEL}:streamGenerateContent"
+        )))
+        .and(wiremock::matchers::query_param("alt", "sse"))
+        .respond_with(sse_response(single))
+        .expect(5)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1beta/models/{MODEL}:generateContent")))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"generationConfig":{"maxOutputTokens":16}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates":[{"content":{"role":"model","parts":[{"text":"3"}]},"finishReason":"STOP"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = GeminiProvider::connect_with_source(
+        config(server.uri(), Duration::from_secs(5)),
+        &StaticKeySource::new(TEST_KEY),
+    )
+    .unwrap();
+    let receipt = adapter.manual_smoke(MODEL).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(receipt).unwrap(),
+        json!({
+            "tools":false,"streaming":false,"long_context":false,"prompt_cache":false,"text_task":true
+        })
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 7);
+    assert!(
+        requests[6]
+            .body_json::<Value>()
+            .unwrap()
+            .get("tools")
+            .is_none()
+    );
+}
+
 struct StaticKeySource {
     key: SecretKey,
     loads: AtomicUsize,
