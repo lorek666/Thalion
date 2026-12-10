@@ -10,6 +10,8 @@ publish.workspace = true
 [features]
 mock = []
 manual-smoke = []
+desktop-connections = ["dep:keyring"]
+native-vault-smoke = ["desktop-connections"]
 
 [dependencies]
 async-trait.workspace = true
@@ -25,6 +27,12 @@ time = { workspace = true, features = ["macros"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { workspace = true, features = ["apple-native"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { workspace = true, optional = true, features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { workspace = true, optional = true, features = ["sync-secret-service", "crypto-rust"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["time"] }
@@ -33,6 +41,10 @@ wiremock.workspace = true
 [[example]]
 name = "provider-smoke"
 required-features = ["manual-smoke"]
+
+[[example]]
+name = "native-vault-smoke"
+required-features = ["native-vault-smoke"]
 
 [lints]
 workspace = true

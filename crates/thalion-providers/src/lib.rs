@@ -5,6 +5,8 @@
 
 pub mod anthropic;
 pub mod catalog;
+#[cfg(feature = "desktop-connections")]
+pub mod desktop;
 pub mod gemini;
 pub mod openai;
 pub(crate) mod registry;

@@ -7,7 +7,7 @@ use futures::StreamExt;
 use serde::de::DeserializeOwned;
 use thalion_core::provider::{ModelInfo, ProviderError};
 
-use crate::openai::ProviderResponse;
+use crate::openai::{ProviderResponse, SecretKey};
 use crate::selfcheck::sort_models_by_mainstream_priority;
 
 pub(crate) const MAX_PAGES: usize = 8;
@@ -49,6 +49,20 @@ impl ModelCatalog {
 pub(crate) struct Page {
     pub models: Vec<ModelInfo>,
     pub next: Continuation,
+}
+
+impl Page {
+    pub(crate) fn checked(self, key: &SecretKey) -> Result<Self, ProviderError> {
+        if self
+            .models
+            .iter()
+            .any(|model| model.id.contains(key.expose()))
+            || matches!(&self.next, Continuation::Cursor(cursor) if cursor.contains(key.expose()))
+        {
+            return Err(ProviderError::Network("invalid model list".into()));
+        }
+        Ok(self)
+    }
 }
 
 pub(crate) enum Continuation {

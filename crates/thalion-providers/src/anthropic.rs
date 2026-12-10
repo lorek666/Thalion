@@ -120,10 +120,18 @@ impl fmt::Debug for AnthropicProvider {
 impl AnthropicProvider {
     /// Read the key from the OS keyring and create the provider.
     pub fn connect(config: AnthropicConfig) -> Result<Self, ProviderInitError> {
-        let mut provider = Self::connect_with_source(config, &KeyringSource)?;
+        Self::connect_in(config, &KeyringSource, &thalion_home())
+    }
+
+    pub(crate) fn connect_in(
+        config: AnthropicConfig,
+        source: &dyn KeySource,
+        home: &std::path::Path,
+    ) -> Result<Self, ProviderInitError> {
+        let mut provider = Self::connect_with_source(config, source)?;
         let endpoint = endpoint_url(&provider.base_url, "messages");
         provider.capabilities =
-            CapabilityStore::persisted(&thalion_home(), endpoint.as_str(), OffsetDateTime::now_utc)
+            CapabilityStore::persisted(home, endpoint.as_str(), OffsetDateTime::now_utc)
                 .map_err(|_| ProviderInitError::CapabilityStorage)?;
         Ok(provider)
     }
@@ -303,7 +311,7 @@ impl AnthropicProvider {
                 id: model.id,
             })
             .collect();
-        Ok(Page {
+        Page {
             models: parsed,
             next: if models.has_more {
                 models
@@ -312,7 +320,8 @@ impl AnthropicProvider {
             } else {
                 Continuation::End
             },
-        })
+        }
+        .checked(&self.api_key)
     }
 
     async fn read_error_body(&self, response: ProviderResponse) -> ErrorResponse {
@@ -332,12 +341,19 @@ impl AnthropicProvider {
         ErrorResponse::parse(&body, self.api_key.expose(), false)
     }
 
-    async fn open_stream(
+    pub(crate) async fn open_stream(
         &self,
         request: ChatRequest,
+        streaming: Option<bool>,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
+        if request.model.contains(self.api_key.expose()) {
+            return Err(ProviderError::Unsupported(
+                "invalid model identifier".into(),
+            ));
+        }
         let capabilities = self.capabilities.resolve(Vendor::Anthropic, &request.model);
-        let mode = RequestMode::for_request(&request, &capabilities);
+        let mut mode = RequestMode::for_request(&request, &capabilities);
+        mode.streaming = streaming.unwrap_or(mode.streaming);
         let wire = build_request(request, mode);
         let body = serde_json::to_vec(&wire).map_err(|_| {
             ProviderError::Unsupported("the request could not be serialized".to_owned())
@@ -546,7 +562,7 @@ impl Provider for AnthropicProvider {
         &self,
         request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
-        self.open_stream(request).await
+        self.open_stream(request, None).await
     }
 }
 

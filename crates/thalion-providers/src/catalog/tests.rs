@@ -12,6 +12,26 @@ fn model(id: &str) -> ModelInfo {
 }
 
 #[tokio::test]
+async fn an_echoed_credential_cannot_be_sent_back_as_a_page_cursor() {
+    let key = SecretKey::new("sk-test-private");
+    let mut requests = 0;
+    let result = collect_pages(MODELS_TIMEOUT, MAX_PAGES, |cursor, _| {
+        requests += 1;
+        assert!(cursor.is_none());
+        ready(
+            Page {
+                models: vec![model("first")],
+                next: Continuation::Cursor("cursor-sk-test-private".to_owned()),
+            }
+            .checked(&key),
+        )
+    })
+    .await;
+    assert!(matches!(result, Err(ProviderError::Network(_))));
+    assert_eq!(requests, 1);
+}
+
+#[tokio::test]
 async fn catalog_stops_on_repeated_missing_or_unusable_continuations() {
     for (token, expected) in [
         ("same", 2),

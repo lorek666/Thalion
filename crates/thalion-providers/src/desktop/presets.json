@@ -1,0 +1,6 @@
+[
+  { "id": "relay", "protocol": "openai-compatible", "endpoint": null },
+  { "id": "anthropic", "protocol": "anthropic", "endpoint": "https://api.anthropic.com" },
+  { "id": "openai", "protocol": "openai-compatible", "endpoint": "https://api.openai.com" },
+  { "id": "gemini", "protocol": "gemini", "endpoint": "https://generativelanguage.googleapis.com" }
+]

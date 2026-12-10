@@ -28,7 +28,7 @@ jobs:
           apt-get update
           apt-get install --yes --no-install-recommends \
             ca-certificates git build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
-            python3 rustup xz-utils zstd
+            python3 rustup xz-utils zstd libdbus-1-dev dbus-daemon gnome-keyring
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -116,6 +116,25 @@ jobs:
       - run: cargo build --workspace --all-targets --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Verify desktop connections and the native credential store
+        shell: bash
+        run: |
+          cargo test --locked -p thalion-providers --features desktop-connections desktop::
+          cargo build --locked -p thalion-providers --features native-vault-smoke --example native-vault-smoke
+          probe="$PWD/target/debug/examples/native-vault-smoke"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            scratch=$(mktemp -d)
+            trap 'rm -rf -- "$scratch"' EXIT
+            mkdir -m 700 "$scratch/home" "$scratch/runtime"
+            HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime" dbus-run-session -- bash -euc '
+              printf %s sk-test-desktop-ring | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              "$1"
+            ' _ "$probe"
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            "$probe.exe"
+          else
+            "$probe"
+          fi
       - name: Reopen saved languages in the native desktop runtime
         if: runner.os == 'macOS' || runner.os == 'Windows'
         shell: bash
