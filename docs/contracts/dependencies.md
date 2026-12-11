@@ -47,6 +47,7 @@ M2-T01 的许可裁定仅适用于 `target-lexicon@0.12.16` 的 `Apache-2.0 WITH
 | tauri 2 及官方插件 | 桌面应用 | apps/desktop | M2 |
 | sys-locale（0.3.2，MIT OR Apache-2.0，无可选特性） | 仅读取本机首选界面语言。桌面三平台无额外运行依赖；对界面只投影 `en`、`zh-CN` 或缺失，不暴露 OS 信息插件、原始语言列表或执行命令。 | apps/desktop 的 Rust 宿主 | M2-T02b |
 | zip | 诊断包 | core | M2 |
+| nix（沿用锁定的 0.32，`fs`、`mount`） | 用已持有的目录句柄读取 macOS 卷属性，只允许系统标记为本机可写的 APFS 或 HFS+ 目录保存诊断包 | thalion-tools（仅 macOS） | M2-T06 |
 | sqlite-vec | 向量召回 | core | P1.2 之后，需用户另行同意 |
 
 M2-T07b 的定版由用户在当前 Goal 授权。`rmcp 3.13.0` 的默认子进程包装无法保证 Unix 父进程先退出后整组回收；应用自己持有进程组或 Job Object。Windows 固定 `process-wrap 11.0.0`，其依赖可继续锁在 `windows 0.62.2`；`11.1.0` 改用 `windows ^0.101`。`11.0.0` 的归档已与 crates.io 校验和核对，并含 MIT 和 Apache-2.0 许可正文。加入正式锁需通过现有 `cargo deny` 和三平台验收。详见[进程回收证据](../../../evidence/m2-t07b-stdio/process-lifetime-review.md)。
