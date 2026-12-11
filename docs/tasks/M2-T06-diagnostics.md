@@ -2,6 +2,8 @@
 
 > **已在本地 `docs` 分支登记；下列六项产品验收全部待证。** 独立于 T05 Token 看板（PR #58），不改看板查询或权限。建议任务分支 `m2/t06-diagnostics-export`，专属工作树 `work/m2-t06-diagnostics-export/`。本轮核对的本机产品基线：`317509b44a772bd89f11c2039b78175c02212e00`（#57）；本地文档基线 `a5e162eb13dd1ef35ebf9127ba6486548e8dad52`。派工前复核最新基线，不重写在途分支。
 
+**2026-12-12 候选与复审。** [草稿 #67](https://github.com/lorek666/Thalion/pull/67) 基线 `9b747b9`、头 `8bdac21`。本机冻结整仓 17/17，Rust 672/672、前端 61/61、双模式 Eval 52/52、安全各 3/3。真实 macOS WebView 使用固定测试选择器和回环模型，先复现离页请求错误返回旧对话框占用状态，修复后中英均通过同页并发拒绝、离页拒绝、重开后的旧选择失效、取消、占用与一次成品保存，ZIP 字节与校验清单均由独立读取器核对。[原始失败](../../../evidence/m2-t06-archive/late-picker-red.log) · [双语本机回执](../../../evidence/m2-t06-archive/late-picker-final-diagnostics.log)。编译和专项没有驱动真实系统保存器。macOS 实体选取器、Linux/Windows 的原生保存能力及独立外部验收仍待核实，整项暂不勾选。
+
 ## 依据与已批准范围
 
 - 目标：符合 [PRD §5.5、§8](../../PRD.md) 和 [可观测性规格](../spec/telemetry.md)，普通用户能从设置页主动保存一个只有脱敏诊断摘要的 ZIP。调研必读：[可观测性与成本 §3.12](../agent-modules-research.md#312-可观测性与成本)。权限依据：[ADR 0003/0006](../adr/0001-0008.md) 和 [权限规格](../spec/permissions.md)；复用 [T04](M2-T04-workspace.md) 已确认的工作文件夹、M1-T12 已持久化/类型化的事件和调用记录及 M1-T13 已有的能力投影。不以 [T05](M2-T05-usage.md) 看板 API 或 #58 合并作为诊断前置，也不给看板写权。

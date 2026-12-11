@@ -8,7 +8,7 @@ M2：[桌面首步 #46](../../../evidence/m2-t01/solo-native-delivery/receipt.md
 
 **MCP 和评测库存。** [#63 MCP 只读目录](../../../evidence/m2-t07a-directory/receipt.md) 合并 `01a6a2a`，[#64 部分归档后撤销](../../../evidence/m2-eval-undo/receipt.md) 合并 `d470849`，两项 PR 与精确主线 CI 各 9/9。[#65 原生 stdio](../../../evidence/m2-t07b-stdio/receipt.md) 合并 `03ca749`，PR 与精确主线 CI 各 9/9，三平台各有七项原生进程回执。[#66 评测库存](M2-T08-eval.md) 合并 `9b747b9`，本机 `main` 同步。候选 CI 第二轮和[精确合并主线 CI 首轮](https://github.com/lorek666/Thalion/actions/runs/48835785315) 均 9/9，macOS 普通、强制各 52/52，Ubuntu、Windows 各 50/50，三平台安全各 3/3。五项固定回放一致，问候 649 input tokens。[#66 收据](../../../evidence/m2-t08-eval/receipt.md)
 
-**看板和诊断。** [#58](https://github.com/lorek666/Thalion/pull/58) 草稿头 `33a0ab7` 重现两项历史 WAL 失败。合成库对照确认 `immutable=1` 会漏掉尚在 WAL 中的已提交数据，历史读取仍须建立一致性边界。[T06 隔离候选](../../../evidence/m2-t06-archive/receipt.md) 基于 `d470849`，新头 `0511cd1`。绑目录句柄的保存桥在读数前拒绝已占用名，确认后发生的同名文件竞争仍不覆盖。macOS 定向 3/3、整仓 17/17。原生设置页、一次对话框授权、Linux/Windows 卷与三平台实际保存仍待验。
+**看板和诊断。** [#58](https://github.com/lorek666/Thalion/pull/58) 草稿头 `33a0ab7` 重现两项历史 WAL 失败。合成库对照确认 `immutable=1` 会漏掉尚在 WAL 中的已提交数据，历史读取仍须建立一致性边界。[#67 诊断草稿](https://github.com/lorek666/Thalion/pull/67) 基于 `9b747b9`，头 `8bdac21`。同一 macOS 原生宿主的双语夹具验证并发拒绝、离页与旧选择撤权、取消、已占用目标保全和唯一 ZIP，整仓 17/17、Rust 672/672、前端 61/61。精确候选 CI、实体保存器和 Linux/Windows 导出仍待验。[T06 任务单](M2-T06-diagnostics.md)
 
 当前里程碑：M1
 当前优先事项：M1-T10 会话恢复派发中，基线 `4b73181040080a3a14211be650fc1a9bd37d6d04`。M1-T07 已合并为 `4b73181`（main CI 48086683646 attempt 2 9/9）。全部 D 决策已定；后续 T11/T13 → T12/T15 → T16 → T14 → T17 → T18。
