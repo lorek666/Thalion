@@ -11,6 +11,11 @@ use super::{DiagnosticArchive, DiagnosticError as E};
 use crate::permission::is_sensitive_path;
 
 impl DiagnosticArchive {
+    /// Whether a native filename can be used for a new diagnostic ZIP.
+    pub fn accepts_filename(leaf: &OsStr) -> bool {
+        acceptable(leaf)
+    }
+
     /// Save exactly one new .zip leaf in the already bound local workspace.
     /// The native caller must hold the active single-use lease and verify that
     /// the picker chose this same directory and leaf; do not create a Dir from
@@ -100,14 +105,12 @@ fn save(
     let mut file = parent
         .open_with(&stage, &options)
         .map_err(|_| E::SaveFailed)?;
-    let own_stage = |written: &File| -> bool {
-        let Ok(named) = parent.symlink_metadata(&stage) else {
-            return false;
-        };
+    let same_entry = |name: &OsStr, written: &File| -> io::Result<bool> {
+        let named = parent.symlink_metadata(name)?;
         let Ok(actual) = written.metadata() else {
-            return false;
+            return Ok(false);
         };
-        named.is_file() && actual.is_file() && same_file(&actual, &named)
+        Ok(named.is_file() && actual.is_file() && same_file(&actual, &named))
     };
     let published = (|| {
         let mut checked = vec![0; payload.len()];
@@ -117,7 +120,6 @@ fn save(
             .and_then(|_| file.read_exact(&mut checked))
             .map_err(|_| E::SaveFailed)?;
         if checked != payload
-            || !own_stage(&file)
             || file.metadata().map_err(|_| E::SaveFailed)?.len() != payload.len() as u64
         {
             return Err(E::SaveFailed);
@@ -125,16 +127,28 @@ fn save(
         if !confirm() {
             return Err(E::InvalidDestination);
         }
+        if !same_entry(OsStr::new(&stage), &file).unwrap_or(false) {
+            return Err(E::SaveFailed);
+        }
         parent.hard_link(&stage, parent, basename).map_err(|err| {
             if err.kind() == io::ErrorKind::AlreadyExists {
                 E::DestinationExists
             } else {
                 E::PublicationUncertain
             }
-        })
+        })?;
+        if !same_entry(basename, &file).unwrap_or(false) {
+            return Err(E::PublicationUncertain);
+        }
+        Ok(())
     })();
     // Never remove a destination or a stage name that no longer refers to our file.
-    if !own_stage(&file) || parent.remove_file(&stage).is_err() {
+    let removed = match same_entry(OsStr::new(&stage), &file) {
+        Ok(true) => parent.remove_file(&stage).is_ok(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        _ => false,
+    };
+    if !removed {
         return match published {
             Ok(()) => Err(E::SavedWithCleanupIssue),
             Err(E::PublicationUncertain) => published,

@@ -57,6 +57,35 @@ fn final_cancellation_releases_owned_stage_and_target_that_appears_is_unchanged(
         b"file from another ordinary writer"
     );
 }
+
+#[test]
+fn stage_removed_during_confirmation_is_rejected_before_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let parent = Dir::open_ambient_dir(directory.path(), ambient_authority()).unwrap();
+    let output = OsStr::new("new.zip");
+    let staged_gone = || {
+        let stage = fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        fs::remove_file(stage.path()).unwrap();
+        true
+    };
+
+    assert_eq!(
+        save(
+            &parent,
+            output,
+            b"synthetic",
+            same,
+            Write::write_all,
+            staged_gone
+        ),
+        Err(E::SaveFailed)
+    );
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
 #[test]
 fn never_reports_success_for_staged_content_other_than_held_bytes() {
     let d = tempfile::tempdir().unwrap();
