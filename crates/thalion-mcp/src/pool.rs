@@ -14,7 +14,6 @@ use tracing::subscriber::{NoSubscriber, with_default};
 use crate::{
     DirectoryBinding,
     connected::{DIRECTORY_TIMEOUT, DirectoryConnection},
-    received::qualified_label,
 };
 
 pub(crate) enum DirectorySnapshot {
@@ -24,8 +23,18 @@ pub(crate) enum DirectorySnapshot {
 }
 
 impl DirectorySnapshot {
-    fn unavailable(&self) -> bool {
+    pub(crate) fn unavailable(&self) -> bool {
         matches!(self, Self::Unavailable)
+    }
+
+    pub(crate) fn publish(sender: &watch::Sender<Self>, labels: Vec<String>) {
+        sender.send_if_modified(|snapshot| {
+            if !matches!(snapshot, Self::Pending) {
+                return false;
+            }
+            *snapshot = Self::Ready(labels.into());
+            true
+        });
     }
 
     pub(crate) fn invalidate(sender: &watch::Sender<Self>) {
@@ -70,14 +79,7 @@ where
         let mut slots = BTreeMap::new();
         let mut labels = BTreeSet::new();
         for binding in bindings {
-            drop(binding.assembly()?);
-            if !binding
-                .known_tools
-                .iter()
-                .all(|tool| labels.insert(qualified_label(&binding.local_id, tool)))
-            {
-                return None;
-            }
+            binding.register_labels(&mut labels)?;
             let entry = slots.entry(binding.local_id.clone());
             match entry {
                 std::collections::btree_map::Entry::Vacant(slot) => {
@@ -197,13 +199,7 @@ impl DirectoryWorker {
             labels = connection.directory() => labels,
         };
         if let Some(labels) = labels {
-            snapshot.send_if_modified(|current| {
-                if !matches!(current, DirectorySnapshot::Pending) {
-                    return false;
-                }
-                *current = DirectorySnapshot::Ready(labels.into());
-                true
-            });
+            DirectorySnapshot::publish(snapshot, labels);
             let _ = closure.wait_for(DirectorySnapshot::unavailable).await;
         } else {
             DirectorySnapshot::invalidate(snapshot);
