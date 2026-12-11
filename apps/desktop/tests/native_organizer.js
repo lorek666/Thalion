@@ -1,5 +1,6 @@
 async function runOrganizer(port, phase) {
   const zh = phase === 'organizer-zh', advice = phase === 'organizer-advice';
+  const partialUndo = phase === 'organizer-partial-undo';
   const get = id => document.getElementById(id);
   const all = selector => [...document.querySelectorAll(selector)];
   let stage = 'organizer-start';
@@ -72,8 +73,24 @@ async function runOrganizer(port, phase) {
       await wait('organizer-stay', () => document.activeElement === document.querySelector('dialog [data-default]'));
       document.querySelector('dialog [data-default]').click();
       document.querySelector('.undo-moves').click();
-      await wait('organizer-undo', () => !document.querySelector('.undo-moves') && document.body.textContent.includes(
-        zh ? '本次已恢复的文件数：5。' : 'Files restored this time: 5.'));
+      if (partialUndo) {
+        const report = () => all('.task-report').at(-1);
+        const restored = count => report().querySelector('[role="status"] p')?.textContent ===
+          `Files restored this time: ${count}.`;
+        const conflicts = () => paths('.task-report [role="status"] li bdi');
+        for (const [count, name] of [[4, 'partial'], [0, 'blocked-again']]) {
+          await wait(`organizer-${name}`, () => restored(count) && conflicts().includes('c.pdf') &&
+            conflicts().includes('pdf/c.pdf') && report().textContent.includes('changed files are not overwritten') &&
+            report().querySelector('.undo-moves:not([disabled])')?.textContent === 'Retry undo');
+          await checkpoint(name);
+          report().querySelector('.undo-moves').click();
+        }
+        await wait('organizer-last-file', () => restored(1) && !conflicts().length &&
+          !report().querySelector('.undo-moves'));
+      } else {
+        await wait('organizer-undo', () => !document.querySelector('.undo-moves') && document.body.textContent.includes(
+          zh ? '本次已恢复的文件数：5。' : 'Files restored this time: 5.'));
+      }
       await checkpoint('restored');
       edit('chat-message',zh ? '再列出移动清单。' : 'Show the moves again.');
       get('chat-send').click();

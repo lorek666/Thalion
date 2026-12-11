@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use thalion_tools::SelectedWorkspace;
 mod vault;
 
 const FILES: [&str; 5] = ["a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt"];
+const NEW_PDF: &[u8] = b"a new local file saved after the move";
 
 pub(super) fn setup(root: &Path) -> std::io::Result<(tauri::Builder<tauri::Wry>, PathBuf)> {
     keyring::set_default_credential_builder(Box::new(vault::ProbeVault::default()));
@@ -59,6 +61,57 @@ fn matches_files(root: &Path, moved: bool) -> std::io::Result<bool> {
     Ok(true)
 }
 
+fn matches_partial_restore(root: &Path) -> std::io::Result<bool> {
+    let pdf = root.join("pdf");
+    let root_entries = root.read_dir()?.collect::<Result<Vec<_>, _>>()?;
+    let pdf_entries = pdf.read_dir()?.collect::<Result<Vec<_>, _>>()?;
+    let replacement = fs::read(root.join("c.pdf"))?;
+    if root_entries.len() != 6 || pdf_entries.len() != 1 || replacement != NEW_PDF {
+        return Ok(false);
+    }
+    for (index, file) in FILES.iter().enumerate() {
+        let path = if *file == "c.pdf" {
+            pdf.join(file)
+        } else {
+            root.join(file)
+        };
+        if !fs::symlink_metadata(&path)?.is_file() || fs::read(path)? != [0, 255, index as u8] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn verify_checkpoint(folder: &Path, name: &str, partial: bool) -> std::io::Result<bool> {
+    let displaced = folder.with_file_name("new-pdf.fixture");
+    if matches!(name, "partial" | "blocked-again") {
+        if !matches_partial_restore(folder)? {
+            return Ok(false);
+        }
+        if name == "blocked-again" {
+            if displaced.try_exists()? {
+                return Ok(false);
+            }
+            fs::rename(folder.join("c.pdf"), displaced)?;
+        }
+        return Ok(true);
+    }
+    if !matches_files(folder, name == "moved")? {
+        return Ok(false);
+    }
+    if partial && name == "moved" {
+        let mut replacement = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.join("c.pdf"))?;
+        replacement.write_all(NEW_PDF)?;
+        replacement.sync_all()?;
+    }
+    Ok(!partial
+        || !matches!(name, "restored" | "stopped" | "finished")
+        || fs::read(displaced)? == NEW_PDF)
+}
+
 pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<(), String> {
     let port = std::env::var("THALION_SMOKE_PORT")
         .ok()
@@ -75,16 +128,13 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
     {
         return Err("organizer-launch".into());
     }
-    let mut checks = [
-        "before-refuse",
-        "refused",
-        "before-approve",
-        "moved",
-        "restored",
-        "stopped",
-    ]
-    .into_iter()
-    .peekable();
+    let partial = phase == "organizer-partial-undo";
+    let intermediate = ["partial", "blocked-again"];
+    let mut checks = ["before-refuse", "refused", "before-approve", "moved"]
+        .into_iter()
+        .chain(intermediate.into_iter().filter(|_| partial))
+        .chain(["restored", "stopped"])
+        .peekable();
     let mut previous = None;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(75) {
@@ -93,7 +143,7 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
         let status = value.trim_matches('"');
         match status {
             "passed" if checks.peek().is_none() || phase == "organizer-advice" => {
-                return if matches_files(folder, false).unwrap_or(false) {
+                return if verify_checkpoint(folder, "finished", partial).unwrap_or(false) {
                     Ok(())
                 } else {
                     Err("organizer-final-files".into())
@@ -103,7 +153,7 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
             _ if previous == Some(status) => {}
             _ if checks.peek().copied() == Some(status) => {
                 let name = checks.next().ok_or("organizer-receipt")?;
-                if !matches_files(folder, name == "moved").unwrap_or(false) {
+                if !verify_checkpoint(folder, name, partial).unwrap_or(false) {
                     return Err(format!("files-{name}"));
                 }
                 if super::evaluate(window, &format!("window.organizerAck = '{name}'; true"))

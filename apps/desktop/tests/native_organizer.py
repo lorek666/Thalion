@@ -87,7 +87,7 @@ class Organizer(Relay):
         return self.completion(request, text=self.server.answer)
 
 
-def check(binary, phases=("organizer-en", "organizer-zh", "organizer-advice")):
+def check(binary, phases=("organizer-en", "organizer-zh", "organizer-advice", "organizer-partial-undo")):
     for phase in phases:
         with TemporaryDirectory(prefix="thalion-organizer-") as temporary, ThreadingHTTPServer(("127.0.0.1", 0), Organizer) as server:
             root = Path(temporary).resolve()
