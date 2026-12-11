@@ -300,7 +300,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let receipt = Arc::clone(&passed);
     let (builder, folder) = if matches!(
         phase.as_str(),
-        "organizer-en" | "organizer-zh" | "organizer-advice"
+        "organizer-en" | "organizer-zh" | "organizer-advice" | "organizer-partial-undo"
     ) {
         let (builder, folder) = organizer_probe::setup(temporary.path())?;
         (builder, Some(folder))
