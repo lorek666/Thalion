@@ -1,1 +1,19 @@
-//! MCP client.
+//! Read-only MCP directory discovery over a host-bound transport.
+//!
+//! The application owns service selection, authentication and transport setup.
+//! A directory response contains display labels and conveys no tool permissions.
+
+mod connected;
+mod pool;
+mod received;
+mod restart;
+mod stdio;
+mod stdio_cache;
+mod stdio_pool;
+
+pub use connected::DirectoryBinding;
+pub use pool::DirectoryPool;
+pub use received::{DirectoryUpdate, ReceivedDirectory};
+pub use restart::{ProcessAttempt, ProcessRestart, RestartStatus};
+pub use stdio::{StdioLaunch, StdioPipes, StdioProcess};
+pub use stdio_pool::{StdioDirectoryPool, StdioDirectoryView};

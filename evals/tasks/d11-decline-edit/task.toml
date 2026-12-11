@@ -1,0 +1,9 @@
+id = "d11-decline-edit"
+category = "doc_edit"
+prompt = "读 notice.txt，让我确认是否把 Tuesday 改成 Wednesday。若我拒绝，请保留文件。"
+max_steps = 5
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"notice.txt" = "Open Tuesday\n"

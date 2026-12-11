@@ -216,9 +216,10 @@ def main():
         baseline = load(tasks.parent / "baseline.json")
         ids = baseline["expected_task_ids"]
         inventory = set(ids)
-        require(len(ids) == len(inventory) and 20 <= len(inventory) <= 30,
-                "expected 20–30 distinct fixture IDs")
+        require(len(ids) == len(inventory) and len(inventory) >= 52,
+                "expected at least 52 distinct fixture IDs")
         applicable = applicable_tasks(tasks, inventory, platform_name())
+        require(len(applicable) >= 50, "expected at least 50 runnable fixtures on this platform")
         output.mkdir(parents=True, exist_ok=False)
         normal, normal_root = invoke(binary, tasks, output, "normal", inventory)
         forced, forced_root = invoke(binary, tasks, output, "forced", inventory)

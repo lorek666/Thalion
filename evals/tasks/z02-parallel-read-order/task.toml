@@ -1,0 +1,10 @@
+id = "z02-parallel-read-order"
+category = "conversation"
+prompt = "同时看 evening.txt 和 morning.txt，先回答晚上时间，再回答上午时间。"
+max_steps = 4
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"morning.txt" = "09:00\n"
+"evening.txt" = "19:00\n"

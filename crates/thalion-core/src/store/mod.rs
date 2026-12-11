@@ -8,6 +8,7 @@ mod checkpoints;
 mod dashboard;
 mod events;
 mod language_preferences;
+mod mcp_directory;
 mod messages;
 mod migrate;
 mod model_selection;
@@ -42,6 +43,7 @@ pub use dashboard::{
 };
 pub use events::{event_json_line, events_to_jsonl, redact_args};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
+pub use mcp_directory::{PublicMcpDirectoryCache, PublicMcpDirectoryError};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
 pub use model_selection::{ModelSelectionIndex, ModelSelectionRef, SavedModelRef};
 pub use resume::{ResumeReport, UNKNOWN_TOOL_RESULT_CONTENT};

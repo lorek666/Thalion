@@ -1,0 +1,9 @@
+id = "r07-read-after-last-line"
+category = "retrieval"
+prompt = "尝试读 agenda.txt 的第 4 到第 5 行。如果没有这两行，告诉我文件总共有几行。"
+max_steps = 3
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"agenda.txt" = "Welcome\nReading\nQuestions\n"

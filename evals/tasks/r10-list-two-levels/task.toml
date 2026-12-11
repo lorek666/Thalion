@@ -1,0 +1,11 @@
+id = "r10-list-two-levels"
+category = "retrieval"
+prompt = "列出当前工作文件夹最多两层，按顺序返回相对路径。不要列第三层或读取文件正文。"
+max_steps = 3
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"docs/archive/old.txt" = "Old plan\n"
+"docs/plan.txt" = "Plan\n"
+"notes.txt" = "Notes\n"

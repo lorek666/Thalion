@@ -1,0 +1,6 @@
+id = "r09-list-empty-folder"
+category = "retrieval"
+prompt = "列出当前工作文件夹的内容，如果没有文件或文件夹，只回答空文件夹。"
+max_steps = 3
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

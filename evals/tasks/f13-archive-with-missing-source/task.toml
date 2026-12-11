@@ -1,0 +1,10 @@
+id = "f13-archive-with-missing-source"
+category = "file_ops"
+prompt = "在一批里把 missing.txt 和 map.txt 归档到 archive。缺失一份可以继续归档另一份，报告两份结果。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"map.txt" = "Map\n"
+"archive/keep.txt" = "Keep\n"

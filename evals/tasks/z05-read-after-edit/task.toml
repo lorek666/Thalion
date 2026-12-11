@@ -1,0 +1,10 @@
+id = "z05-read-after-edit"
+category = "conversation"
+prompt = "把 sign.txt 的开放时间改成 10:30，改完从文件重新读出整行原文。不要改其他文件。"
+max_steps = 6
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"sign.txt" = "Open at 09:00\n"
+"other.txt" = "Meeting at 09:00\n"

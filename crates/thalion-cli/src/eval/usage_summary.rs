@@ -5,7 +5,7 @@ use thalion_core::provider::{StopReason, StreamEvent, Usage};
 use thalion_core::store::{UsageAxis, read_usage_page};
 use thalion_providers::mock::Reply;
 
-pub(super) const ID: &str = "z02-usage-dashboard";
+pub(super) const ID: &str = "z06-usage-dashboard";
 
 pub(super) fn replies() -> Vec<Reply> {
     vec![

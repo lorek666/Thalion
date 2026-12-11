@@ -1,4 +1,4 @@
-id = "z02-usage-dashboard"
+id = "z06-usage-dashboard"
 category = "conversation"
 prompt = "列出当前目录里的文件名，不要改动它们。"
 max_steps = 6

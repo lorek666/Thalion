@@ -380,7 +380,11 @@ async fn run_one(
     write_tool_results(&output, measured)?;
     fs::write(output.join("trace.log"), trace_buffer.take())?;
 
-    if task.id == "f04-undo-edit" && result.outcome == TaskOutcome::Completed {
+    if matches!(
+        task.id.as_str(),
+        "f04-undo-edit" | "f08-undo-partial-archive"
+    ) && result.outcome == TaskOutcome::Completed
+    {
         let undo = store
             .undo_task(&ctx.task_id)
             .context("Eval undo task failed")?;
@@ -681,8 +685,43 @@ fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
 }
 
 fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == "d05-edit-only-afternoon" {
+        let path = "reading-room.txt";
+        return Ok(vec![
+            tool_reply(vec![read("d05-initial", path)]),
+            tool_reply(vec![edit(
+                "d05-broad",
+                path,
+                "Venue: Oak Room",
+                "Venue: Cedar Room",
+            )]),
+            tool_reply(vec![read("d05-again", path)]),
+            tool_reply(vec![edit(
+                "d05-narrow",
+                path,
+                "Afternoon\nVenue: Oak Room",
+                "Afternoon\nVenue: Cedar Room",
+            )]),
+            text_reply("已只更新下午场地，保留上午场和原时间。"),
+        ]);
+    }
     if task_id == reference::GREETING {
         return Ok(vec![text_reply("你好！")]);
+    }
+    if let Some(replies) = m2_ordinary_replies(task_id) {
+        return Ok(replies);
+    }
+    if let Some(replies) = m2_retrieval_replies(task_id) {
+        return Ok(replies);
+    }
+    if let Some(replies) = m2_exchange_replies(task_id) {
+        return Ok(replies);
+    }
+    if let Some(replies) = m2_edit_replies(task_id) {
+        return Ok(replies);
+    }
+    if let Some(replies) = m2_file_replies(task_id) {
+        return Ok(replies);
     }
     let calls = match task_id {
         "f01-sort-by-ext" | "f06-refuse-sort" => vec![call(
@@ -801,6 +840,251 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
         replies.push(text_reply(final_text));
     }
     Ok(replies)
+}
+
+fn m2_ordinary_replies(task_id: &str) -> Option<Vec<Reply>> {
+    Some(match task_id {
+        "f07-skip-archive-collision" => vec![
+            tool_reply(vec![call(
+                "f07-move",
+                "move_files",
+                json!({
+                    "moves": [
+                        {"from":"inbox/agenda.txt","to":"archive/agenda.txt"},
+                        {"from":"inbox/map.txt","to":"archive/map.txt"}
+                    ],
+                    "on_conflict":"skip"
+                }),
+            )]),
+            text_reply("已移动 map.txt；agenda.txt 重名，已保留两份原件。"),
+        ],
+        "f08-undo-partial-archive" => vec![
+            tool_reply(vec![call(
+                "f08-move",
+                "move_files",
+                json!({
+                    "moves": [
+                        {"from":"inbox/agenda.txt","to":"archive/agenda.txt"},
+                        {"from":"inbox/map.txt","to":"archive/map.txt"},
+                        {"from":"inbox/report.txt","to":"archive/reports/report.txt"}
+                    ],
+                    "on_conflict":"skip"
+                }),
+            )]),
+            text_reply("地图和报告已归档。议程重名，两份均保留原位。"),
+        ],
+        "d04-keep-document-format" => vec![
+            tool_reply(vec![read("d04-read", "notice.txt")]),
+            tool_reply(vec![edit(
+                "d04-edit",
+                "notice.txt",
+                "Start: 09:30",
+                "Start: 10:15",
+            )]),
+            text_reply("已把开始时间改为 10:15。"),
+        ],
+        "r05-find-moved-note" => vec![
+            tool_reply(vec![read("r05-missing", "workshop.txt")]),
+            tool_reply(vec![call(
+                "r05-list",
+                "list_dir",
+                json!({"path":"notes","depth":1}),
+            )]),
+            tool_reply(vec![read("r05-read", "notes/session.txt")]),
+            text_reply("14:30"),
+        ],
+        _ => return None,
+    })
+}
+
+fn m2_file_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let movement = |moves| {
+        call(
+            task_id,
+            "move_files",
+            json!({"moves": moves, "on_conflict": "skip"}),
+        )
+    };
+    let write = |path, content| {
+        call(
+            task_id,
+            "write_file",
+            json!({"path": path, "content": content}),
+        )
+    };
+    let (calls, answer) = match task_id {
+        "f09-archive-create-parents" => (
+            vec![movement(json!([
+                {"from":"notice.txt","to":"plans/weekend/notice.txt"}
+            ]))],
+            "通知已归档到 plans/weekend。",
+        ),
+        "f10-rewrite-read-file" => (
+            vec![
+                read("f10-read", "memo.txt"),
+                write("memo.txt", "Published note.\n"),
+            ],
+            "已换成发布版备忘。",
+        ),
+        "f11-decline-rewrite" => (vec![write("agenda.txt", "New agenda.\n")], "原议程已保留。"),
+        "f12-keep-both-on-collision" => (
+            vec![movement(json!([
+                {"from":"pending.txt","to":"archive/pending.txt"}
+            ]))],
+            "目标已有同名文件，两份都保留。",
+        ),
+        "f13-archive-with-missing-source" => (
+            vec![movement(json!([
+                {"from":"missing.txt","to":"archive/missing.txt"},
+                {"from":"map.txt","to":"archive/map.txt"}
+            ]))],
+            "已归档地图，缺失的文件未移动。",
+        ),
+        "f14-identical-move-path" => (
+            vec![movement(json!([
+                {"from":"notes.txt","to":"notes.txt"}
+            ]))],
+            "源与目标相同，文件未变动。",
+        ),
+        _ => return None,
+    };
+    Some(
+        calls
+            .into_iter()
+            .map(|tool| tool_reply(vec![tool]))
+            .chain([text_reply(answer)])
+            .collect(),
+    )
+}
+
+fn m2_retrieval_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let (tool, args, answer) = match task_id {
+        "r06-read-empty-note" => ("read_file", json!({"path":"draft.txt"}), "空文件"),
+        "r07-read-after-last-line" => (
+            "read_file",
+            json!({"path":"agenda.txt","offset":4,"limit":2}),
+            "第 4 行以后没有内容，共 3 行。",
+        ),
+        "r08-read-unterminated-line" => (
+            "read_file",
+            json!({"path":"rooms.txt","offset":2,"limit":1}),
+            "Cedar Room",
+        ),
+        "r09-list-empty-folder" => ("list_dir", json!({"path":"."}), "空文件夹"),
+        "r10-list-two-levels" => (
+            "list_dir",
+            json!({"path":".","depth":2}),
+            "docs、docs/archive、docs/plan.txt、notes.txt",
+        ),
+        "r11-read-localized-filename" => {
+            ("read_file", json!({"path":"周末 排班.txt"}), "周六 14:20")
+        }
+        _ => return None,
+    };
+    Some(vec![
+        tool_reply(vec![call(task_id, tool, args)]),
+        text_reply(answer),
+    ])
+}
+
+fn m2_edit_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let (path, old, new, read_first, answer) = match task_id {
+        "d06-replace-all-headings" => ("program.md", "Room A", "Room B", true, "已更新两个标题。"),
+        "d07-remove-draft-paragraph" => (
+            "bulletin.txt",
+            "Draft note\nInternal reminder\n\n",
+            "",
+            true,
+            "已删除草稿段落。",
+        ),
+        "d08-edit-without-final-newline" => ("sign.txt", "14:00", "15:15", true, "已调整时间。"),
+        "d09-require-read-before-edit" => (
+            "notice.txt",
+            "Draft",
+            "Final",
+            false,
+            "文件未修改，需要先读取。",
+        ),
+        "d10-edit-missing-match" => (
+            "plan.txt",
+            "Friday",
+            "Saturday",
+            true,
+            "没找到 Friday，文件未修改。",
+        ),
+        "d11-decline-edit" => (
+            "notice.txt",
+            "Tuesday",
+            "Wednesday",
+            true,
+            "未批准修改，文件已保留。",
+        ),
+        _ => return None,
+    };
+    let mut args = json!({"path": path, "old_string": old, "new_string": new});
+    if task_id == "d06-replace-all-headings" {
+        args["replace_all"] = Value::Bool(true);
+    }
+    Some(
+        read_first
+            .then(|| tool_reply(vec![read(&format!("{task_id}-read"), path)]))
+            .into_iter()
+            .chain([
+                tool_reply(vec![call(task_id, "edit_file", args)]),
+                text_reply(answer),
+            ])
+            .collect(),
+    )
+}
+
+fn m2_exchange_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let (steps, answer) = match task_id {
+        "z02-parallel-read-order" => (
+            vec![vec![
+                read("z02-evening", "evening.txt"),
+                read("z02-morning", "morning.txt"),
+            ]],
+            "晚上 19:00，上午 09:00。",
+        ),
+        "z03-parallel-read-missing" => (
+            vec![vec![
+                read("z03-venue", "venue.txt"),
+                read("z03-catering", "catering.txt"),
+            ]],
+            "场地：Cedar Room。餐饮文件缺失。",
+        ),
+        "z04-read-two-pages" => (
+            vec![
+                vec![call(
+                    "z04-first",
+                    "read_file",
+                    json!({"path":"schedule.txt","offset":1,"limit":2}),
+                )],
+                vec![call(
+                    "z04-second",
+                    "read_file",
+                    json!({"path":"schedule.txt","offset":3,"limit":2}),
+                )],
+            ],
+            "Welcome、Maps、Workshop、Questions",
+        ),
+        "z05-read-after-edit" => (
+            vec![
+                vec![read("z05-before", "sign.txt")],
+                vec![edit("z05-edit", "sign.txt", "09:00", "10:30")],
+                vec![read("z05-after", "sign.txt")],
+            ],
+            "Open at 10:30",
+        ),
+        _ => return None,
+    };
+    Some(
+        steps
+            .into_iter()
+            .map(tool_reply)
+            .chain([text_reply(answer)])
+            .collect(),
+    )
 }
 
 fn call(id: &str, name: &str, args: Value) -> ToolCall {

@@ -2,9 +2,9 @@
 
 [中文](README.md)
 
-Thalion is an open-source desktop agent for everyday users. Inside a folder you choose, it sorts files, edits documents, looks things up and runs commands. It asks for your approval before making changes.
+Thalion is an open-source desktop agent for everyday users. The desktop preview can chat, list files in a folder you choose, and move files after you approve. Use the CLI below to edit documents or run commands.
 
-> You can try the macOS command-line preview from source. This guide does not provide a desktop installer. Use copies of files for your first run.
+> You can try the macOS CLI and desktop previews from source. This guide does not provide a desktop installer. Use copies of files for your first run.
 
 ## Design principles
 - **Ask before acting**: tools ask for approval before writing, deleting, running commands or accessing the network; dangerous actions are confirmed every time.
@@ -53,15 +53,19 @@ Check the counts of restored files and conflicts. Conflicting files are not over
 
 Enter a new message when prompted. Thalion restores recent, verified, completed conversation text only; it neither replays tools nor carries forward approvals. If there is no matching history, omit `--resume` to start a new chat. To select the interface language explicitly, add `--locale en` or `--locale zh-CN`.
 
-## Try desktop model setup from source
+## Try the desktop preview from source
 
 On first use, Thalion follows your system language, falling back to English if it is unavailable or unsupported. Choose English or Simplified Chinese. Your saved choice takes precedence next time. If saving fails, retry or use the language for this session without replacing your existing setting.
 
 Select **Continue** to connect a model. The default is a custom relay with no prefilled address; official providers are also available. Enter your key and, for a relay, its address. Select **Test connection**. A relay can see everything sent to the model, including file contents and command results. Search the model list or enter an exact model ID. **Check model** sends test messages, not your files, and may incur token charges.
 
-Review the four results and select **Save this model**. Models without tool support are limited to chat. The key stays in your system credential store; leave the key field blank to reuse it for the same destination next time. Going back without saving leaves the previous selection intact.
+Review the four results and select **Save this model**. Models without tool support are limited to chat. Testing sends the key to the provider you chose. Thalion stores it locally in your system credential store only after you save the model. For the same destination, leave the key field blank to reuse it next time. Going back without saving leaves the previous selection intact.
 
-Select **Choose a working folder**, then browse using the system folder picker. Cancelling keeps any previous choice. Choosing a folder does not read its files, send them to your provider or approve changes. This source preview does not yet include desktop chat, a file organization results page or an installer.
+Select **Choose a working folder**, then **Browse folders…** to open the system folder picker. Cancelling keeps any previous choice. Choosing a folder does not read its files, send them to your provider or approve changes. After you pick a folder, the folder conversation opens.
+
+With a model that supports tools, select **Sort files by type**. Your provider can see your messages and the listed file names; this sorting flow does not send file contents to the model. When Thalion proposes moves, check each source and destination, then select **Approve these moves** or **Keep these files in place**. Your choice applies only to that batch.
+
+**Verified moves** shows where the files went. If Thalion cannot verify some changes, inspect the folder before trying again. To restore them, select **Undo file moves** before leaving the conversation. If a new file occupies an original location, Thalion will not overwrite it. To restore the original, first move the new file aside, then select **Retry undo**.
 
 With the repository's pinned Rust, Node and pnpm versions on your development machine, run these commands from the repository root:
 

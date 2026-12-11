@@ -1,0 +1,9 @@
+id = "f10-rewrite-read-file"
+category = "file_ops"
+prompt = "先读 memo.txt，获准后用 Published note. 加换行替换整个备忘文件。"
+max_steps = 5
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"memo.txt" = "Draft note.\n"

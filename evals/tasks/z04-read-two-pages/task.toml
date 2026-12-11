@@ -1,0 +1,9 @@
+id = "z04-read-two-pages"
+category = "conversation"
+prompt = "每次读 schedule.txt 的两行，先读第 1 到 2 行，再读第 3 到 4 行。按原顺序告诉我四个环节。"
+max_steps = 5
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"schedule.txt" = "Welcome\nMaps\nWorkshop\nQuestions\n"

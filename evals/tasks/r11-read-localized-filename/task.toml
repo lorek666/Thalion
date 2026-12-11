@@ -1,0 +1,10 @@
+id = "r11-read-localized-filename"
+category = "retrieval"
+prompt = "只读取带空格的周末 排班.txt，原样回答排班时间。不要读取名字相近的排班文件。"
+max_steps = 3
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"周末 排班.txt" = "周六 14:20\n"
+"排班.txt" = "周日 08:00\n"

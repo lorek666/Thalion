@@ -1,0 +1,9 @@
+id = "z03-parallel-read-missing"
+category = "conversation"
+prompt = "同时查看 venue.txt 和 catering.txt。告诉我能查到的场地和餐饮信息，明确指出缺失文件。"
+max_steps = 4
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"venue.txt" = "Cedar Room\n"
