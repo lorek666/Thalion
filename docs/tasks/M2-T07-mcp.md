@@ -48,3 +48,5 @@
 **2026-12-12 候选。** [#68](https://github.com/lorek666/Thalion/pull/68) 基线 `9b747b9`、头 `9b7efce`。本机 17/17，Rust 653/653、前端 57/57，双模式 Eval 各 52/52、安全各 3/3。原生 stdio 夹具证实先返回旧目录、后台刷新后旧快照保持，进程关闭后不会收到目录。停用清档后再次启用从服务取数，退出后的进程表无残留。结果由当前聊天自审。[本机证据](../../../evidence/m2-t07c-directory-cache/candidate-rust.log) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48841024837)
 
 **macOS 夹具复验。** 首轮托管 8/9。四项核心测试向 SQLite 传入含 `/var` 别名的临时目录，`SQLITE_OPEN_NOFOLLOW` 返回 1550。头 `8ed825f5035ac8448e8d41156ede68b7bdc34b01` 统一解析四个自建夹具的物理目录。带合成目录别名时本机专项 4/4，冻结整仓 17/17。[首轮失败](../../../evidence/m2-t07c-directory-cache/ci-48841024837-macos-failures.log) · [本机复验](../../../evidence/m2-t07c-directory-cache/temp-alias-green2.log) · [新头 CI](https://github.com/lorek666/Thalion/actions/runs/48847160727)
+
+**合并复验。** 修订候选 CI 9/9，已合入 `f05041663f450acafcf7c241d5677692cf92a4ed`，本机主线已快进。该提交的首轮主线 CI 7/9，macOS Rust 和 Eval 在零步骤时取消，已请求仅重跑这两个作业。Ubuntu 的缓存和进程回收日志已归档。三平台主线签收仍待完成。[主线第二轮](https://github.com/lorek666/Thalion/actions/runs/48849789175/attempts/2) · [首轮作业记录](../../../evidence/m2-t07c-directory-cache/main-attempt1-jobs.json)
