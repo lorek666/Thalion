@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 futures.workspace = true
 http-body-util.workspace = true
 reqwest.workspace = true
@@ -15,6 +16,7 @@ rmcp = { workspace = true, features = ["transport-streamable-http-client"] }
 serde_json.workspace = true
 sse-stream.workspace = true
 thalion-core = { path = "../thalion-core" }
+thalion-tools = { path = "../thalion-tools" }
 tokio = { workspace = true, features = ["io-util", "process", "time"] }
 tracing.workspace = true
 
