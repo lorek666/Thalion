@@ -75,4 +75,14 @@
 - [x] 本机回环覆盖连接复用、JSON 和 SSE 体积限制、版本不符、会话到期和重定向。可信证书可以完成握手和目录读取，未知证书及主机名不符时服务器收不到应用请求。[协议回归](../../../evidence/m2-t07e-http-directory/http-protocol.log) · [TLS 回环](../../../evidence/m2-t07e-http-directory/https-local-transport.log)
 - [ ] 冻结全仓检查、候选及合并后的三平台 CI、专项证据和清理。
 
-HTTP 工具执行、登录及账号缓存分区随后续工作验收。
+**候选。** [#72](https://github.com/lorek666/Thalion/pull/72) 头 `40d83be69627eb6b6dc2287c713041493de4aca9`。关闭握手的回归在修复前超时，释放 watch 读锁后约 0.10 秒通过。本机 HTTP 6/6、TLS 回环 3/3、冻结整仓 17/17。Rust 670/670，前端 58/58，普通与强制压缩 Eval 各 53/53，安全各 3/3。[关闭失败回执](../../../evidence/m2-t07e-http-directory/http-close-red.log) · [修复验收](../../../evidence/m2-t07e-http-directory/http-close-green.log) · [冻结整仓](../../../evidence/m2-t07e-http-directory/close-reviewed-exits.txt) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48869444714)
+
+## M2-T07f Streamable HTTP 逐次调用
+
+基于 T07d 和 T07e。宿主只能把本机登记、实时发现的 HTTPS 工具连到同一条服务连接。使用宿主维护的无文件路径、命令和任意 URL 的参数契约。`PermissionService` 逐次审批，工具输出沿用 stdio 的文本投影和通用结果管理。
+
+- [x] 本机回环核对未批准、拒绝、无效参数、已关闭连接均没有发出工具请求。成功调用只发一次，响应只留下文本。
+- [x] 本机回环核对超时和取消会关闭当前连接。回环服务各收到一次请求，目录随连接失效。[HTTP 专项 8/8](../../../evidence/m2-t07f-http-call/approval-and-interruption-final.log)
+- [ ] 候选冻结整仓、依赖合并后的产品基线、候选和精确主线三平台证据。
+
+桌面调用、后台目录刷新、OAuth 和账号分区单独验收。

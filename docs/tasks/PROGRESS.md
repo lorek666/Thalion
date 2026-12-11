@@ -12,6 +12,8 @@ M2：[桌面首步 #46](../../../evidence/m2-t01/solo-native-delivery/receipt.md
 
 **MCP 公开目录缓存。** #68 修订候选 CI 9/9，合入 `f050416`，本机已同步。主线首轮两项 macOS 作业在零步骤时取消，仅补跑两项后 9/9。三个平台各核实四项缓存测试和八项原生进程回执。桌面入口、后台作业、私有账号分区、HTTP 和逐次调用待验。[#68 收据](../../../evidence/m2-t07c-directory-cache/receipt.md) · [T07c 任务单](M2-T07-mcp.md#m2-t07c公开服务目录缓存)
 
+**2026-12-12 MCP 与看板。** [#69 合并主线 CI](https://github.com/lorek666/Thalion/actions/runs/48865563652) 的 macOS Eval 在零步骤时取消，已单独补跑。 [#70 调用 CI](https://github.com/lorek666/Thalion/actions/runs/48866541046) 的 Ubuntu Rust 在 Docker Hub 504/500 时未能启动，已单独补跑。[#71 看板候选 CI](https://github.com/lorek666/Thalion/actions/runs/48867094415) 9/9，待主线交付。[#72 公开 HTTPS 目录](https://github.com/lorek666/Thalion/pull/72) 已开草稿。握手关闭修复本机 HTTP 6/6、TLS 3/3、整仓 17/17。后续 HTTPS 逐次调用专项 8/8，候选在 `work/tmp/solo-m2-t07f-http-call/candidate`，等 T07d 与 T07e 合入后核对基线。[MCP 任务单](M2-T07-mcp.md)
+
 当前里程碑：M1
 当前优先事项：M1-T10 会话恢复派发中，基线 `4b73181040080a3a14211be650fc1a9bd37d6d04`。M1-T07 已合并为 `4b73181`（main CI 48086683646 attempt 2 9/9）。全部 D 决策已定；后续 T11/T13 → T12/T15 → T16 → T14 → T17 → T18。
 
