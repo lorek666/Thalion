@@ -1,6 +1,6 @@
 # M2-T07a：MCP 客户端的只读目录与连接复用
 
-**状态：登记，正式验收 0/5。** 这是 [PRD §5.4](../../PRD.md) 中 M2 MCP Client 的第一个小项，不是完整客户端或 M3 工具商店；不依赖 T05 看板或 T06 诊断导出。登记基线：产品 `317509b44a772bd89f11c2039b78175c02212e00`，本地 docs `288c6bbfe70dcc4621e301cca835a96486e66f32`。正式实现前重新核对实际基线与在办工作树。
+**状态：只读目录已合入 `01a6a2a`，合并主线 CI 待签收。** 这是 [PRD §5.4](../../PRD.md) 中 M2 MCP Client 的第一个小项，不依赖 T05 看板或 T06 诊断导出。登记基线：产品 `317509b44a772bd89f11c2039b78175c02212e00`，本地 docs `288c6bbfe70dcc4621e301cca835a96486e66f32`。最新对应 [#63 收据](../../../evidence/m2-t07a-directory/receipt.md)。
 
 ## 目标与范围
 
@@ -24,3 +24,5 @@
 - **2026-12-11 常规库候选。** [草稿 PR #63](https://github.com/lorek666/Thalion/pull/63) 基线 `6814f37`，头 `5ad4b3ada2cff956ec20a62567bc88800f613db1`，树 `09d1e107a4ffd4ab6bbad66499fb118a75bd9c26`，[补丁](../../../evidence/m2-t07a-directory/labels-candidate.patch)。首次按本机身份索取目录才启动工作线程。并发观察者共享完整结果，关闭或观察到 EOF 立即失效，空目录可以成功，标签碰撞在连接前拒绝。慢响应、断连、重读和 SDK 日志隔离均用合成服务和真实进程内帧验证。本机 20 项检查通过，包括 MCP 14/14、全仓 Rust 645/645、前端 57/57、普通与强制压缩各 29/29、安全各 3/3。[本机检查](../../../evidence/m2-t07a-directory/labels-base-exits.txt) · [草稿 CI](https://github.com/lorek666/Thalion/actions/runs/48808436901)。尚未取得三平台合并验收或应用接线结果。
 
 **另列且未验：** 实际 stdio / Streamable HTTP、工具调用前由 PermissionService 判定、子进程超时/退避和退出零残留、OAuth/keyring、账号分区与磁盘目录缓存/刷新、完整模型工具目录与预算、用户设置及 M3 商店。此单不授权启动外部服务、执行工具、接入真实账号、授予任何新权限或增加持久化。三平台产品结果、完整 M2 和发布均未验。
+
+**T07b stdio 进程取证。** 退避候选已独立接到 #63 合并基线。macOS 用真实父子进程通过组长先退出后的整组回收，也验证只终止组长时会遗留后代。Windows Job Object 夹具通过交叉类型检查，尚未在 Windows 运行。候选依赖未进入产品，服务连接与回收尚未接线。[进程回收证据](../../../evidence/m2-t07b-stdio/process-lifetime-review.md)
