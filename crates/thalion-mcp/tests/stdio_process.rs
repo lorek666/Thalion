@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use thalion_mcp::{DirectoryBinding, StdioDirectoryPool, StdioLaunch};
+use thalion_mcp::{DirectoryBinding, StdioDirectoryPool, StdioDirectoryView, StdioLaunch};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     time::{sleep, timeout},
@@ -132,6 +132,7 @@ async fn main() -> io::Result<()> {
         pooled_directory_retries_and_stops("tools/list", Duration::from_secs(18)),
         crash_burst_stops_retrying(),
         shutdown_stops_a_pending_retry_and_all_active_slots(),
+        cold_start_returns_cached_labels_before_native_refresh(),
     )?;
     Ok(())
 }
@@ -166,6 +167,62 @@ fn fixture(
         environment: BTreeMap::new(),
     };
     Ok((binding, launch))
+}
+
+async fn cold_start_returns_cached_labels_before_native_refresh() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let starts = path.join("public-starts");
+    let open = |behavior| {
+        StdioDirectoryPool::new([fixture(&starts, "public", behavior)?])
+            .and_then(|pool| pool.with_public_cache(&path, &["public"]))
+            .ok_or_else(|| io::Error::other("invalid cached fixture binding"))
+    };
+
+    let initial = open("healthy")?;
+    assert!(matches!(
+        timeout(LIMIT, initial.initial_directory("public")).await?,
+        Some(StdioDirectoryView::Live(labels)) if labels.as_ref() == ["public__lookup"]
+    ));
+    assert!(initial.close_all().await);
+    let refresh = open("cache-empty-after-gate")?;
+    let cached = timeout(LIMIT, refresh.initial_directory("public"))
+        .await?
+        .ok_or_else(|| io::Error::other("missing cold public directory"))?;
+    let StdioDirectoryView::Cached(prior) = cached else {
+        return Err(io::Error::other(
+            "cold reader waited for the remote service",
+        ));
+    };
+    assert_eq!(prior.as_ref(), ["public__lookup"]);
+    fs::write(starts.with_extension("release"), [])?;
+    assert!(
+        timeout(LIMIT, refresh.directory("public"))
+            .await?
+            .is_some_and(|labels| labels.is_empty())
+    );
+    assert_eq!(prior.as_ref(), ["public__lookup"]);
+    assert!(refresh.close_all().await);
+    assert!(refresh.initial_directory("public").await.is_none());
+
+    let reopened = open("cache-empty-after-gate")?;
+    assert!(matches!(
+        timeout(LIMIT, reopened.initial_directory("public")).await?,
+        Some(StdioDirectoryView::Cached(labels)) if labels.is_empty()
+    ));
+    assert!(reopened.forget_public_directory("public").await);
+    assert!(reopened.initial_directory("public").await.is_none());
+
+    let enabled_again = open("healthy")?;
+    assert!(matches!(
+        timeout(LIMIT, enabled_again.initial_directory("public")).await?,
+        Some(StdioDirectoryView::Live(labels)) if labels.as_ref() == ["public__lookup"]
+    ));
+    assert!(enabled_again.close_all().await);
+    assert_reaped(&parse_pids(&fs::read_to_string(starts)?)?).await?;
+    announce(
+        "MCP stdio cache: cold snapshot precedes refresh; current window remains stable; shutdown reaps workers.",
+    )
 }
 
 async fn pooled_directory_retries_and_stops(behavior: &str, limit: Duration) -> io::Result<()> {
@@ -336,7 +393,19 @@ fn serve(starts: &Path, behavior: &str) -> io::Result<()> {
             Some("server/discover") => json!({"serverInfo": {"name": "fixture", "version": "1"},
                 "capabilities": {"tools": {}}}),
             Some("tools/list") => {
-                json!({"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]})
+                if behavior == "cache-empty-after-gate" {
+                    let release = starts.with_extension("release");
+                    let deadline = Instant::now() + Duration::from_secs(9);
+                    while !release.try_exists()? {
+                        if Instant::now() >= deadline {
+                            return Err(io::Error::other("missing directory refresh release"));
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    json!({"tools": []})
+                } else {
+                    json!({"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]})
+                }
             }
             _ => continue,
         };
