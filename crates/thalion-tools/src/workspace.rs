@@ -10,6 +10,9 @@ use thalion_core::tool::CheckpointError;
 
 use crate::FileCheckpointStore;
 
+mod diagnostics;
+pub use diagnostics::PreparedWorkspaceDiagnostic;
+
 /// The directory explicitly chosen in the native picker, held without starting a task.
 pub struct SelectedWorkspace {
     home: PathBuf,
@@ -116,3 +119,6 @@ pub(crate) fn same_directory(dir: &Dir, path: &Path) -> io::Result<()> {
         Err(unavailable())
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod diagnostics_tests;

@@ -13,7 +13,10 @@ mod vault;
 const FILES: [&str; 5] = ["a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt"];
 const NEW_PDF: &[u8] = b"a new local file saved after the move";
 
-pub(super) fn setup(root: &Path) -> std::io::Result<(tauri::Builder<tauri::Wry>, PathBuf)> {
+pub(super) fn setup(
+    root: &Path,
+    diagnostics: bool,
+) -> std::io::Result<(tauri::Builder<tauri::Wry>, PathBuf)> {
     keyring::set_default_credential_builder(Box::new(vault::ProbeVault::default()));
     let profile = root.join("profile");
     let folder = root.join("materials");
@@ -23,10 +26,13 @@ pub(super) fn setup(root: &Path) -> std::io::Result<(tauri::Builder<tauri::Wry>,
         fs::write(folder.join(file), [0, 255, index as u8])?;
     }
     let selected = SelectedWorkspace::select(&profile, &folder)?;
-    Ok((
-        thalion_desktop::organizer_probe_builder(profile, selected),
-        folder,
-    ))
+    let builder = if diagnostics {
+        fs::write(folder.join("occupied.zip"), b"keep these bytes")?;
+        thalion_desktop::diagnostics_probe_builder(profile, selected)
+    } else {
+        thalion_desktop::organizer_probe_builder(profile, selected)
+    };
+    Ok((builder, folder))
 }
 
 fn matches_files(root: &Path, moved: bool) -> std::io::Result<bool> {
@@ -82,6 +88,36 @@ fn matches_partial_restore(root: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+fn matches_diagnostic_files(root: &Path, saved: bool, staged: bool) -> std::io::Result<bool> {
+    let files = root.read_dir()?.collect::<Result<Vec<_>, _>>()?;
+    if files.len() != 6 + usize::from(saved) + usize::from(staged)
+        || fs::read(root.join("occupied.zip"))? != b"keep these bytes"
+        || root.join("thalion-diagnostics.zip").is_file() != saved
+        || root.join("revoked-stage.zip").exists()
+    {
+        return Ok(false);
+    }
+    if staged {
+        let Some(stage) = files.iter().find(|entry| {
+            let name = entry.file_name();
+            name.to_str().is_some_and(|name| {
+                name.starts_with(".thalion-diagnostics-") && name.ends_with(".tmp")
+            })
+        }) else {
+            return Ok(false);
+        };
+        if !stage.file_type()?.is_file() || !fs::read(stage.path())?.starts_with(b"PK\x03\x04") {
+            return Ok(false);
+        }
+    }
+    for (index, file) in FILES.iter().enumerate() {
+        if fs::read(root.join(file))? != [0, 255, index as u8] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn verify_checkpoint(folder: &Path, name: &str, partial: bool) -> std::io::Result<bool> {
     let displaced = folder.with_file_name("new-pdf.fixture");
     if matches!(name, "partial" | "blocked-again") {
@@ -128,13 +164,51 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
     {
         return Err("organizer-launch".into());
     }
+    let diagnostics = phase.starts_with("organizer-diagnostics-");
     let partial = phase == "organizer-partial-undo";
-    let intermediate = ["partial", "blocked-again"];
-    let mut checks = ["before-refuse", "refused", "before-approve", "moved"]
-        .into_iter()
-        .chain(intermediate.into_iter().filter(|_| partial))
-        .chain(["restored", "stopped"])
-        .peekable();
+    let checkpoints: &[&str] = if diagnostics {
+        &[
+            "before-export",
+            "export-revoked",
+            "export-staged",
+            "export-stage-revoked",
+            "export-cancelled",
+            "export-occupied",
+            "export-saved",
+        ]
+    } else if partial {
+        &[
+            "before-refuse",
+            "refused",
+            "before-approve",
+            "moved",
+            "partial",
+            "blocked-again",
+            "restored",
+            "stopped",
+        ]
+    } else {
+        &[
+            "before-refuse",
+            "refused",
+            "before-approve",
+            "moved",
+            "restored",
+            "stopped",
+        ]
+    };
+    let mut checks = checkpoints.iter().copied().peekable();
+    let verify = |name| {
+        if diagnostics {
+            matches_diagnostic_files(
+                folder,
+                matches!(name, "export-saved" | "finished"),
+                name == "export-staged",
+            )
+        } else {
+            verify_checkpoint(folder, name, partial)
+        }
+    };
     let mut previous = None;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(75) {
@@ -143,7 +217,7 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
         let status = value.trim_matches('"');
         match status {
             "passed" if checks.peek().is_none() || phase == "organizer-advice" => {
-                return if verify_checkpoint(folder, "finished", partial).unwrap_or(false) {
+                return if verify("finished").unwrap_or(false) {
                     Ok(())
                 } else {
                     Err("organizer-final-files".into())
@@ -153,7 +227,16 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
             _ if previous == Some(status) => {}
             _ if checks.peek().copied() == Some(status) => {
                 let name = checks.next().ok_or("organizer-receipt")?;
-                if !verify_checkpoint(folder, name, partial).unwrap_or(false) {
+                if diagnostics
+                    && name == "before-export"
+                    && !window.url().is_ok_and(|url| {
+                        url.fragment()
+                            .is_some_and(|fragment| fragment.starts_with("diagnostics-settings-"))
+                    })
+                {
+                    return Err("diagnostics-native-url-not-updated".into());
+                }
+                if !verify(name).unwrap_or(false) {
                     return Err(format!("files-{name}"));
                 }
                 if super::evaluate(window, &format!("window.organizerAck = '{name}'; true"))

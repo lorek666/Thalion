@@ -23,6 +23,7 @@ tiktoken-rs.workspace = true
 tokio = { workspace = true, features = ["time", "signal"] }
 tracing.workspace = true
 ulid.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

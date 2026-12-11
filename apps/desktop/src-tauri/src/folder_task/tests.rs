@@ -12,6 +12,74 @@ const FILES: [(&str, &str); 5] = [
     ("e.txt", "TXT/e.txt"),
 ];
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn diagnostic_save_uses_the_current_quiescent_session_and_respects_revocation() {
+    use super::DiagnosticExportError;
+
+    let (_temp, _folder, chat) = selected();
+    let target = chat.workspace.path().join("report.zip");
+    let outside = chat.workspace.application_home().join("outside.zip");
+    let provider = MockProvider::new([done()]);
+    chat.run(
+        CheckedModel {
+            provider: &provider,
+            model: "fixture",
+            tools: false,
+        },
+        "Show me what this session observes.".into(),
+        UiLanguage::English,
+        |_| true,
+    )
+    .await
+    .unwrap();
+    let active = chat.history.lock().await;
+    assert_eq!(
+        chat.diagnostic_archive(&target, None, || true).err(),
+        Some(DiagnosticExportError::Busy)
+    );
+    drop(active);
+    assert!(!target.exists());
+    assert_eq!(
+        chat.diagnostic_archive(&outside, None, || true).err(),
+        Some(DiagnosticExportError::Archive(
+            DiagnosticError::InvalidDestination
+        ))
+    );
+    let archive = chat.diagnostic_archive(&target, None, || true).unwrap();
+    let prepared = chat.prepare_diagnostics(&archive, target.clone()).unwrap();
+    assert_eq!(
+        chat.diagnostic_lease(|| false).err(),
+        Some(DiagnosticExportError::Changed)
+    );
+    assert_eq!(
+        prepared.publish(|| false).finish(),
+        Err(DiagnosticError::InvalidDestination)
+    );
+    assert!(!target.exists());
+    assert!(!outside.exists());
+    let prepared = chat.prepare_diagnostics(&archive, target.clone()).unwrap();
+    let publication = {
+        let _lease = chat.diagnostic_lease(|| true).unwrap();
+        prepared.publish(|| true)
+    };
+    publication.finish().unwrap();
+    let saved = fs::read(&target).unwrap();
+    assert!(saved.starts_with(b"PK\x03\x04"));
+    assert!(
+        saved
+            .windows(b"observed_rows_only".len())
+            .any(|part| part == b"observed_rows_only")
+    );
+    chat.close();
+    let later = target.with_file_name("later.zip");
+    assert_eq!(
+        chat.diagnostic_archive(&later, None, || true).err(),
+        Some(DiagnosticExportError::Changed)
+    );
+    assert!(!later.exists());
+}
+
 #[test]
 fn native_receipts_preserve_large_counters_and_the_difference_between_missing_and_zero() {
     let reading = MeterReading {
@@ -269,6 +337,16 @@ async fn chat_only_preserves_the_conversation_without_offering_files_or_an_undo(
     assert!(requests.iter().all(|request| request.tools.is_empty()));
     assert!(requests[1].messages.starts_with(&requests[0].messages));
     assert_eq!(requests[1].messages.len(), 3);
+    let first_event = chat.history.lock().await.events().remove(0);
+    {
+        let mut diagnostics = chat.diagnostics.lock().unwrap();
+        assert!(diagnostics.build(None).is_ok());
+        diagnostics.observe(&first_event);
+        assert_eq!(
+            diagnostics.build(None).err(),
+            Some(thalion_core::diagnostics::DiagnosticError::InvalidSnapshot)
+        );
+    }
     chat.close();
     assert!(
         chat.run(

@@ -37,6 +37,12 @@
         "local": true,
         "webviews": ["main"],
         "permissions": ["usage-dashboard"]
+      }, {
+        "identifier": "main-diagnostics",
+        "description": "Export the current local workspace diagnostic summary",
+        "local": true,
+        "webviews": ["main"],
+        "permissions": ["export-observed-diagnostics"]
       }],
       "csp": {
         "default-src": "'self'",

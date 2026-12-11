@@ -1,16 +1,23 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use thalion_core::agent::{Agent, SessionHistory, TaskRequest};
+use thalion_core::diagnostics::{
+    DiagnosticArchive, DiagnosticCall, DiagnosticCapabilities, DiagnosticError,
+    DiagnosticObservations,
+};
+use thalion_core::event::Event;
 use thalion_core::permission::DefaultPermissionService;
 use thalion_core::provider::{Provider, Usage};
 use thalion_core::session::{Part, Role, TaskEndKind, TaskOutcome};
 use thalion_core::store::{AsyncStore, UiLanguage};
 use thalion_core::tool::{CheckpointStore, new_tool_id};
 use thalion_providers::desktop::ConfiguredModel;
-use thalion_tools::{SelectedWorkspace, ToolRegistry, register_organizer_tools};
+use thalion_tools::{
+    PreparedWorkspaceDiagnostic, SelectedWorkspace, ToolRegistry, register_organizer_tools,
+};
 use tokio::sync::Mutex as AsyncMutex;
 
 mod activity;
@@ -27,6 +34,20 @@ pub(crate) enum TaskError {
     Busy,
     Unavailable,
     InvalidMessage,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DiagnosticExportError {
+    Busy,
+    Changed,
+    Unavailable,
+    Archive(DiagnosticError),
+}
+
+impl From<DiagnosticError> for DiagnosticExportError {
+    fn from(error: DiagnosticError) -> Self {
+        Self::Archive(error)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -80,10 +101,16 @@ pub(crate) struct FolderConversation {
     workspace: Arc<SelectedWorkspace>,
     session: String,
     history: Arc<AsyncMutex<SessionHistory>>,
+    diagnostics: Arc<Mutex<DiagnosticObservations>>,
     state: Mutex<State>,
 }
 
 struct Lease<'a>(&'a FolderConversation);
+
+pub(crate) struct DiagnosticLease<'a> {
+    _history: tokio::sync::MutexGuard<'a, SessionHistory>,
+    _state: std::sync::MutexGuard<'a, State>,
+}
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
@@ -108,12 +135,64 @@ struct CheckedModel<'a> {
 
 impl FolderConversation {
     pub(crate) fn new(workspace: SelectedWorkspace) -> Self {
+        let session = new_tool_id();
         Self {
             workspace: Arc::new(workspace),
-            session: new_tool_id(),
+            diagnostics: Arc::new(Mutex::new(DiagnosticObservations::new(session.clone()))),
+            session,
             history: Arc::default(),
             state: Mutex::default(),
         }
+    }
+
+    pub(crate) fn diagnostics_directory(&self) -> Result<&Path, DiagnosticError> {
+        self.workspace.diagnostics_directory()
+    }
+
+    pub(crate) fn diagnostic_archive(
+        &self,
+        destination: &Path,
+        capabilities: Option<DiagnosticCapabilities>,
+        current: impl FnOnce() -> bool,
+    ) -> Result<DiagnosticArchive, DiagnosticExportError> {
+        let _lease = self.diagnostic_lease(current)?;
+        self.workspace
+            .validate_diagnostics_destination(destination)?;
+        Ok(self
+            .diagnostics
+            .lock()
+            .map_err(|_| DiagnosticExportError::Unavailable)?
+            .build(capabilities)?)
+    }
+
+    pub(crate) fn prepare_diagnostics(
+        &self,
+        archive: &DiagnosticArchive,
+        destination: PathBuf,
+    ) -> Result<PreparedWorkspaceDiagnostic, DiagnosticError> {
+        self.workspace
+            .clone()
+            .prepare_diagnostics(archive, destination)
+    }
+
+    pub(crate) fn diagnostic_lease(
+        &self,
+        current: impl FnOnce() -> bool,
+    ) -> Result<DiagnosticLease<'_>, DiagnosticExportError> {
+        use DiagnosticExportError as Error;
+
+        let history = self.history.try_lock().map_err(|_| Error::Busy)?;
+        let state = self.state.lock().map_err(|_| Error::Unavailable)?;
+        if state.closed || !current() {
+            return Err(Error::Changed);
+        }
+        if state.picking {
+            return Err(Error::Busy);
+        }
+        Ok(DiagnosticLease {
+            _history: history,
+            _state: state,
+        })
     }
 
     pub(crate) fn pause_for_picker(&self) -> bool {
@@ -236,6 +315,7 @@ impl FolderConversation {
             register_organizer_tools(&mut registry).map_err(|_| TaskError::Unavailable)?;
         }
         let observe = active.clone();
+        let diagnostics = self.diagnostics.clone();
         let first = history.messages().len();
         let permission = DefaultPermissionService::new();
         let result = Agent::new(model.provider, &registry, &permission, active.as_ref())
@@ -243,7 +323,15 @@ impl FolderConversation {
                 &mut history,
                 TaskRequest::conversation(model.model, message, locale),
                 &ctx,
-                move |event| observe.observe(event),
+                move |event| {
+                    if !matches!(event, Event::AssistantDelta(_)) {
+                        diagnostics
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .observe(event);
+                    }
+                    observe.observe(event);
+                },
             )
             .await;
         let effects = active.take_effects();
@@ -262,15 +350,23 @@ impl FolderConversation {
                 state.undoable.insert(active.id.clone());
             }
         }
+        let telemetry = history.take_task_telemetry();
+        let calls = DiagnosticCall::from_recent_telemetry(&telemetry);
         let telemetry_saved = store
             .append_task_telemetry(
                 self.session.clone(),
                 active.id.clone(),
                 ctx.workspace.clone(),
-                history.take_task_telemetry(),
+                telemetry,
             )
             .await
             .is_ok();
+        if telemetry_saved && !calls.is_empty() {
+            self.diagnostics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .observe_committed_calls(calls);
+        }
         Ok(TaskReply {
             answers,
             meter: effects.meter,
@@ -314,6 +410,10 @@ impl FolderConversation {
         })
         .await
         .map_err(|_| TaskError::Unavailable)??;
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe_undo(report.files_restored > 0, !report.conflicts.is_empty());
         if report.conflicts.is_empty() {
             self.state
                 .lock()

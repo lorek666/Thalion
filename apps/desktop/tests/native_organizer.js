@@ -1,5 +1,7 @@
 async function runOrganizer(port, phase) {
-  const zh = phase === 'organizer-zh', advice = phase === 'organizer-advice';
+  const diagnostics = phase.startsWith('organizer-diagnostics-');
+  const zh = phase === 'organizer-zh' || phase === 'organizer-diagnostics-zh';
+  const advice = phase === 'organizer-advice' || diagnostics;
   const partialUndo = phase === 'organizer-partial-undo';
   const get = id => document.getElementById(id);
   const all = selector => [...document.querySelectorAll(selector)];
@@ -51,7 +53,84 @@ async function runOrganizer(port, phase) {
       document.activeElement === get('chat-title') && all('.chat-examples button').length === 3);
     if (document.querySelector('.pending-task,.task-report')) throw Error();
     const examples = all('.chat-examples button');
-    if (examples[0].textContent !== (advice ? 'How do I sort files myself?' : zh ? '按类型整理文件' : 'Sort files by type')) throw Error();
+    if (!diagnostics && examples[0].textContent !== (advice ? 'How do I sort files myself?' : zh ? '按类型整理文件' : 'Sort files by type')) throw Error();
+    if (diagnostics) {
+      const open = async () => {
+        get('chat-diagnostics').click();
+        await wait('organizer-diagnostics-open', () => get('diagnostics-export')?.disabled === false &&
+          get('diagnostics-title').textContent === (zh ? '诊断' : 'Diagnostics') &&
+          document.activeElement === get('diagnostics-title') && get('chat-title').closest('section').hidden &&
+          /^#diagnostics-settings-[1-9][0-9]*$/.test(location.hash) && get('diagnostics-status').textContent === '');
+      };
+      const close = async () => {
+        get('diagnostics-back').click();
+        await wait('organizer-diagnostics-back', () => !location.hash &&
+          !get('chat-title').closest('section').hidden && document.activeElement === get('chat-diagnostics'));
+      };
+      const receipt = async (stage, message) => {
+        const previous = get('diagnostics-status').textContent;
+        get('diagnostics-export').click();
+        await wait('organizer-diagnostics-' + stage, () => get('diagnostics-status').textContent !== '' &&
+          get('diagnostics-status').textContent !== previous && get('diagnostics-export').disabled === false);
+        const shown = get('diagnostics-status').textContent;
+        if (shown !== message) {
+          const reason = /^The work folder|^工作文件夹/.test(shown) ? 'changed' :
+            /^This version|^此版本/.test(shown) ? 'platform' : /^We couldn’t confirm|^无法确认/.test(shown) ? 'unknown' : 'other';
+          window.organizerStatus = `organizer-diagnostics-${stage}-${reason}`;
+          throw Error();
+        }
+      };
+      await open();
+      const first = location.hash;
+      await checkpoint('before-export');
+      const exportDiagnostics = () => window.__TAURI_INTERNALS__.invoke('export_diagnostics');
+      const delayed = exportDiagnostics();
+      await wait('organizer-diagnostics-picker', () => window.diagnosticsPickerWaiting === true);
+      if ((await exportDiagnostics()).kind !== 'busy') {
+        window.organizerStatus = 'organizer-diagnostics-concurrent';
+        throw Error();
+      }
+      await close();
+      const outside = await exportDiagnostics();
+      if (outside.kind !== 'not_saved' || outside.reason !== 'changed') {
+        window.organizerStatus = 'organizer-diagnostics-outside';
+        throw Error();
+      }
+      await open();
+      const revoked = await delayed;
+      if (location.hash === first || revoked.kind !== 'not_saved' || revoked.reason !== 'changed' ||
+          get('diagnostics-status').textContent !== '') {
+        window.organizerStatus = 'organizer-diagnostics-revocation';
+        throw Error();
+      }
+      await checkpoint('export-revoked');
+      const staged = exportDiagnostics();
+      await wait('organizer-diagnostics-stage', () => window.diagnosticsStageWaiting === true);
+      await checkpoint('export-staged');
+      await close();
+      await open();
+      const discarded = await staged;
+      if (discarded.kind !== 'not_saved' || discarded.reason !== 'changed' || get('diagnostics-status').textContent !== '') {
+        window.organizerStatus = 'organizer-diagnostics-stage-revoke';
+        throw Error();
+      }
+      await checkpoint('export-stage-revoked');
+      await receipt('cancel', zh ? '已取消导出。' : 'Export canceled.');
+      await checkpoint('export-cancelled');
+      await close();
+      examples[0].click();
+      await wait('organizer-advice', () => !!document.querySelector('.task-outcome') && !get('chat-diagnostics').disabled);
+      await open();
+      if (location.hash === first) throw Error();
+      await receipt('occupied', zh ? '该名称已被占用。请为 ZIP 选择一个新文件名。' : 'That name is already in use. Choose a new .zip name.');
+      await checkpoint('export-occupied');
+      await receipt('save', zh ? '诊断 ZIP 已保存。' : 'The diagnostic ZIP was saved.');
+      await checkpoint('export-saved');
+      await close();
+      if (all('.task-outcome').length !== 1) throw Error();
+      window.organizerStatus = 'passed';
+      return;
+    }
     examples[0].click();
     if (!advice) {
       for (const approved of [false,true]) {
@@ -110,5 +189,9 @@ async function runOrganizer(port, phase) {
     await wait('organizer-fresh', () => get('chat-title')?.textContent === title && all('.chat-examples button').length === 3 &&
       !document.querySelector('.task-report,.undo-moves'));
     window.organizerStatus = 'passed';
-  } catch { window.organizerStatus = stage === 'organizer-model' && get('language-panel') ? 'organizer-still-on-language' : stage; }
+  } catch {
+    if (!window.organizerStatus?.startsWith('organizer-diagnostics-')) {
+      window.organizerStatus = stage === 'organizer-model' && get('language-panel') ? 'organizer-still-on-language' : stage;
+    }
+  }
 }

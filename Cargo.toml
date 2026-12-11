@@ -44,6 +44,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
 wiremock = "0.6"
+zip = { version = "=9.9.0", default-features = false }
 ulid = { version = "3", features = ["serde"] }
 
 [workspace.lints.rust]

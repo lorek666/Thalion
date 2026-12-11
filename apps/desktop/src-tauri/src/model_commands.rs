@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::model_editor::{Editor, Superseded, Ticket};
 pub(crate) mod chat;
+pub(crate) mod diagnostics;
 pub(crate) mod folder;
 
 type Reply<T> = Result<T, ConnectionError>;
@@ -43,6 +44,7 @@ pub(crate) struct ModelHost {
     document: chat::Document,
     home: PathBuf,
     state: Arc<Mutex<WindowState>>,
+    diagnostic_picker: Mutex<()>,
 }
 
 impl ModelHost {
@@ -51,6 +53,7 @@ impl ModelHost {
             document: chat::Document::default(),
             home,
             state: Arc::default(),
+            diagnostic_picker: Mutex::default(),
         }
     }
 

@@ -21,8 +21,11 @@ thalion-core = { path = "../thalion-core" }
 tokio = { workspace = true, features = ["net", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix = { workspace = true, features = ["process", "signal"] }
+nix = { workspace = true, features = ["fs", "mount", "process", "signal"] }
 tokio = { workspace = true, features = ["io-util", "process", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 futures.workspace = true

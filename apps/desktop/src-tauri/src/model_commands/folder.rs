@@ -151,6 +151,13 @@ impl FolderGate {
             .map(|(_, chat)| chat.clone())
             .ok_or(TaskError::Changed)
     }
+
+    pub(super) fn diagnostic_conversation(&self) -> Option<&Arc<FolderConversation>> {
+        if self.pending.is_some() || self.model.is_none() {
+            return None;
+        }
+        self.selected.as_ref().map(|(_, chat)| chat)
+    }
 }
 
 async fn directory_from_dialog(window: WebviewWindow) -> Result<Option<PathBuf>, FolderError> {
