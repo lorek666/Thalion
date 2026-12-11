@@ -21,7 +21,9 @@ test('both desktop catalogs have matching complete sets',()=>{
   const modelKeys = Object.keys(en).filter(key => /^(onboarding\.(model|preset|feature|fallback)|errors\.model)\./u.test(key));
   const folderKeys = Object.keys(en).filter(key => /^(onboarding|errors)\.folder\./u.test(key));
   const chatKeys = Object.keys(en).filter(key => /^(onboarding|errors)\.chat\./u.test(key));
-  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length,19);
+  const usageKeys = Object.keys(en).filter(key => /^(settings|errors)\.usage\./u.test(key));
+  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length - usageKeys.length,19);
+  assert.equal(usageKeys.length,23);
   assert.equal(chatKeys.length,60);
   assert.equal(folderKeys.length,12);
   assert.equal(modelKeys.length,57);

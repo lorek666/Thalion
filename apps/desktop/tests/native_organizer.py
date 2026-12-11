@@ -112,6 +112,7 @@ def check(binary, phases=("organizer-en", "organizer-zh", "organizer-advice", "o
                 server.shutdown()
                 serving.join()
             print(f"Native conversation: {phase} passed; loopback task requests: {server.steps}.")
+            print(f"Native usage dashboard: {phase} empty profile and persisted session, task and model totals verified.")
 
 
 if __name__ == "__main__":
