@@ -385,12 +385,13 @@ fn usage_reader_defers_to_profile_open_or_close_in_progress() {
     let before = fixture_inventory(&home);
 
     let opening = crate::store::lock_database_open(&home).unwrap();
+    let result = crate::store::read_usage_page(&home, UsageAxis::Session, None);
+    drop(opening);
     assert!(matches!(
-        crate::store::read_usage_page(&home, UsageAxis::Session, None),
+        result,
         Err(crate::store::StoreError::UsageSnapshotUnavailable)
     ));
     assert!(before == fixture_inventory(&home));
-    drop(opening);
     let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
     assert_eq!(page.groups[0].actual["input"].tokens, 24);
 }
