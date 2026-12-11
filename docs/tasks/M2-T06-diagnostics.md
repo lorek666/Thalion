@@ -6,6 +6,8 @@
 
 精确候选 [CI 48838960924](https://github.com/lorek666/Thalion/actions/runs/48838960924) 首轮 9/9，核对日志为 macOS 普通、强制各 52/52，Ubuntu、Windows 各 50/50，三平台安全各 3/3，五项固定回放一致。保持草稿，待系统保存器及平台差异的产品验收。
 
+**主线程刷盘修复。** 候选 `1951fbcb2ce570d90765f18a06244715ed188390` 把写入、同步、清理放到后台，原子发布时再次核对当前页面和同一次授权。双语 WebView 夹具在私有暂存同步后切换页面，核对无成品、暂存已清理、新页面状态为空。本机整仓 17/17、Rust 673/673、前端 61/61、双模式 Eval 各 52/52、安全各 3/3。实体保存器及 Linux、Windows 原生导出待验。[命令结果](../../../evidence/m2-t06-archive/off-main2-exits.txt) · [双语 WebView](../../../evidence/m2-t06-archive/off-main2-native-diagnostics.log) · [新候选 CI](https://github.com/lorek666/Thalion/actions/runs/48844340971)
+
 ## 依据与已批准范围
 
 - 目标：符合 [PRD §5.5、§8](../../PRD.md) 和 [可观测性规格](../spec/telemetry.md)，普通用户能从设置页主动保存一个只有脱敏诊断摘要的 ZIP。调研必读：[可观测性与成本 §3.12](../agent-modules-research.md#312-可观测性与成本)。权限依据：[ADR 0003/0006](../adr/0001-0008.md) 和 [权限规格](../spec/permissions.md)；复用 [T04](M2-T04-workspace.md) 已确认的工作文件夹、M1-T12 已持久化/类型化的事件和调用记录及 M1-T13 已有的能力投影。不以 [T05](M2-T05-usage.md) 看板 API 或 #58 合并作为诊断前置，也不给看板写权。
