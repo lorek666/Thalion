@@ -41,12 +41,12 @@
 
 按 PRD §5.4 与 [MCP 规格](../spec/mcp.md) 继续。首次需要目录时，宿主只为已明确批准且无需登录的本地服务启用缓存。可重建的 `mcp-public-directory-v1.db` 包含本地服务标识、验证过的精确版本和排序后的已知工具名。现行会话库与事件不迁移。目录描述、参数、服务自报内容、帐户、凭据和工具结果都不进入这一文件。冷读重新用本地允许的名称过滤，缓存缺失、损坏或无法读取时回到实时目录；合法空结果保留。
 
-- [ ] 冷读命中先给该窗口一份不可变标签快照，既有 stdio worker 在后台刷新。新结果只供后续窗口读取。换版本、缩小名称范围、停用服务或读取失败不显示旧的不适用标签。
-- [ ] 同一隔离 profile 首次从真实原生 stdio 服务保存目录，重开后扣住服务回复证明先返回已存目录。释放后新窗口看到刷新结果，原快照保持，停用并清理后再次启用从实时服务取数，退出核对进程表。
-- [ ] 候选与精确合并树三平台验收。桌面宿主调用和后台 `mcp_refresh` 任务登记随宿主接线验收，账号分区和注销清理随 OAuth 接线验收。公开缓存只投影目录，调用权限仍由 `PermissionService` 判定。
+- [x] 冷读命中先给该窗口一份不可变标签快照，既有 stdio worker 在后台刷新。新结果只供后续窗口读取。换版本、缩小名称范围、停用服务或读取失败不显示旧的不适用标签。
+- [x] 同一隔离 profile 首次从真实原生 stdio 服务保存目录，重开后扣住服务回复证明先返回已存目录。释放后新窗口看到刷新结果，原快照保持，停用并清理后再次启用从实时服务取数，退出核对进程表。
+- [x] 候选与精确合并树三平台验收。桌面宿主调用和后台 `mcp_refresh` 任务登记随宿主接线验收，账号分区和注销清理随 OAuth 接线验收。公开缓存只投影目录，调用权限仍由 `PermissionService` 判定。
 
 **2026-12-12 候选。** [#68](https://github.com/lorek666/Thalion/pull/68) 基线 `9b747b9`、头 `9b7efce`。本机 17/17，Rust 653/653、前端 57/57，双模式 Eval 各 52/52、安全各 3/3。原生 stdio 夹具证实先返回旧目录、后台刷新后旧快照保持，进程关闭后不会收到目录。停用清档后再次启用从服务取数，退出后的进程表无残留。结果由当前聊天自审。[本机证据](../../../evidence/m2-t07c-directory-cache/candidate-rust.log) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48841024837)
 
 **macOS 夹具复验。** 首轮托管 8/9。四项核心测试向 SQLite 传入含 `/var` 别名的临时目录，`SQLITE_OPEN_NOFOLLOW` 返回 1550。头 `8ed825f5035ac8448e8d41156ede68b7bdc34b01` 统一解析四个自建夹具的物理目录。带合成目录别名时本机专项 4/4，冻结整仓 17/17。[首轮失败](../../../evidence/m2-t07c-directory-cache/ci-48841024837-macos-failures.log) · [本机复验](../../../evidence/m2-t07c-directory-cache/temp-alias-green2.log) · [新头 CI](https://github.com/lorek666/Thalion/actions/runs/48847160727)
 
-**合并复验。** 修订候选 CI 9/9，已合入 `f05041663f450acafcf7c241d5677692cf92a4ed`，本机主线已快进。该提交的首轮主线 CI 7/9，macOS Rust 和 Eval 在零步骤时取消，已请求仅重跑这两个作业。Ubuntu 的缓存和进程回收日志已归档。三平台主线签收仍待完成。[主线第二轮](https://github.com/lorek666/Thalion/actions/runs/48849789175/attempts/2) · [首轮作业记录](../../../evidence/m2-t07c-directory-cache/main-attempt1-jobs.json)
+**合并复验。** 修订候选 CI 9/9，已合入 `f05041663f450acafcf7c241d5677692cf92a4ed`，本机主线已快进。主线首轮 7/9，macOS Rust 和 Eval 在零步骤时取消。仅补跑这两项后第二轮 9/9。三平台各有四项缓存测试与八项原生进程回执。[主线第二轮](https://github.com/lorek666/Thalion/actions/runs/48849789175/attempts/2) · [#68 收据](../../../evidence/m2-t07c-directory-cache/receipt.md)
