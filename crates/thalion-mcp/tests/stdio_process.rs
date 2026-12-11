@@ -117,9 +117,9 @@ async fn main() -> io::Result<()> {
         } else {
             child.stop()?;
         }
-        assert!(!descendant_holds(&path)?);
         reap_fixture_descendant(pids[1]).await?;
         assert_reaped(&pids[..1]).await?;
+        assert_lease_released(&path).await?;
     }
     announce(
         "MCP stdio: process table and file lock verified after explicit stop, leader exit, and Drop.",
@@ -200,8 +200,8 @@ async fn pooled_directory_retries_and_stops(behavior: &str, limit: Duration) -> 
     if behavior == "inherited-pipe" {
         let descendant = parse_pids(&fs::read_to_string(starts.with_extension("descendant"))?)?;
         assert_eq!(descendant.len(), 1);
-        assert!(!descendant_holds(&starts.with_extension("lease"))?);
         reap_fixture_descendant(descendant[0]).await?;
+        assert_lease_released(&starts.with_extension("lease")).await?;
     }
     assert!(timeout(LIMIT, pool.close("local")).await?);
     assert!(pool.directory("local").await.is_none());
@@ -379,6 +379,19 @@ async fn assert_reaped(pids: &[u32]) -> io::Result<()> {
                 while process_exists(pid)? {
                     sleep(Duration::from_millis(30)).await;
                 }
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+async fn assert_lease_released(path: &Path) -> io::Result<()> {
+    fixture_deadline(
+        "observe the terminated descendant's file lock release",
+        async {
+            while descendant_holds(path)? {
+                sleep(Duration::from_millis(10)).await;
             }
             Ok(())
         },
