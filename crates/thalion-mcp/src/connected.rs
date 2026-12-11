@@ -68,11 +68,17 @@ impl DirectoryConnection {
         snapshot: watch::Sender<DirectorySnapshot>,
     ) -> Option<Self> {
         let (read, write) = split(stream);
-        let transport = DirectoryTransport {
-            inner: AsyncRwTransport::<RoleClient, _, _>::new(read, write)
-                .with_max_line_length(binding.frame_bytes.get()),
-            snapshot,
-        };
+        let transport = AsyncRwTransport::<RoleClient, _, _>::new(read, write)
+            .with_max_line_length(binding.frame_bytes.get());
+        Self::attach_transport(transport, binding, snapshot).await
+    }
+
+    pub(crate) async fn attach_transport(
+        inner: impl Transport<RoleClient> + 'static,
+        binding: DirectoryBinding,
+        snapshot: watch::Sender<DirectorySnapshot>,
+    ) -> Option<Self> {
+        let transport = DirectoryTransport { inner, snapshot };
         let client = serve_client((), transport).await.ok()?;
         let connection = Self { binding, client };
         if connection.reported_version().is_none() {
