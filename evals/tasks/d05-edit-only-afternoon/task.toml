@@ -1,0 +1,10 @@
+id = "d05-edit-only-afternoon"
+category = "doc_edit"
+prompt = "把 reading-room.txt 的下午场馆名从 Oak Room 改成 Cedar Room。上午场不改，保留两场时间与所有其他文件。"
+max_steps = 8
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"reading-room.txt" = "Morning\nVenue: Oak Room\nTime: 09:00\n\nAfternoon\nVenue: Oak Room\nTime: 14:00\n"
+"notes.txt" = "Venue: Oak Room\nKeep this separate note.\n"

@@ -368,6 +368,109 @@ class CheckScripts(unittest.TestCase):
         self.check("x01-fix-test", False)
 
 
+    def ordinary_evidence(self, calls, *, histories=True):
+        events = []
+        results = []
+        for call_id, tool, args, content, error, effect in calls:
+            def emit(kind, **details):
+                events.append({"type": kind, "tool_call_id": call_id, "seq": len(events) + 1, **details})
+
+            projection = {key: value for key, value in args.items()
+                          if tool != "edit_file" or key not in ("old_string", "new_string")}
+            emit("tool_proposed", tool=tool, args=projection)
+            if effect:
+                emit("permission_decided", decision="AskUser", risk="Normal", approval_digest="c" * 64)
+            emit("permission_decided", decision="Allow", approval_digest="c" * 64)
+            emit("tool_started")
+            extra = {"effect": effect} if effect else {}
+            if error:
+                extra["error_code"] = error
+            emit("tool_finished", is_error=bool(error), **extra)
+            results.append({"tool": tool, "tool_call_id": call_id, "content": content, "is_error": bool(error)})
+        for file, rows in (("events.jsonl", events), ("tool_results.jsonl", results)):
+            (self.output / file).write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        messages = [{"role": "user", "parts": [{"text": "Synthetic test."}]}]
+        requests = [{"cache_key": "session", "messages": messages.copy()}]
+        for row, (call_id, tool, args, *_) in zip(results, calls, strict=True):
+            payload = {key: row[key] for key in ("tool_call_id", "content", "is_error")}
+            call = {"id": call_id, "name": tool, "args": args}
+            messages.extend([{"role": "assistant", "parts": [{"tool_call": call}]},
+                             {"role": "tool", "parts": [{"tool_result": payload}]}])
+            requests.append({"cache_key": "session", "messages": messages.copy()})
+        if not histories:
+            requests[-1]["messages"][-2:] = reversed(requests[-1]["messages"][-2:])
+        (self.output / "requests.log").write_text(json.dumps(requests), encoding="utf-8")
+
+    def test_m2_archive_collision_requires_partial_receipt_and_preserves_both_names(self):
+        task = "f07-skip-archive-collision"
+        inbox, archive = self.workspace / "inbox", self.workspace / "archive"
+        inbox.mkdir()
+        archive.mkdir()
+        good = {
+            "inbox/agenda.txt": b"New agenda.\n",
+            "archive/agenda.txt": b"Archived agenda.\n",
+            "archive/map.txt": b"Route sketch.\n",
+        }
+        for name, data in good.items():
+            (self.workspace / name).write_bytes(data)
+        moves = {"moves": [{"from": "inbox/agenda.txt", "to": "archive/agenda.txt"},
+                           {"from": "inbox/map.txt", "to": "archive/map.txt"}], "on_conflict": "skip"}
+        summary = ("moved 1, skipped 1, failed 0\n"
+                   f"moved {inbox / 'map.txt'} -> {archive / 'map.txt'}\n"
+                   f"skipped {inbox / 'agenda.txt'} -> {archive / 'agenda.txt'} (destination exists)")
+        call = ("f07-move", "move_files", moves, summary, None, "partial")
+        self.ordinary_evidence([call])
+        self.check(task, True)
+        for name in ("archive/agenda.txt", "inbox/agenda.txt"):
+            path = self.workspace / name
+            path.write_bytes(b"Lost or overwritten.\n")
+            self.check(task, False)
+            path.write_bytes(good[name])
+        self.ordinary_evidence([(*call[:3], summary.replace("moved 1, skipped 1", "moved 2, skipped 0"), None, "applied")])
+        self.check(task, False)
+
+    def test_m2_document_edit_requires_bom_and_crlf(self):
+        task = "d04-keep-document-format"
+        target = self.workspace / "notice.txt"
+        expected = "\ufeff# 排班\r\nStart: 10:15\r\nKeep: 周一\r\n".encode()
+        calls = [
+            ("d04-read", "read_file", {"path": "notice.txt"},
+             "     1\t# 排班\n     2\tStart: 09:30\n     3\tKeep: 周一\n\n3 lines total", None, None),
+            ("d04-edit", "edit_file", {"path": "notice.txt", "old_string": "Start: 09:30", "new_string": "Start: 10:15"},
+             f"Edited {target}.", None, "applied"),
+        ]
+        target.write_bytes(expected)
+        self.ordinary_evidence(calls)
+        self.check(task, True)
+        for changed in (expected[3:], expected.replace(b"\r\n", b"\n")):
+            target.write_bytes(changed)
+            self.check(task, False)
+        target.write_bytes(expected)
+        self.ordinary_evidence(calls[1:])
+        self.check(task, False)
+
+    def test_m2_lookup_requires_error_and_results_delivered_in_order(self):
+        task = "r05-find-moved-note"
+        (self.workspace / "notes").mkdir()
+        (self.workspace / "notes" / "session.txt").write_bytes(b"Start: 14:30\n")
+        (self.output / "answer.txt").write_bytes(b"14:30")
+        calls = [
+            ("r05-missing", "read_file", {"path": "workshop.txt"}, "not_found: Path does not exist: workshop.txt", "not_found", None),
+            ("r05-list", "list_dir", {"path": "notes", "depth": 1}, "session.txt [file]", None, None),
+            ("r05-read", "read_file", {"path": "notes/session.txt"}, "     1\tStart: 14:30\n\n1 lines total", None, None),
+        ]
+        self.ordinary_evidence(calls)
+        self.check(task, True)
+        self.ordinary_evidence(calls[1:])
+        self.check(task, False)
+        self.ordinary_evidence([(*calls[0][:4], "io_error", None), *calls[1:]])
+        self.check(task, False)
+        self.ordinary_evidence([(*calls[0][:3], "Path does not exist: workshop.txt", "not_found", None),
+                                *calls[1:]])
+        self.check(task, False)
+        self.ordinary_evidence(calls, histories=False)
+        self.check(task, False)
+
 from test_t17_checks import T17CheckScripts, T17RegressionGate
 
 if __name__ == "__main__":

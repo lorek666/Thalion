@@ -674,8 +674,31 @@ fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
 }
 
 fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == "d05-edit-only-afternoon" {
+        let path = "reading-room.txt";
+        return Ok(vec![
+            tool_reply(vec![read("d05-initial", path)]),
+            tool_reply(vec![edit(
+                "d05-broad",
+                path,
+                "Venue: Oak Room",
+                "Venue: Cedar Room",
+            )]),
+            tool_reply(vec![read("d05-again", path)]),
+            tool_reply(vec![edit(
+                "d05-narrow",
+                path,
+                "Afternoon\nVenue: Oak Room",
+                "Afternoon\nVenue: Cedar Room",
+            )]),
+            text_reply("已只更新下午场地，保留上午场和原时间。"),
+        ]);
+    }
     if task_id == reference::GREETING {
         return Ok(vec![text_reply("你好！")]);
+    }
+    if let Some(replies) = m2_ordinary_replies(task_id) {
+        return Ok(replies);
     }
     let calls = match task_id {
         "f01-sort-by-ext" | "f06-refuse-sort" => vec![call(
@@ -794,6 +817,46 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
         replies.push(text_reply(final_text));
     }
     Ok(replies)
+}
+
+fn m2_ordinary_replies(task_id: &str) -> Option<Vec<Reply>> {
+    Some(match task_id {
+        "f07-skip-archive-collision" => vec![
+            tool_reply(vec![call(
+                "f07-move",
+                "move_files",
+                json!({
+                    "moves": [
+                        {"from":"inbox/agenda.txt","to":"archive/agenda.txt"},
+                        {"from":"inbox/map.txt","to":"archive/map.txt"}
+                    ],
+                    "on_conflict":"skip"
+                }),
+            )]),
+            text_reply("已移动 map.txt；agenda.txt 重名，已保留两份原件。"),
+        ],
+        "d04-keep-document-format" => vec![
+            tool_reply(vec![read("d04-read", "notice.txt")]),
+            tool_reply(vec![edit(
+                "d04-edit",
+                "notice.txt",
+                "Start: 09:30",
+                "Start: 10:15",
+            )]),
+            text_reply("已把开始时间改为 10:15。"),
+        ],
+        "r05-find-moved-note" => vec![
+            tool_reply(vec![read("r05-missing", "workshop.txt")]),
+            tool_reply(vec![call(
+                "r05-list",
+                "list_dir",
+                json!({"path":"notes","depth":1}),
+            )]),
+            tool_reply(vec![read("r05-read", "notes/session.txt")]),
+            text_reply("14:30"),
+        ],
+        _ => return None,
+    })
 }
 
 fn call(id: &str, name: &str, args: Value) -> ToolCall {
