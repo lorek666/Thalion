@@ -1,4 +1,4 @@
-//! Read-only MCP directory discovery over a host-bound transport.
+//! MCP discovery and approved calls over host-bound transports.
 //!
 //! The application owns service selection, authentication and transport setup.
 //! A directory response contains display labels and conveys no tool permissions.

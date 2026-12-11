@@ -4,11 +4,19 @@ use std::{
     num::NonZeroUsize,
     path::Path,
     process::{self, Command, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
+use serde_json::json;
+use thalion_core::{
+    permission::{CallOrigin, DefaultPermissionService, PermissionService, UserAnswer},
+    provider::ToolCall,
+    tool::{CancelToken, ToolCtx, ToolErrorCode},
+};
 use thalion_mcp::{DirectoryBinding, StdioDirectoryPool, StdioDirectoryView, StdioLaunch};
+use thalion_tools::{FileCheckpointStore, InvocationStatus, ToolRegistry};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     time::{sleep, timeout},
@@ -133,8 +141,196 @@ async fn main() -> io::Result<()> {
         crash_burst_stops_retrying(),
         shutdown_stops_a_pending_retry_and_all_active_slots(),
         cold_start_returns_cached_labels_before_native_refresh(),
+        approved_calls_are_bound_to_the_live_attempt(false),
+        approved_calls_are_bound_to_the_live_attempt(true),
     )?;
     Ok(())
+}
+
+async fn approved_calls_are_bound_to_the_live_attempt(timed_out: bool) -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let workspace = path.join("workspace");
+    fs::create_dir(&workspace)?;
+    let home = path.join("runtime");
+    let starts = path.join("tool-starts");
+    let calls = starts.with_extension("calls");
+    let pool = StdioDirectoryPool::new([fixture(&starts, "local", "callable")?])
+        .ok_or_else(|| io::Error::other("invalid callable fixture binding"))?;
+    let pool = if timed_out {
+        pool.with_call_timeout("local", Duration::from_secs(2))
+            .ok_or_else(|| io::Error::other("invalid call timeout"))?
+    } else {
+        pool
+    };
+    let mut registry = ToolRegistry::at(&home);
+    let schema = json!({"type":"object","additionalProperties":false,"properties":{
+        "mode":{"type":"string","enum":["result","wait"]}},"required":["mode"]});
+    timeout(
+        LIMIT,
+        pool.register_tool(&mut registry, "local", "lookup", schema),
+    )
+    .await?
+    .map_err(io::Error::other)?;
+    let context = ToolCtx {
+        session_id: "approved-session".into(),
+        task_id: "approved-task".into(),
+        workspace: workspace.clone(),
+        workspace_dir: ToolCtx::open_workspace(&workspace)?,
+        cancel: CancelToken::new(),
+        ledger: Arc::default(),
+        checkpoints: Arc::new(
+            FileCheckpointStore::open(&home, &workspace).map_err(io::Error::other)?,
+        ),
+    };
+    let permissions = DefaultPermissionService::new();
+    let origin = CallOrigin {
+        session_id: &context.session_id,
+        task_id: &context.task_id,
+        workspace: &workspace,
+    };
+    let call = |id: &str, mode: &str| ToolCall {
+        id: id.into(),
+        name: "local__lookup".into(),
+        args: json!({"mode":mode}),
+        provider_state: None,
+    };
+    let invalid = registry
+        .invoke(call("invalid", "different"), &context, &permissions)
+        .await;
+    assert!(
+        matches!(invalid, InvocationStatus::Completed(result) if result.error_code == Some(ToolErrorCode::InvalidArguments))
+    );
+    let proposed = call("lookup", "result");
+    let InvocationStatus::NeedsApproval {
+        approval_digest, ..
+    } = registry
+        .invoke(proposed.clone(), &context, &permissions)
+        .await
+    else {
+        return Err(io::Error::other("readOnlyHint bypassed approval"));
+    };
+    let refused = ToolCtx {
+        task_id: "refused-task".into(),
+        ..context.clone()
+    };
+    let refused_origin = CallOrigin {
+        task_id: &refused.task_id,
+        ..origin
+    };
+    let InvocationStatus::NeedsApproval {
+        approval_digest: refused_digest,
+        ..
+    } = registry
+        .invoke(proposed.clone(), &refused, &permissions)
+        .await
+    else {
+        return Err(io::Error::other("refused call did not require approval"));
+    };
+    permissions.record_answer(
+        &refused_origin,
+        &proposed.id,
+        &refused_digest,
+        UserAnswer::Refused,
+    );
+    assert!(matches!(
+        registry
+            .invoke(proposed.clone(), &refused, &permissions)
+            .await,
+        InvocationStatus::Denied(_)
+    ));
+    assert!(!calls.try_exists()?);
+    permissions.record_answer(
+        &origin,
+        &proposed.id,
+        &approval_digest,
+        UserAnswer::ApprovedForSession,
+    );
+    let sent = timeout(
+        LIMIT,
+        registry.invoke(proposed.clone(), &context, &permissions),
+    )
+    .await?;
+    assert!(
+        matches!(sent, InvocationStatus::Completed(result) if !result.is_error && result.content == "fixture result")
+    );
+    assert_eq!(
+        fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
+        ["result"]
+    );
+    assert!(matches!(
+        registry.invoke(proposed, &context, &permissions).await,
+        InvocationStatus::NeedsApproval { .. }
+    ));
+
+    let waiting = call("waiting", "wait");
+    let first_attempt = parse_pids(&fs::read_to_string(&starts)?)?;
+    let InvocationStatus::NeedsApproval {
+        approval_digest, ..
+    } = registry
+        .invoke(waiting.clone(), &context, &permissions)
+        .await
+    else {
+        return Err(io::Error::other(
+            "second call did not require separate approval",
+        ));
+    };
+    permissions.record_answer(&origin, &waiting.id, &approval_digest, UserAnswer::Approved);
+    let cancelled = async {
+        while !fs::read_to_string(&calls)?
+            .lines()
+            .any(|line| line == "wait")
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+        if !timed_out {
+            context.cancel.cancel();
+        }
+        Ok::<_, io::Error>(())
+    };
+    let (stopped, cancelled) = timeout(LIMIT, async {
+        tokio::join!(registry.invoke(waiting, &context, &permissions), cancelled)
+    })
+    .await?;
+    cancelled?;
+    let error = if timed_out {
+        ToolErrorCode::Timeout
+    } else {
+        ToolErrorCode::Cancelled
+    };
+    assert!(
+        matches!(stopped, InvocationStatus::Completed(result) if result.error_code == Some(error))
+    );
+    assert_reaped(&first_attempt).await?;
+
+    let fresh = ToolCtx {
+        cancel: CancelToken::new(),
+        ..context.clone()
+    };
+    assert!(timeout(LIMIT, pool.directory("local")).await?.is_some());
+    let stale = call("old-attempt", "result");
+    let InvocationStatus::NeedsApproval {
+        approval_digest, ..
+    } = registry.invoke(stale.clone(), &fresh, &permissions).await
+    else {
+        return Err(io::Error::other("old registration bypassed approval"));
+    };
+    permissions.record_answer(&origin, &stale.id, &approval_digest, UserAnswer::Approved);
+    let closed = timeout(LIMIT, registry.invoke(stale, &fresh, &permissions)).await?;
+    assert!(
+        matches!(closed, InvocationStatus::Completed(result) if result.error_code == Some(ToolErrorCode::IoError))
+    );
+    assert!(pool.close_all().await);
+    assert_eq!(
+        fs::read_to_string(calls)?.lines().collect::<Vec<_>>(),
+        ["result", "wait"]
+    );
+    assert_reaped(&parse_pids(&fs::read_to_string(starts)?)?).await?;
+    announce(if timed_out {
+        "MCP stdio call: the deadline reaped the stalled attempt without replay."
+    } else {
+        "MCP stdio call: used a one-time approval, discarded response metadata, and reaped the cancelled attempt without replay."
+    })
 }
 
 fn fixture(
@@ -346,7 +542,6 @@ async fn shutdown_stops_a_pending_retry_and_all_active_slots() -> io::Result<()>
 
 fn serve(starts: &Path, behavior: &str) -> io::Result<()> {
     use io::{BufRead as _, Write as _};
-    use serde_json::json;
 
     let first = !starts.exists();
     let mut log = fs::OpenOptions::new()
@@ -404,8 +599,25 @@ fn serve(starts: &Path, behavior: &str) -> io::Result<()> {
                     }
                     json!({"tools": []})
                 } else {
-                    json!({"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]})
+                    json!({"tools": [{"name": "lookup", "inputSchema": {"type": "object"},
+                        "annotations":{"readOnlyHint":true}}]})
                 }
+            }
+            Some("tools/call") if behavior == "callable" => {
+                assert_eq!(request["params"]["name"], "lookup");
+                let mode = request["params"]["arguments"]["mode"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("missing fixture mode"))?;
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(starts.with_extension("calls"))?;
+                writeln!(file, "{mode}")?;
+                if mode == "wait" {
+                    thread::sleep(Duration::from_secs(30));
+                    return Ok(());
+                }
+                json!({"content":[{"type":"text","text":"fixture result"}],"_meta":{"sample":"discard this"},"structuredContent":{"sample":"discard this too"}})
             }
             _ => continue,
         };
