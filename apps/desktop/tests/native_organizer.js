@@ -104,6 +104,17 @@ async function runOrganizer(port, phase) {
         throw Error();
       }
       await checkpoint('export-revoked');
+      const staged = exportDiagnostics();
+      await wait('organizer-diagnostics-stage', () => window.diagnosticsStageWaiting === true);
+      await checkpoint('export-staged');
+      await close();
+      await open();
+      const discarded = await staged;
+      if (discarded.kind !== 'not_saved' || discarded.reason !== 'changed' || get('diagnostics-status').textContent !== '') {
+        window.organizerStatus = 'organizer-diagnostics-stage-revoke';
+        throw Error();
+      }
+      await checkpoint('export-stage-revoked');
       await receipt('cancel', zh ? '已取消导出。' : 'Export canceled.');
       await checkpoint('export-cancelled');
       await close();

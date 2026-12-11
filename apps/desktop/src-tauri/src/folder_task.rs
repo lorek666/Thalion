@@ -1,11 +1,12 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use thalion_core::agent::{Agent, SessionHistory, TaskRequest};
 use thalion_core::diagnostics::{
-    DiagnosticCall, DiagnosticCapabilities, DiagnosticError, DiagnosticObservations,
+    DiagnosticArchive, DiagnosticCall, DiagnosticCapabilities, DiagnosticError,
+    DiagnosticObservations,
 };
 use thalion_core::event::Event;
 use thalion_core::permission::DefaultPermissionService;
@@ -14,7 +15,9 @@ use thalion_core::session::{Part, Role, TaskEndKind, TaskOutcome};
 use thalion_core::store::{AsyncStore, UiLanguage};
 use thalion_core::tool::{CheckpointStore, new_tool_id};
 use thalion_providers::desktop::ConfiguredModel;
-use thalion_tools::{SelectedWorkspace, ToolRegistry, register_organizer_tools};
+use thalion_tools::{
+    PreparedWorkspaceDiagnostic, SelectedWorkspace, ToolRegistry, register_organizer_tools,
+};
 use tokio::sync::Mutex as AsyncMutex;
 
 mod activity;
@@ -104,6 +107,11 @@ pub(crate) struct FolderConversation {
 
 struct Lease<'a>(&'a FolderConversation);
 
+pub(crate) struct DiagnosticLease<'a> {
+    _history: tokio::sync::MutexGuard<'a, SessionHistory>,
+    _state: std::sync::MutexGuard<'a, State>,
+}
+
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         if let Some(live) = self
@@ -141,15 +149,39 @@ impl FolderConversation {
         self.workspace.diagnostics_directory()
     }
 
-    pub(crate) fn save_observed_diagnostics(
+    pub(crate) fn diagnostic_archive(
         &self,
         destination: &Path,
         capabilities: Option<DiagnosticCapabilities>,
-        current: impl Fn() -> bool,
-    ) -> Result<(), DiagnosticExportError> {
+        current: impl FnOnce() -> bool,
+    ) -> Result<DiagnosticArchive, DiagnosticExportError> {
+        let _lease = self.diagnostic_lease(current)?;
+        self.workspace
+            .validate_diagnostics_destination(destination)?;
+        Ok(self
+            .diagnostics
+            .lock()
+            .map_err(|_| DiagnosticExportError::Unavailable)?
+            .build(capabilities)?)
+    }
+
+    pub(crate) fn prepare_diagnostics(
+        &self,
+        archive: &DiagnosticArchive,
+        destination: PathBuf,
+    ) -> Result<PreparedWorkspaceDiagnostic, DiagnosticError> {
+        self.workspace
+            .clone()
+            .prepare_diagnostics(archive, destination)
+    }
+
+    pub(crate) fn diagnostic_lease(
+        &self,
+        current: impl FnOnce() -> bool,
+    ) -> Result<DiagnosticLease<'_>, DiagnosticExportError> {
         use DiagnosticExportError as Error;
 
-        let _exclusive = self.history.try_lock().map_err(|_| Error::Busy)?;
+        let history = self.history.try_lock().map_err(|_| Error::Busy)?;
         let state = self.state.lock().map_err(|_| Error::Unavailable)?;
         if state.closed || !current() {
             return Err(Error::Changed);
@@ -157,22 +189,10 @@ impl FolderConversation {
         if state.picking {
             return Err(Error::Busy);
         }
-        self.workspace
-            .validate_diagnostics_destination(destination)?;
-        let archive = self
-            .diagnostics
-            .lock()
-            .map_err(|_| Error::Unavailable)?
-            .build(capabilities)?;
-        let mut revoked = false;
-        let result = self.workspace.save_diagnostics(&archive, destination, || {
-            revoked = !current();
-            !revoked
-        });
-        match result {
-            Err(DiagnosticError::InvalidDestination) if revoked => Err(Error::Changed),
-            other => other.map_err(Error::from),
-        }
+        Ok(DiagnosticLease {
+            _history: history,
+            _state: state,
+        })
     }
 
     pub(crate) fn pause_for_picker(&self) -> bool {

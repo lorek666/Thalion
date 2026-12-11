@@ -20,7 +20,7 @@ pub use http::eval_fixture::{
 pub use http::{register_http_request_tool, register_web_read_tool};
 
 pub use registry::{InvocationStatus, ToolDefinition, ToolRegistry};
-pub use workspace::SelectedWorkspace;
+pub use workspace::{PreparedWorkspaceDiagnostic, SelectedWorkspace};
 
 #[cfg(test)]
 mod tests;

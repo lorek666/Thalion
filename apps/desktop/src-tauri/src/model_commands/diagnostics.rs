@@ -126,12 +126,29 @@ impl ProbePicker {
                 });
                 return;
             }
-            1 => Ok(None),
-            2 => Ok(Some(directory.join("occupied.zip"))),
-            3 => Ok(Some(directory.join("thalion-diagnostics.zip"))),
+            1 => Ok(Some(directory.join("revoked-stage.zip"))),
+            2 => Ok(None),
+            3 => Ok(Some(directory.join("occupied.zip"))),
+            4 => Ok(Some(directory.join("thalion-diagnostics.zip"))),
             _ => Err(DiagnosticExportError::Unavailable.into()),
         };
         let _ = send.send(result);
+    }
+
+    fn hold_stage(parent: &WebviewWindow, page: NonZeroU32) -> Result<(), DiagnosticError> {
+        use std::time::{Duration, Instant};
+
+        parent
+            .eval("window.diagnosticsStageWaiting = true")
+            .map_err(|_| DiagnosticError::SaveFailed)?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !current_page(parent).is_some_and(|now| now != page) {
+            if Instant::now() >= deadline {
+                return Err(DiagnosticError::SaveFailed);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(())
     }
 }
 
@@ -240,28 +257,93 @@ pub(crate) async fn export_diagnostics(window: WebviewWindow) -> ExportReply {
         Err(reply) => return reply,
     };
     let (send, receive) = oneshot::channel();
+    let request = binding.clone();
     let parent = window.clone();
     let state = host.state.clone();
+    let archive_target = destination.clone();
     if window
         .run_on_main_thread(move || {
-            let reply = match state.try_lock() {
-                Ok(state) => binding
-                    .chat
-                    .save_observed_diagnostics(
-                        &destination,
-                        Some(binding.model.diagnostic_capabilities()),
-                        || binding.current(&state, &parent),
+            let archive = state
+                .try_lock()
+                .map_err(|_| DiagnosticExportError::Busy)
+                .and_then(|state| {
+                    request.chat.diagnostic_archive(
+                        &archive_target,
+                        Some(request.model.diagnostic_capabilities()),
+                        || request.current(&state, &parent),
                     )
-                    .map_or_else(ExportReply::from, |()| ExportReply::Saved),
-                Err(_) => ExportReply::Busy,
-            };
-            let _ = send.send(reply);
+                });
+            let _ = send.send(archive);
         })
         .is_err()
     {
         return DiagnosticExportError::Unavailable.into();
     }
-    receive.await.unwrap_or(ExportReply::Unknown)
+    let archive = match receive.await {
+        Ok(Ok(archive)) => archive,
+        Ok(Err(error)) => return error.into(),
+        Err(_) => return DiagnosticExportError::Unavailable.into(),
+    };
+    let chat = binding.chat.clone();
+    #[cfg(feature = "native-smoke")]
+    let delayed_stage = (window.try_state::<ProbePicker>().is_some()
+        && destination
+            .file_name()
+            .is_some_and(|name| name == "revoked-stage.zip"))
+    .then(|| (window.clone(), binding.page));
+    let prepared = match tauri::async_runtime::spawn_blocking(move || {
+        let prepared = chat.prepare_diagnostics(&archive, destination)?;
+        #[cfg(feature = "native-smoke")]
+        if let Some((window, page)) = delayed_stage {
+            ProbePicker::hold_stage(&window, page)?;
+        }
+        Ok::<_, DiagnosticError>(prepared)
+    })
+    .await
+    {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(error)) => return DiagnosticExportError::from(error).into(),
+        Err(_) => return ExportReply::Unknown,
+    };
+    let (send, receive) = oneshot::channel();
+    let parent = window.clone();
+    let state = host.state.clone();
+    if window
+        .run_on_main_thread(move || {
+            let mut rejected = None;
+            let publication = match state.try_lock() {
+                Ok(state) => match binding
+                    .chat
+                    .diagnostic_lease(|| binding.current(&state, &parent))
+                {
+                    Ok(_lease) => prepared.publish(|| true),
+                    Err(error) => {
+                        rejected = Some(error);
+                        prepared.publish(|| false)
+                    }
+                },
+                Err(_) => {
+                    rejected = Some(DiagnosticExportError::Busy);
+                    prepared.publish(|| false)
+                }
+            };
+            let _ = send.send((publication, rejected));
+        })
+        .is_err()
+    {
+        return ExportReply::Unknown;
+    }
+    let Ok((publication, rejected)) = receive.await else {
+        return ExportReply::Unknown;
+    };
+    match tauri::async_runtime::spawn_blocking(move || publication.finish()).await {
+        Ok(Ok(())) => ExportReply::Saved,
+        Ok(Err(DiagnosticError::InvalidDestination)) if rejected.is_some() => {
+            rejected.map_or(ExportReply::Unknown, ExportReply::from)
+        }
+        Ok(Err(error)) => DiagnosticExportError::from(error).into(),
+        Err(_) => ExportReply::Unknown,
+    }
 }
 
 #[cfg(test)]

@@ -35,30 +35,35 @@ async fn diagnostic_save_uses_the_current_quiescent_session_and_respects_revocat
     .unwrap();
     let active = chat.history.lock().await;
     assert_eq!(
-        chat.save_observed_diagnostics(&target, None, || true),
-        Err(DiagnosticExportError::Busy)
+        chat.diagnostic_archive(&target, None, || true).err(),
+        Some(DiagnosticExportError::Busy)
     );
     drop(active);
     assert!(!target.exists());
     assert_eq!(
-        chat.save_observed_diagnostics(&outside, None, || true),
-        Err(DiagnosticExportError::Archive(
+        chat.diagnostic_archive(&outside, None, || true).err(),
+        Some(DiagnosticExportError::Archive(
             DiagnosticError::InvalidDestination
         ))
     );
-    let checks = std::cell::Cell::new(0);
+    let archive = chat.diagnostic_archive(&target, None, || true).unwrap();
+    let prepared = chat.prepare_diagnostics(&archive, target.clone()).unwrap();
     assert_eq!(
-        chat.save_observed_diagnostics(&target, None, || {
-            checks.set(checks.get() + 1);
-            checks.get() == 1
-        }),
-        Err(DiagnosticExportError::Changed)
+        chat.diagnostic_lease(|| false).err(),
+        Some(DiagnosticExportError::Changed)
     );
-    assert_eq!(checks.get(), 2);
+    assert_eq!(
+        prepared.publish(|| false).finish(),
+        Err(DiagnosticError::InvalidDestination)
+    );
     assert!(!target.exists());
     assert!(!outside.exists());
-    chat.save_observed_diagnostics(&target, None, || true)
-        .unwrap();
+    let prepared = chat.prepare_diagnostics(&archive, target.clone()).unwrap();
+    let publication = {
+        let _lease = chat.diagnostic_lease(|| true).unwrap();
+        prepared.publish(|| true)
+    };
+    publication.finish().unwrap();
     let saved = fs::read(&target).unwrap();
     assert!(saved.starts_with(b"PK\x03\x04"));
     assert!(
@@ -69,8 +74,8 @@ async fn diagnostic_save_uses_the_current_quiescent_session_and_respects_revocat
     chat.close();
     let later = target.with_file_name("later.zip");
     assert_eq!(
-        chat.save_observed_diagnostics(&later, None, || true),
-        Err(DiagnosticExportError::Changed)
+        chat.diagnostic_archive(&later, None, || true).err(),
+        Some(DiagnosticExportError::Changed)
     );
     assert!(!later.exists());
 }

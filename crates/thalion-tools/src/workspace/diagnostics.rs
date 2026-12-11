@@ -1,13 +1,34 @@
-use std::{ffi::OsStr, io, path::Path};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use cap_fs_ext::MetadataExt;
 use cap_std::fs::Dir;
 use thalion_core::{
-    diagnostics::{DiagnosticArchive, DiagnosticError},
+    diagnostics::{DiagnosticArchive, DiagnosticError, DiagnosticPublication, PreparedDiagnostic},
     permission::is_sensitive_path,
 };
 
 use super::{SelectedWorkspace, same_directory};
+
+/// A staged diagnostic archive bound to the original native workspace and selection.
+#[must_use]
+pub struct PreparedWorkspaceDiagnostic {
+    workspace: Arc<SelectedWorkspace>,
+    selected: PathBuf,
+    prepared: PreparedDiagnostic,
+}
+
+impl PreparedWorkspaceDiagnostic {
+    /// Publish once while the desktop holds the active authorization lease.
+    pub fn publish(self, confirm: impl FnOnce() -> bool) -> DiagnosticPublication {
+        self.prepared
+            .publish(|| confirm() && self.workspace.diagnostics_basename(&self.selected).is_ok())
+    }
+}
 
 impl SelectedWorkspace {
     /// The bound local directory used to initialize the native diagnostics picker.
@@ -46,6 +67,23 @@ impl SelectedWorkspace {
             |opened, named| opened.dev() == named.dev() && opened.ino() == named.ino(),
             || confirm_publication() && self.diagnostics_basename(selected).is_ok(),
         )
+    }
+
+    /// Stage one archive in the confirmed workspace for later authorized publication.
+    pub fn prepare_diagnostics(
+        self: Arc<Self>,
+        archive: &DiagnosticArchive,
+        selected: PathBuf,
+    ) -> Result<PreparedWorkspaceDiagnostic, DiagnosticError> {
+        let basename = self.diagnostics_basename(&selected)?;
+        let prepared = archive.prepare_new(&self.dir, basename, |opened, named| {
+            opened.dev() == named.dev() && opened.ino() == named.ino()
+        })?;
+        Ok(PreparedWorkspaceDiagnostic {
+            workspace: self,
+            selected,
+            prepared,
+        })
     }
 
     fn diagnostics_basename<'a>(&self, selected: &'a Path) -> Result<&'a OsStr, DiagnosticError> {

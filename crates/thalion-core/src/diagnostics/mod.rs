@@ -3,6 +3,7 @@ mod observations;
 mod save;
 
 pub use observations::DiagnosticObservations;
+pub use save::{DiagnosticPublication, PreparedDiagnostic};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

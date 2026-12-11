@@ -1,7 +1,7 @@
 //! The writer has no ambient authority and cannot replace a destination.
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path},
 };
@@ -9,6 +9,8 @@ use ulid::Ulid;
 
 use super::{DiagnosticArchive, DiagnosticError as E};
 use crate::permission::is_sensitive_path;
+
+type SameFile = fn(&Metadata, &Metadata) -> bool;
 
 impl DiagnosticArchive {
     /// Whether a native filename can be used for a new diagnostic ZIP.
@@ -27,17 +29,23 @@ impl DiagnosticArchive {
         &self,
         parent: &Dir,
         basename: &OsStr,
-        same_file: impl Fn(&Metadata, &Metadata) -> bool,
+        same_file: SameFile,
         confirm_parent: impl FnOnce() -> bool,
     ) -> Result<(), E> {
-        save(
-            parent,
-            basename,
-            &self.0,
-            same_file,
-            |f, data| f.write_all(data),
-            confirm_parent,
-        )
+        self.prepare_new(parent, basename, same_file)?
+            .publish(confirm_parent)
+            .finish()
+    }
+
+    /// Stage and sync one archive on a blocking worker in the already confirmed directory.
+    /// The caller must revalidate the one-time authorization before publishing.
+    pub fn prepare_new(
+        &self,
+        parent: &Dir,
+        basename: &OsStr,
+        same_file: SameFile,
+    ) -> Result<PreparedDiagnostic, E> {
+        prepare(parent, basename, &self.0, same_file, Write::write_all)
     }
 }
 
@@ -81,14 +89,27 @@ fn acceptable(leaf: &OsStr) -> bool {
     })
 }
 
+#[cfg(test)]
 fn save(
     parent: &Dir,
     basename: &OsStr,
     payload: &[u8],
-    same_file: impl Fn(&Metadata, &Metadata) -> bool,
-    prepare: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    same_file: SameFile,
+    write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
     confirm: impl FnOnce() -> bool,
 ) -> Result<(), E> {
+    prepare(parent, basename, payload, same_file, write)?
+        .publish(confirm)
+        .finish()
+}
+
+fn prepare(
+    parent: &Dir,
+    basename: &OsStr,
+    payload: &[u8],
+    same_file: SameFile,
+    write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+) -> Result<PreparedDiagnostic, E> {
     if !acceptable(basename) {
         return Err(E::InvalidDestination);
     }
@@ -97,24 +118,26 @@ fn save(
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(_) => return Err(E::SaveFailed),
     }
-    let stage = format!(".thalion-diagnostics-{}.tmp", Ulid::generate());
+    let name = OsString::from(format!(".thalion-diagnostics-{}.tmp", Ulid::generate()));
+    let parent = parent.try_clone().map_err(|_| E::SaveFailed)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = parent
-        .open_with(&stage, &options)
+    let file = parent
+        .open_with(&name, &options)
         .map_err(|_| E::SaveFailed)?;
-    let same_entry = |name: &OsStr, written: &File| -> io::Result<bool> {
-        let named = parent.symlink_metadata(name)?;
-        let Ok(actual) = written.metadata() else {
-            return Ok(false);
-        };
-        Ok(named.is_file() && actual.is_file() && same_file(&actual, &named))
+    let mut stage = Stage {
+        parent,
+        name,
+        file,
+        same_file,
+        cleanup_pending: true,
     };
-    let published = (|| {
+    let ready = (|| {
+        let file = &mut stage.file;
         let mut checked = vec![0; payload.len()];
-        prepare(&mut file, payload)
+        write(file, payload)
             .and_then(|()| file.sync_all())
             .and_then(|()| file.seek(SeekFrom::Start(0)))
             .and_then(|_| file.read_exact(&mut checked))
@@ -124,45 +147,126 @@ fn save(
         {
             return Err(E::SaveFailed);
         }
-        if !confirm() {
-            return Err(E::InvalidDestination);
+        Ok(())
+    })();
+    if let Err(error) = ready {
+        return Err(if stage.cleanup() {
+            error
+        } else {
+            E::CleanupFailed
+        });
+    }
+    Ok(PreparedDiagnostic {
+        stage,
+        basename: basename.to_owned(),
+    })
+}
+
+struct Stage {
+    parent: Dir,
+    name: OsString,
+    file: File,
+    same_file: SameFile,
+    cleanup_pending: bool,
+}
+
+impl Stage {
+    fn same_entry(&self, name: &OsStr) -> io::Result<bool> {
+        let named = self.parent.symlink_metadata(name)?;
+        let Ok(actual) = self.file.metadata() else {
+            return Ok(false);
+        };
+        Ok(named.is_file() && actual.is_file() && (self.same_file)(&actual, &named))
+    }
+
+    fn cleanup(&mut self) -> bool {
+        self.cleanup_pending = false;
+        match self.same_entry(&self.name) {
+            Ok(true) => self.parent.remove_file(&self.name).is_ok(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            _ => false,
         }
-        if !same_entry(OsStr::new(&stage), &file).unwrap_or(false) {
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if self.cleanup_pending {
+            self.cleanup();
+        }
+    }
+}
+
+/// One staged, synchronized archive anchored to the directory selected by the user.
+#[must_use]
+pub struct PreparedDiagnostic {
+    stage: Stage,
+    basename: OsString,
+}
+
+impl PreparedDiagnostic {
+    /// Check the live authorization and attempt one atomic, non-replacing publication.
+    /// Hold the host's authorization lease for the duration of this call.
+    pub fn publish(self, confirm: impl FnOnce() -> bool) -> DiagnosticPublication {
+        let result = if confirm() {
+            self.link()
+        } else {
+            Err(E::InvalidDestination)
+        };
+        DiagnosticPublication {
+            stage: self.stage,
+            result,
+        }
+    }
+
+    fn link(&self) -> Result<(), E> {
+        if !self.stage.same_entry(&self.stage.name).unwrap_or(false) {
             return Err(E::SaveFailed);
         }
-        parent.hard_link(&stage, parent, basename).map_err(|err| {
-            if err.kind() == io::ErrorKind::AlreadyExists {
-                E::DestinationExists
-            } else {
-                E::PublicationUncertain
-            }
-        })?;
-        if !same_entry(basename, &file).unwrap_or(false) {
+        let parent = &self.stage.parent;
+        parent
+            .hard_link(&self.stage.name, parent, &self.basename)
+            .map_err(|err| {
+                if err.kind() == io::ErrorKind::AlreadyExists {
+                    E::DestinationExists
+                } else {
+                    E::PublicationUncertain
+                }
+            })?;
+        if !self.stage.same_entry(&self.basename).unwrap_or(false) {
             return Err(E::PublicationUncertain);
         }
         Ok(())
-    })();
-    // Never remove a destination or a stage name that no longer refers to our file.
-    let removed = match same_entry(OsStr::new(&stage), &file) {
-        Ok(true) => parent.remove_file(&stage).is_ok(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        _ => false,
-    };
-    if !removed {
-        return match published {
-            Ok(()) => Err(E::SavedWithCleanupIssue),
-            Err(E::PublicationUncertain) => published,
-            Err(_) => Err(E::CleanupFailed),
-        };
     }
-    if published.is_ok() {
+}
+
+/// Publication result awaiting cleanup and directory synchronization.
+#[must_use]
+pub struct DiagnosticPublication {
+    stage: Stage,
+    result: Result<(), E>,
+}
+
+impl DiagnosticPublication {
+    /// Finish cleanup and durability checks on a blocking worker.
+    pub fn finish(mut self) -> Result<(), E> {
+        if !self.stage.cleanup() {
+            return match self.result {
+                Ok(()) => Err(E::SavedWithCleanupIssue),
+                Err(E::PublicationUncertain) => self.result,
+                Err(_) => Err(E::CleanupFailed),
+            };
+        }
         #[cfg(unix)]
-        parent
-            .open(".")
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| E::SavedWithCleanupIssue)?;
+        if self.result.is_ok() {
+            self.stage
+                .parent
+                .open(".")
+                .and_then(|dir| dir.sync_all())
+                .map_err(|_| E::SavedWithCleanupIssue)?;
+        }
+        self.result
     }
-    published
 }
 
 #[cfg(test)]

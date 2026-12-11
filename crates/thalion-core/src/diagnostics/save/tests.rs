@@ -117,3 +117,31 @@ fn fixed_status_distinguishes_known_no_output_and_indeterminate_publication() {
         assert!(!known.may_have_written());
     }
 }
+
+#[test]
+fn prepared_output_is_private_until_publication_and_revocation_cleans_it_up() {
+    let directory = tempfile::tempdir().unwrap();
+    let parent = Dir::open_ambient_dir(directory.path(), ambient_authority()).unwrap();
+    let name = OsStr::new("report.zip");
+    let staged = prepare(&parent, name, b"diagnostics", same, Write::write_all).unwrap();
+    assert!(!directory.path().join(name).exists());
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    assert_eq!(
+        staged.publish(|| false).finish(),
+        Err(E::InvalidDestination)
+    );
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+
+    let abandoned = prepare(&parent, name, b"diagnostics", same, Write::write_all).unwrap();
+    drop(abandoned);
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+
+    let staged = prepare(&parent, name, b"diagnostics", same, Write::write_all).unwrap();
+    let publication = staged.publish(|| true);
+    assert_eq!(
+        fs::read(directory.path().join(name)).unwrap(),
+        b"diagnostics"
+    );
+    publication.finish().unwrap();
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
