@@ -37,6 +37,7 @@ async fn main() -> io::Result<()> {
                 .spawn()?;
             use io::Write as _;
             writeln!(io::stdout(), "{} {}", process::id(), descendant.id())?;
+            io::stdout().flush()?;
             if arguments.next().is_none() {
                 descendant.wait()?;
             }
@@ -81,20 +82,33 @@ async fn main() -> io::Result<()> {
         };
         let (child, pipes) = launch.start()?;
         let mut lines = BufReader::new(pipes).lines();
-        let reported = timeout(LIMIT, lines.next_line())
-            .await??
+        let reported = fixture_deadline("read leader and descendant IDs", lines.next_line())
+            .await?
             .ok_or_else(|| io::Error::other("missing fixture process IDs"))?;
         let pids = parse_pids(&reported)?;
         assert_eq!(pids.len(), 2);
-        timeout(LIMIT, async {
+        fixture_deadline("observe the descendant's file lock", async {
             while !descendant_holds(&path)? {
                 sleep(Duration::from_millis(10)).await;
             }
-            Ok::<_, io::Error>(())
+            Ok(())
         })
-        .await??;
+        .await?;
         if orphan {
-            assert!(timeout(LIMIT, lines.next_line()).await??.is_none());
+            #[cfg(unix)]
+            assert!(
+                fixture_deadline("observe leader stdout close", lines.next_line())
+                    .await?
+                    .is_none()
+            );
+            #[cfg(windows)]
+            fixture_deadline("observe leader exit while its descendant is alive", async {
+                while process_exists(pids[0])? {
+                    sleep(Duration::from_millis(30)).await;
+                }
+                Ok(())
+            })
+            .await?;
             assert!(descendant_holds(&path)?);
         }
         assert!(process_exists(pids[1])?);
@@ -348,16 +362,28 @@ fn parse_pids(raw: &str) -> io::Result<Vec<u32>> {
         .collect()
 }
 
+async fn fixture_deadline<T>(
+    phase: &str,
+    operation: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    timeout(LIMIT, operation)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, phase))?
+}
+
 async fn assert_reaped(pids: &[u32]) -> io::Result<()> {
-    timeout(LIMIT, async {
-        for &pid in pids {
-            while process_exists(pid)? {
-                sleep(Duration::from_millis(30)).await;
+    fixture_deadline(
+        "observe the terminated processes leave the process table",
+        async {
+            for &pid in pids {
+                while process_exists(pid)? {
+                    sleep(Duration::from_millis(30)).await;
+                }
             }
-        }
-        Ok(())
-    })
-    .await?
+            Ok(())
+        },
+    )
+    .await
 }
 
 #[cfg(target_os = "linux")]
