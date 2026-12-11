@@ -118,7 +118,11 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
         .and_then(|raw| raw.parse::<u16>().ok())
         .filter(|value| *value != 0)
         .ok_or("organizer-port")?;
-    let script = include_str!("native_organizer.js");
+    let script = concat!(
+        include_str!("native_usage.js"),
+        "\n",
+        include_str!("native_organizer.js")
+    );
     if super::evaluate(
         window,
         &format!("{script}\nvoid runOrganizer({port}, '{phase}'); true"),

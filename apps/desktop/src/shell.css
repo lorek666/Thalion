@@ -144,3 +144,20 @@ button.secondary { background: var(--surface); color: var(--accent); }
 .folder-panel .actions { gap: .6rem; flex-wrap: wrap; justify-content: space-between; }
 .folder-choice { margin-top: 1rem; font-weight: 650; overflow-wrap: anywhere; }
 #folder-title:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+
+.language-actions, .usage-heading { display: flex; gap: .65rem; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.usage-dialog { width: min(38rem, 94vw); }
+.usage-dialog h2:focus-visible, .usage-dialog summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.usage-dialog fieldset { margin: 1rem 0; }
+.usage-axes { display: flex; flex-wrap: wrap; gap: .4rem; }
+.usage-axes button { min-width: 5rem; }
+.usage-axes [aria-pressed="true"] { background: var(--selected); border-width: 2px; }
+.usage-group { margin-top: 1rem; border-top: 2px solid var(--line); padding-top: .8rem; }
+.usage-group h3 { margin: 0; font-size: 1.05rem; }
+.usage-group bdi, .usage-metrics dd { overflow-wrap: anywhere; }
+.usage-group header p, .usage-metrics small { color: var(--quiet); font-size: .84rem; }
+.usage-group summary { color: var(--accent); cursor: pointer; }
+.usage-metrics { margin: .6rem 0; }
+.usage-metrics > div { display: grid; grid-template-columns: 1fr minmax(0,1.2fr); gap: .5rem; padding: .35rem 0; border-top: 1px solid var(--line); }
+.usage-metrics dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.usage-metrics small { display: block; }

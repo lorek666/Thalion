@@ -6,6 +6,7 @@ import type {FolderView} from './folder-picker.ts';
 import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
 import type {MessageKey} from './locale-display.ts';
 import {Decision,Moves,TaskReport,UsageReport} from './task-report.tsx';
+import {UsageButton} from './usage-panel.tsx';
 
 const toolsExamples = [
   ['onboarding.chat.sort','onboarding.chat.sortPrompt'],['onboarding.chat.overview','onboarding.chat.overviewPrompt'],
@@ -65,6 +66,7 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
     </form>
     <footer className="actions"><button id="chat-back" type="button" className="secondary" disabled={busy}
       onClick={() => {if (view.turns.some(undoable)) setConfirmLeave(true); else back();}}>{text('onboarding.chat.back')}</button>
+      <UsageButton locale={locale} disabled={busy || confirmLeave}/>
       {leaveError && <button type="button" className="secondary" disabled={busy} onClick={settings}>{text('onboarding.chat.reconfigure')}</button>}
     </footer>
     {review && <Decision key={review.key.ticket} title={text('onboarding.chat.review')} cancel={() => answer(false)}>
