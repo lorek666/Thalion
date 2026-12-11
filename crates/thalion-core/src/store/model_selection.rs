@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
+use rusqlite::{OptionalExtension, params, types::ValueRef};
 use ulid::Ulid;
 
-use super::{StoreError, lock_database_open, open_and_migrate};
+use super::{ProfileConnection, StoreError};
 
 /// Opaque identifier of one native selection; never derived from the user's key or address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,7 +27,7 @@ pub enum SavedModelRef {
 }
 
 /// A settings-only connection. The native credential store owns all connection details.
-pub struct ModelSelectionIndex(Connection);
+pub struct ModelSelectionIndex(ProfileConnection);
 
 impl ModelSelectionIndex {
     pub fn open_at(home: &Path) -> Result<Self, StoreError> {
@@ -38,9 +38,7 @@ impl ModelSelectionIndex {
             )
             .into());
         }
-        let _opening = lock_database_open(home)?;
-        let (database, _) = open_and_migrate(home)?;
-        Ok(Self(database))
+        Ok(Self(ProfileConnection::open(home)?))
     }
 
     pub fn read(&self) -> Result<SavedModelRef, StoreError> {

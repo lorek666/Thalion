@@ -1,0 +1,9 @@
+id = "z06-usage-dashboard"
+category = "conversation"
+prompt = "列出当前目录里的文件名，不要改动它们。"
+max_steps = 6
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"notes.txt" = "Synthetic note."

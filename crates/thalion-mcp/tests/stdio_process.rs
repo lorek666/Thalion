@@ -47,6 +47,7 @@ async fn main() -> io::Result<()> {
             writeln!(io::stdout(), "{} {}", process::id(), descendant.id())?;
             io::stdout().flush()?;
             if arguments.next().is_none() {
+                io::copy(&mut io::stdin().lock(), &mut io::sink())?;
                 descendant.wait()?;
             }
             return Ok(());
@@ -692,7 +693,7 @@ async fn reap_fixture_descendant(pid: u32) -> io::Result<()> {
     };
 
     let child = Pid::from_raw(i32::try_from(pid).map_err(io::Error::other)?);
-    timeout(LIMIT, async {
+    fixture_deadline("reap the adopted descendant and verify SIGKILL", async {
         loop {
             match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::Signaled(_, Signal::SIGKILL, _)) => return Ok(()),
@@ -706,7 +707,7 @@ async fn reap_fixture_descendant(pid: u32) -> io::Result<()> {
             sleep(Duration::from_millis(10)).await;
         }
     })
-    .await??;
+    .await?;
     assert_reaped(&[pid]).await
 }
 

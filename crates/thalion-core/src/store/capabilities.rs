@@ -6,14 +6,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::provider::{CapabilitySource, ModelCapabilities};
 use crate::tool::{new_tool_id, sha256_hex};
 
-use super::StoreError;
+use super::{ProfileConnection, StoreError};
 
 const OVERRIDES_FILE: &str = "capability-overrides.json";
 const OVERRIDES_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -41,7 +41,7 @@ type Overrides = BTreeMap<String, BTreeMap<String, ModelCapabilities>>;
 pub struct CapabilityPersistence {
     home: PathBuf,
     endpoint_key: String,
-    db: Mutex<Connection>,
+    db: Mutex<ProfileConnection>,
 }
 
 impl CapabilityPersistence {
@@ -50,10 +50,8 @@ impl CapabilityPersistence {
     pub fn open(home: &Path, endpoint: &str) -> Result<Self, StoreError> {
         // Capability-only callers are not task owners and must not acquire the
         // lifetime lock or recover interrupted tasks.
-        let _opening = super::lock_database_open(home)?;
-        let (connection, _) = super::open_and_migrate(home)?;
         Ok(Self {
-            db: Mutex::new(connection),
+            db: Mutex::new(ProfileConnection::open(home)?),
             home: home.to_path_buf(),
             endpoint_key: sha256_hex(endpoint.as_bytes()),
         })

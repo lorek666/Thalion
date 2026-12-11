@@ -24,6 +24,7 @@ use crate::app;
 
 mod compression;
 mod reference;
+mod usage_summary;
 
 #[derive(Debug, Deserialize)]
 struct EvalTask {
@@ -361,6 +362,9 @@ async fn run_one(
         compression::verify(&requests, &events, &durable)?;
     }
     write_request_log(&output, &requests)?;
+    if task.id == usage_summary::ID {
+        usage_summary::capture(runtime.clone(), output.clone()).await?;
+    }
     if let Some(probe) = probe {
         fs::write(
             output.join("reference_transport.json"),
@@ -671,6 +675,9 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == usage_summary::ID {
+        return Ok(usage_summary::replies());
+    }
     if let Some((tool, answer)) = reference::script(task_id) {
         return Ok(vec![tool_reply(vec![tool]), text_reply(answer)]);
     }
