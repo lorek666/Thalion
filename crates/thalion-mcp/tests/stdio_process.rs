@@ -1,0 +1,449 @@
+use std::{
+    collections::BTreeMap,
+    env, fs, io,
+    num::NonZeroUsize,
+    path::Path,
+    process::{self, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use thalion_mcp::{DirectoryBinding, StdioDirectoryPool, StdioLaunch};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    time::{sleep, timeout},
+};
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> io::Result<()> {
+    let mut arguments = env::args_os().skip(1);
+    match arguments
+        .next()
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some("stdio-fixture-leader") => {
+            let lease = arguments
+                .next()
+                .ok_or_else(|| io::Error::other("missing lease"))?;
+            let mut descendant = Command::new(env::current_exe()?)
+                .arg("stdio-fixture-descendant")
+                .arg(&lease)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            use io::Write as _;
+            writeln!(io::stdout(), "{} {}", process::id(), descendant.id())?;
+            if arguments.next().is_none() {
+                descendant.wait()?;
+            }
+            return Ok(());
+        }
+        Some("stdio-fixture-descendant") => {
+            let lease = arguments
+                .next()
+                .ok_or_else(|| io::Error::other("missing lease"))?;
+            let file = fs::File::create_new(lease)?;
+            file.lock()?;
+            thread::sleep(Duration::from_secs(15));
+            return Ok(());
+        }
+        Some("stdio-fixture-server") => {
+            let starts = arguments
+                .next()
+                .ok_or_else(|| io::Error::other("missing starts log"))?;
+            let behavior = arguments
+                .next()
+                .ok_or_else(|| io::Error::other("missing behavior"))?;
+            serve(starts.as_ref(), &behavior.to_string_lossy())?;
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    #[cfg(target_os = "linux")]
+    nix::sys::prctl::set_child_subreaper(true)?;
+    for (orphan, implicit) in [(false, false), (true, false), (false, true)] {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("running");
+        let mut args = vec!["stdio-fixture-leader".into(), path.clone().into_os_string()];
+        if orphan {
+            args.push("exit-parent".into());
+        }
+        let launch = StdioLaunch {
+            executable: env::current_exe()?,
+            args,
+            directory: fs::canonicalize(root.path())?,
+            environment: BTreeMap::new(),
+        };
+        let (child, pipes) = launch.start()?;
+        let mut lines = BufReader::new(pipes).lines();
+        let reported = timeout(LIMIT, lines.next_line())
+            .await??
+            .ok_or_else(|| io::Error::other("missing fixture process IDs"))?;
+        let pids = parse_pids(&reported)?;
+        assert_eq!(pids.len(), 2);
+        timeout(LIMIT, async {
+            while !descendant_holds(&path)? {
+                sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, io::Error>(())
+        })
+        .await??;
+        if orphan {
+            assert!(timeout(LIMIT, lines.next_line()).await??.is_none());
+            assert!(descendant_holds(&path)?);
+        }
+        assert!(process_exists(pids[1])?);
+        if implicit {
+            drop(child);
+        } else {
+            child.stop()?;
+        }
+        assert!(!descendant_holds(&path)?);
+        reap_fixture_descendant(pids[1]).await?;
+        assert_reaped(&pids[..1]).await?;
+    }
+    announce(
+        "MCP stdio: process table and file lock verified after explicit stop, leader exit, and Drop.",
+    )?;
+
+    tokio::try_join!(
+        pooled_directory_retries_and_stops("exit", LIMIT),
+        pooled_directory_retries_and_stops("inherited-pipe", LIMIT),
+        pooled_directory_retries_and_stops("initialize", Duration::from_secs(18)),
+        pooled_directory_retries_and_stops("tools/list", Duration::from_secs(18)),
+        crash_burst_stops_retrying(),
+        shutdown_stops_a_pending_retry_and_all_active_slots(),
+    )?;
+    Ok(())
+}
+
+fn fixture(
+    starts: &Path,
+    service: &str,
+    behavior: &str,
+) -> io::Result<(DirectoryBinding, StdioLaunch)> {
+    let small = NonZeroUsize::new(16).ok_or_else(|| io::Error::other("invalid bound"))?;
+    let frame = NonZeroUsize::new(8192).ok_or_else(|| io::Error::other("invalid frame bound"))?;
+    let binding = DirectoryBinding {
+        local_id: service.into(),
+        expected_version: "1".into(),
+        known_tools: vec!["lookup".into()],
+        page_limit: small,
+        cursor_bytes: small,
+        frame_bytes: frame,
+    };
+    let launch = StdioLaunch {
+        executable: env::current_exe()?,
+        args: vec![
+            "stdio-fixture-server".into(),
+            starts.as_os_str().to_owned(),
+            behavior.into(),
+        ],
+        directory: fs::canonicalize(
+            starts
+                .parent()
+                .ok_or_else(|| io::Error::other("missing fixture directory"))?,
+        )?,
+        environment: BTreeMap::new(),
+    };
+    Ok((binding, launch))
+}
+
+async fn pooled_directory_retries_and_stops(behavior: &str, limit: Duration) -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let starts = fs::canonicalize(root.path())?.join("starts");
+    let pool = StdioDirectoryPool::new([fixture(&starts, "local", behavior)?])
+        .ok_or_else(|| io::Error::other("invalid fixture binding"))?;
+    assert!(!starts.exists());
+    assert!(pool.directory("unregistered").await.is_none());
+    assert!(!starts.exists());
+    let started_at = Instant::now();
+    let (first, second) = timeout(limit, async {
+        tokio::join!(pool.directory("local"), pool.directory("local"))
+    })
+    .await?;
+    if matches!(behavior, "initialize" | "tools/list") {
+        assert!(started_at.elapsed() >= Duration::from_secs(10));
+    }
+    for labels in [first, second] {
+        assert!(
+            labels
+                .as_deref()
+                .is_some_and(|labels| labels == ["local__lookup"]),
+            "{behavior}: directory {labels:?} after {:?}, fixture starts: {:?}",
+            started_at.elapsed(),
+            fs::read_to_string(&starts),
+        );
+    }
+    let pids = parse_pids(&fs::read_to_string(&starts)?)?;
+    assert_eq!(pids.len(), 2);
+    assert_reaped(&pids[..1]).await?;
+    if behavior == "inherited-pipe" {
+        let descendant = parse_pids(&fs::read_to_string(starts.with_extension("descendant"))?)?;
+        assert_eq!(descendant.len(), 1);
+        assert!(!descendant_holds(&starts.with_extension("lease"))?);
+        reap_fixture_descendant(descendant[0]).await?;
+    }
+    assert!(timeout(LIMIT, pool.close("local")).await?);
+    assert!(pool.directory("local").await.is_none());
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 2);
+    assert_reaped(&pids).await?;
+    announce(&format!(
+        "MCP stdio: {behavior} retried once; shared directory and process cleanup verified."
+    ))?;
+    Ok(())
+}
+
+async fn crash_burst_stops_retrying() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let starts = fs::canonicalize(root.path())?.join("starts");
+    let pool = StdioDirectoryPool::new([fixture(&starts, "local", "crash-burst")?])
+        .ok_or_else(|| io::Error::other("invalid fixture binding"))?;
+    let start = Instant::now();
+    assert!(
+        timeout(Duration::from_secs(23), pool.directory("local"))
+            .await?
+            .is_none()
+    );
+    assert!(start.elapsed() >= Duration::from_secs(15));
+    let pids = parse_pids(&fs::read_to_string(&starts)?)?;
+    assert_eq!(pids.len(), 5);
+    assert!(timeout(LIMIT, pool.directory("local")).await?.is_none());
+    assert!(pool.close_all().await);
+    assert_reaped(&pids).await?;
+    assert_eq!(parse_pids(&fs::read_to_string(&starts)?)?, pids);
+    announce("MCP stdio: five consecutive process exits disabled the slot.")
+}
+
+async fn shutdown_stops_a_pending_retry_and_all_active_slots() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let first = path.join("active");
+    let dormant = path.join("dormant");
+    let retry = path.join("retry");
+    let pool = StdioDirectoryPool::new([
+        fixture(&first, "active", "healthy")?,
+        fixture(&dormant, "dormant", "healthy")?,
+        fixture(&retry, "retry", "crash-burst")?,
+    ])
+    .ok_or_else(|| io::Error::other("invalid fixture binding"))?;
+    assert!(timeout(LIMIT, pool.directory("active")).await?.is_some());
+    assert!(pool.close("dormant").await);
+    assert!(pool.directory("dormant").await.is_none());
+    let observation = pool.directory("retry");
+    let stop_all = async {
+        let pids = timeout(LIMIT, async {
+            loop {
+                if let Ok(data) = fs::read_to_string(&retry)
+                    && data.ends_with('\n')
+                {
+                    return parse_pids(&data);
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        assert_reaped(&pids).await?;
+        assert!(pool.close_all().await);
+        Ok::<_, io::Error>(())
+    };
+    let (result, stopped) = timeout(LIMIT, async { tokio::join!(observation, stop_all) }).await?;
+    stopped?;
+    assert!(result.is_none());
+    assert!(pool.directory("active").await.is_none());
+    assert_reaped(&parse_pids(&fs::read_to_string(&first)?)?).await?;
+    assert_eq!(parse_pids(&fs::read_to_string(&retry)?)?.len(), 1);
+    assert!(!dormant.exists());
+
+    let drop_path = path.join("drop");
+    let drop_pool = StdioDirectoryPool::new([fixture(&drop_path, "drop", "healthy")?])
+        .ok_or_else(|| io::Error::other("invalid fixture binding"))?;
+    assert!(timeout(LIMIT, drop_pool.directory("drop")).await?.is_some());
+    let pids = parse_pids(&fs::read_to_string(&drop_path)?)?;
+    assert!(process_exists(pids[0])?);
+    drop(drop_pool);
+    assert!(!process_exists(pids[0])?);
+    announce(
+        "MCP stdio: close-all stopped the active slot and canceled backoff; pool Drop reaped its service.",
+    )
+}
+
+fn serve(starts: &Path, behavior: &str) -> io::Result<()> {
+    use io::{BufRead as _, Write as _};
+    use serde_json::json;
+
+    let first = !starts.exists();
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(starts)?;
+    writeln!(log, "{}", process::id())?;
+    drop(log);
+    if behavior == "crash-burst" || (first && behavior == "exit") {
+        return Ok(());
+    }
+    if first && behavior == "inherited-pipe" {
+        let lease = starts.with_extension("lease");
+        let descendant = Command::new(env::current_exe()?)
+            .arg("stdio-fixture-descendant")
+            .arg(&lease)
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let deadline = Instant::now() + LIMIT;
+        while !descendant_holds(&lease)? {
+            if Instant::now() >= deadline {
+                return Err(io::Error::other("fixture descendant did not start"));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(
+            starts.with_extension("descendant"),
+            descendant.id().to_string(),
+        )?;
+        return Ok(());
+    }
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let request: serde_json::Value = serde_json::from_str(&line)?;
+        if first && request["method"].as_str() == Some(behavior) {
+            thread::sleep(Duration::from_secs(30));
+            return Ok(());
+        }
+        let result = match request["method"].as_str() {
+            Some("initialize") => json!({"protocolVersion": request["params"]["protocolVersion"],
+                "serverInfo": {"name": "fixture", "version": "1"}, "capabilities": {"tools": {}}}),
+            Some("server/discover") => json!({"serverInfo": {"name": "fixture", "version": "1"},
+                "capabilities": {"tools": {}}}),
+            Some("tools/list") => {
+                json!({"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]})
+            }
+            _ => continue,
+        };
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "{}",
+            json!({"jsonrpc":"2.0", "id":request["id"], "result":result})
+        )?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn announce(message: &str) -> io::Result<()> {
+    use io::Write as _;
+    writeln!(io::stdout(), "{message}")
+}
+
+fn parse_pids(raw: &str) -> io::Result<Vec<u32>> {
+    raw.split_whitespace()
+        .map(|pid| pid.parse().map_err(io::Error::other))
+        .collect()
+}
+
+async fn assert_reaped(pids: &[u32]) -> io::Result<()> {
+    timeout(LIMIT, async {
+        for &pid in pids {
+            while process_exists(pid)? {
+                sleep(Duration::from_millis(30)).await;
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
+#[cfg(target_os = "linux")]
+async fn reap_fixture_descendant(pid: u32) -> io::Result<()> {
+    use nix::{
+        errno::Errno,
+        sys::{
+            signal::Signal,
+            wait::{WaitPidFlag, WaitStatus, waitpid},
+        },
+        unistd::Pid,
+    };
+
+    let child = Pid::from_raw(i32::try_from(pid).map_err(io::Error::other)?);
+    timeout(LIMIT, async {
+        loop {
+            match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::Signaled(_, Signal::SIGKILL, _)) => return Ok(()),
+                Ok(WaitStatus::StillAlive) | Err(Errno::EINTR | Errno::ECHILD) => {}
+                status => {
+                    return Err(io::Error::other(format!(
+                        "unexpected fixture descendant status: {status:?}"
+                    )));
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_reaped(&[pid]).await
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn reap_fixture_descendant(pid: u32) -> io::Result<()> {
+    assert_reaped(&[pid]).await
+}
+
+#[cfg(target_os = "linux")]
+fn process_exists(pid: u32) -> io::Result<bool> {
+    Path::new("/proc")
+        .join(pid.to_string())
+        .join("stat")
+        .try_exists()
+}
+
+#[cfg(target_os = "macos")]
+fn process_exists(pid: u32) -> io::Result<bool> {
+    let status = Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "pid="])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(io::Error::other("process table query failed")),
+    }
+}
+
+#[cfg(windows)]
+fn process_exists(pid: u32) -> io::Result<bool> {
+    let system = env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
+    let output = Command::new(Path::new(&system).join("System32").join("tasklist.exe"))
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("process table query failed"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).lines().any(|row| {
+        row.split('"')
+            .nth(3)
+            .and_then(|field| field.parse::<u32>().ok())
+            == Some(pid)
+    }))
+}
+
+fn descendant_holds(path: &Path) -> io::Result<bool> {
+    let file = match fs::File::options().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}

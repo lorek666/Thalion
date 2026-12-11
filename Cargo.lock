@@ -3415,6 +3415,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "process-wrap"
+version = "11.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3655b18489c90df24f2c401ac65f908b17210e59cf676127f79890f67f3e30e"
+dependencies = [
+ "indexmap 2.14.2",
+ "nix 0.32.0",
+ "windows",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5017,8 +5028,11 @@ dependencies = [
 name = "thalion-mcp"
 version = "0.0.0"
 dependencies = [
+ "nix 0.32.0",
+ "process-wrap",
  "rmcp",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

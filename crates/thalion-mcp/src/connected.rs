@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, time::Duration};
+use std::{collections::BTreeSet, num::NonZeroUsize, time::Duration};
 
 use rmcp::{
     RoleClient,
@@ -12,7 +12,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{DirectoryUpdate, ReceivedDirectory, pool::DirectorySnapshot};
+use crate::{
+    DirectoryUpdate, ReceivedDirectory, pool::DirectorySnapshot, received::qualified_label,
+};
 
 pub(crate) const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -34,6 +36,14 @@ pub struct DirectoryBinding {
 }
 
 impl DirectoryBinding {
+    pub(crate) fn register_labels(&self, labels: &mut BTreeSet<String>) -> Option<()> {
+        drop(self.assembly()?);
+        self.known_tools
+            .iter()
+            .all(|tool| labels.insert(qualified_label(&self.local_id, tool)))
+            .then_some(())
+    }
+
     pub(crate) fn assembly(&self) -> Option<ReceivedDirectory<'_>> {
         let names: Vec<_> = self.known_tools.iter().map(String::as_str).collect();
         ReceivedDirectory::new(
