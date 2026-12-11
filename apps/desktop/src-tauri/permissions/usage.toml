@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "usage-dashboard"
+description = "Read grouped token counts from the local application profile."
+commands.allow = ["read_usage_dashboard"]
