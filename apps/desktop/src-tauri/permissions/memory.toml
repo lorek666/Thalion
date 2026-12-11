@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "manage-confirmed-memory"
+description = "Read and change confirmed memories through the selected workspace."
+commands.allow = ["read_confirmed_memories", "change_confirmed_memory"]

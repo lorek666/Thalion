@@ -7,7 +7,7 @@ use thalion_core::agent::{Agent, SessionHistory, TaskRequest};
 use thalion_core::permission::DefaultPermissionService;
 use thalion_core::provider::{Provider, Usage};
 use thalion_core::session::{Part, Role, TaskEndKind, TaskOutcome};
-use thalion_core::store::{AsyncStore, UiLanguage};
+use thalion_core::store::{AsyncStore, ExplicitMemory, UiLanguage};
 use thalion_core::tool::{CheckpointStore, new_tool_id};
 use thalion_providers::desktop::ConfiguredModel;
 use thalion_tools::{SelectedWorkspace, ToolRegistry, register_organizer_tools};
@@ -15,6 +15,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 mod activity;
 mod counters;
+pub(crate) mod memory;
 mod review;
 use activity::Activity;
 pub(crate) use review::ReviewKey;
@@ -238,13 +239,24 @@ impl FolderConversation {
         let observe = active.clone();
         let first = history.messages().len();
         let permission = DefaultPermissionService::new();
+        let memory_home = home.to_owned();
+        let memory_workspace = ctx.workspace.clone();
+        let query = message.clone();
+        let memory = tokio::task::spawn_blocking(move || {
+            ExplicitMemory::open_at(&memory_home, &memory_workspace)?.recall_tail(&query)
+        })
+        .await;
+        let mut request = TaskRequest::conversation(model.model, message, locale);
+        if let Ok(Ok(tail)) = memory
+            && !tail.is_empty()
+        {
+            request.dynamic_environment.push_str("\n\n");
+            request.dynamic_environment.push_str(&tail);
+        }
         let result = Agent::new(model.provider, &registry, &permission, active.as_ref())
-            .run_task(
-                &mut history,
-                TaskRequest::conversation(model.model, message, locale),
-                &ctx,
-                move |event| observe.observe(event),
-            )
+            .run_task(&mut history, request, &ctx, move |event| {
+                observe.observe(event)
+            })
             .await;
         let effects = active.take_effects();
         let answers = history.messages()[first..]

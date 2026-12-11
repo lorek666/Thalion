@@ -158,6 +158,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
                     ctx: &ctx,
                     model: &model,
                     user_message: message,
+                    dynamic_reference: String::new(),
                     max_steps: 20,
                     include_eval_args: false,
                     locale,

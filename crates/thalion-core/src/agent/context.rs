@@ -12,7 +12,7 @@ use crate::context::compactor::{
     CompactionError, CompactionGuard, CompactionRequest, CompactionStatus, PreparedCompaction,
 };
 use crate::event::{Compacted, Event};
-use crate::prompt::layout::PromptLayout;
+use crate::prompt::layout::{PromptLayout, load_project_memory};
 use crate::provider::{
     ChatRequest, ModelCapabilities, Provider, ProviderErrorKind, StopReason, StreamEvent, ToolSpec,
     Usage,
@@ -280,7 +280,7 @@ impl<'a> ContextRun<'a> {
         let mut layout = PromptLayout::new(
             &frame.task.system,
             specs.to_vec(),
-            "",
+            load_project_memory(&frame.ctx.workspace),
             messages,
             current,
             &frame.task.dynamic_environment,

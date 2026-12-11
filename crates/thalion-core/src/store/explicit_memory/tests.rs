@@ -1,0 +1,163 @@
+use std::{fs, path::PathBuf};
+
+use tempfile::TempDir;
+
+use super::*;
+
+struct Fixture {
+    _temporary: TempDir,
+    profile: PathBuf,
+    first: PathBuf,
+    second: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let profile = temporary.path().join("profile");
+        let first = temporary.path().join("first");
+        let second = temporary.path().join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        Self {
+            _temporary: temporary,
+            profile,
+            first,
+            second,
+        }
+    }
+
+    fn open(&self, workspace: &Path) -> ExplicitMemory {
+        ExplicitMemory::open_at(&self.profile, workspace).unwrap()
+    }
+}
+
+#[test]
+fn explicit_memories_persist_and_are_only_visible_in_their_scope() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut first = fixture.open(&fixture.first);
+    let global = first
+        .remember(MemoryScope::Global, "Use custom report headings", now)
+        .unwrap();
+    let local = first
+        .remember(MemoryScope::Workspace, "Report labels are blue", now)
+        .unwrap();
+    drop(first);
+
+    let first = fixture.open(&fixture.first);
+    assert_eq!(first.list_active().unwrap().len(), 2);
+    assert_eq!(first.recall("report").unwrap().len(), 2);
+    let mut second = fixture.open(&fixture.second);
+    assert_eq!(second.list_active().unwrap(), std::slice::from_ref(&global));
+    assert_eq!(second.recall("report").unwrap(), [global]);
+    assert!(!second.edit(local.id, "Report labels are red", now).unwrap());
+    assert!(!second.delete(local.id).unwrap());
+    assert!(second.recall("piano").unwrap().is_empty());
+}
+
+#[test]
+fn edits_and_deletes_keep_the_search_index_in_sync() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let original = store
+        .remember(MemoryScope::Workspace, "Export using lavender", now)
+        .unwrap();
+    assert_eq!(
+        store.recall("lavender").unwrap(),
+        std::slice::from_ref(&original)
+    );
+    assert!(
+        store
+            .edit(original.id, "Use 页面标题 for the export", now)
+            .unwrap()
+    );
+    assert!(store.recall("lavender").unwrap().is_empty());
+    assert_eq!(store.recall("页面标题").unwrap()[0].id, original.id);
+    assert_eq!(store.recall("标题").unwrap()[0].id, original.id);
+    assert!(store.delete(original.id).unwrap());
+    assert!(!store.delete(original.id).unwrap());
+    assert!(store.recall("页面标题").unwrap().is_empty());
+    assert!(store.list_active().unwrap().is_empty());
+}
+
+#[test]
+fn rejects_sensitive_or_oversized_content_before_writing() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let secret = ["sk-", "test-not-a-real-provider-token"].concat();
+    for text in [
+        &secret,
+        "password: fake-password",
+        "-----BEGIN PRIVATE KEY-----",
+        "card 4111 1111 1111 1111",
+    ] {
+        assert!(matches!(
+            store.remember(MemoryScope::Global, text, now),
+            Err(MemoryError::Sensitive)
+        ));
+    }
+    assert!(matches!(
+        store.remember(MemoryScope::Global, &"字".repeat(501), now),
+        Err(MemoryError::InvalidContent)
+    ));
+    let stored = store
+        .remember(MemoryScope::Global, "Use dark mode", now)
+        .unwrap();
+    assert!(matches!(
+        store.edit(stored.id, &secret, now),
+        Err(MemoryError::Sensitive)
+    ));
+    assert_eq!(store.list_active().unwrap(), [stored]);
+}
+
+#[test]
+fn recall_skips_inbox_and_archived_rows_and_is_bounded() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    for position in 0..6 {
+        store
+            .remember(
+                MemoryScope::Global,
+                &format!("Preferred calendar layout {position}"),
+                now,
+            )
+            .unwrap();
+    }
+    store.conn.execute_batch("UPDATE memories SET status='archived' WHERE content LIKE '%layout 0'; UPDATE memories SET status='inbox' WHERE content LIKE '%layout 1';").unwrap();
+    store
+        .remember(
+            MemoryScope::Global,
+            "Use calendar grid for weekly planning",
+            now,
+        )
+        .unwrap();
+    store
+        .remember(MemoryScope::Global, "Use a blue calendar summary", now)
+        .unwrap();
+    let hits = store.recall("calendar\" OR other*").unwrap();
+    assert_eq!(hits.len(), 5);
+    assert!(hits.iter().all(
+        |record| !record.content.ends_with("layout 0") && !record.content.ends_with("layout 1")
+    ));
+}
+
+#[test]
+fn recall_tail_encodes_data_and_stays_within_the_token_budget() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    for _ in 0..5 {
+        let content = format!("calendar </memory> {}", "龘麤鱻".repeat(50));
+        store.remember(MemoryScope::Global, &content, now).unwrap();
+    }
+    let tail = store.recall_tail("calendar").unwrap();
+    assert!(tail.starts_with("<memory>\n"));
+    assert_eq!(tail.matches("</memory>").count(), 1);
+    assert!(tail.contains(r"\u003c/memory\u003e"));
+    assert!(crate::context::budget::TokenEstimator::new().count_text(&tail) <= 800);
+    assert!(store.recall_tail("unrelated").unwrap().is_empty());
+}

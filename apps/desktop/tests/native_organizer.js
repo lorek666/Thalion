@@ -22,6 +22,52 @@ async function runOrganizer(port, phase) {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element),'value').set.call(element,value);
     element.dispatchEvent(new Event('input',{bubbles:true}));
   }
+  const verifyMemory = phase === 'organizer-en' || phase === 'organizer-zh';
+  const originalMemory = zh ? '扩展名使用初版偏好。' : 'Use the initial extension preference.';
+  const updatedMemory = zh ? '扩展名按蓝色备忘。' : 'Use the blue extension preference.';
+  const memoryRow = () => document.querySelector('.memory-row .chat-text');
+  async function openMemory() {
+    await wait('memory-open', () => get('memory-open')?.disabled === false);
+    get('memory-open').click();
+    await wait('memory-dialog', () => get('memory-title')?.textContent === (zh ? '已保存的记忆' : 'Saved memories') &&
+      get('memory-content') && document.activeElement === get('memory-title'));
+  }
+  async function closeMemory() {
+    get('memory-close').click();
+    await wait('memory-close', () => !get('memory-title') && document.activeElement === get('memory-open'));
+  }
+  async function addAndEditMemory() {
+    await openMemory();
+    if (!get('memory-empty') || get('memory-scope').value !== 'workspace') throw Error();
+    edit('memory-content', 'password: synthetic-example');
+    get('memory-save').click();
+    await wait('memory-filter', () => get('memory-title').closest('dialog').querySelector('[role="alert"]')?.textContent ===
+      (zh ? '这段文字可能包含敏感信息，请移除后再保存。' : 'This text appears to contain sensitive information. Remove it before saving.') &&
+      !!get('memory-empty'));
+    edit('memory-content', originalMemory);
+    get('memory-save').click();
+    await wait('memory-save', () => memoryRow()?.textContent === originalMemory && get('memory-content').value === '');
+    document.querySelector('[data-memory-edit]').click();
+    await wait('memory-edit', () => get('memory-content').value === originalMemory && document.activeElement === get('memory-content'));
+    edit('memory-content', updatedMemory);
+    get('memory-save').click();
+    await wait('memory-edit-saved', () => memoryRow()?.textContent === updatedMemory && get('memory-content').value === '');
+    await closeMemory();
+  }
+  async function removeMemory() {
+    await openMemory();
+    if (memoryRow()?.textContent !== updatedMemory) throw Error();
+    document.querySelector('[data-memory-delete]').click();
+    await wait('memory-confirm-delete', () => document.querySelector('[data-memory-confirm]') &&
+      document.activeElement?.textContent === (zh ? '保留记忆' : 'Keep memory'));
+    document.activeElement.click();
+    await wait('memory-keep', () => !document.querySelector('[data-memory-confirm]') && memoryRow()?.textContent === updatedMemory);
+    document.querySelector('[data-memory-delete]').click();
+    await wait('memory-delete-button', () => !!document.querySelector('[data-memory-confirm]'));
+    document.querySelector('[data-memory-confirm]').click();
+    await wait('memory-deleted', () => !!get('memory-empty') && !memoryRow());
+    await closeMemory();
+  }
   const files = ['a.jpg','b.jpg','c.pdf','d.txt','e.txt'];
   const expected = files.flatMap(name => [name, name.split('.')[1] + '/' + name]);
   const paths = selector => all(selector).map(item => item.textContent.replaceAll('\\','/'));
@@ -51,6 +97,7 @@ async function runOrganizer(port, phase) {
     await wait('organizer-enter', () => get('chat-title')?.textContent === title &&
       document.activeElement === get('chat-title') && all('.chat-examples button').length === 3);
     if (document.querySelector('.pending-task,.task-report')) throw Error();
+    if (verifyMemory) await addAndEditMemory();
     const examples = all('.chat-examples button');
     if (examples[0].textContent !== (advice ? 'How do I sort files myself?' : zh ? '按类型整理文件' : 'Sort files by type')) throw Error();
     examples[0].click();
@@ -65,6 +112,7 @@ async function runOrganizer(port, phase) {
         if (!approved) {
           if (document.querySelector('.undo-moves') || !document.body.textContent.includes(zh ? '未获批准的移动没有执行' : 'were not approved were not performed')) throw Error();
           await checkpoint('refused');
+          if (verifyMemory) await removeMemory();
         }
       }
       await wait('organizer-result', () => JSON.stringify(paths('.task-report .move-list bdi')) === JSON.stringify(expected) &&
