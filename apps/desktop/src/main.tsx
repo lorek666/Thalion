@@ -6,6 +6,7 @@ import { desktopRuntime, display } from './desktop-runtime.ts';
 import { canContinueLanguagePanel, canRetryLanguagePanel, createLanguagePanelPresenter, initialLanguagePanel, languagePanelNotice, type LanguagePanel } from './language-panel.ts';
 import './shell.css';
 import { ModelStep } from './model-panel.tsx';
+import { UsageButton } from './usage-panel.tsx';
 
 function useLanguageSelection() {
   const current = useRef<{
@@ -88,7 +89,7 @@ function LanguageStep({ language, complete, prior }: {
       )}
       <p className="boundary">{text('onboarding.language.systemDefault')}</p>
     </div>
-    <footer className="actions"><button type="button" id="continue" disabled={!canContinueLanguagePanel(view)}
+    <footer className="actions language-actions"><UsageButton locale={view.visible}/><button type="button" id="continue" disabled={!canContinueLanguagePanel(view)}
       onClick={() => continueIfReady(complete)}>{text('common.actions.continue')}</button></footer>
   </section>;
 }
