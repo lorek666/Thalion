@@ -6,7 +6,9 @@ use rmcp::transport::{
     streamable_http_client::{StreamableHttpClientTransport, StreamableHttpClientTransportConfig},
 };
 
-use crate::{DirectoryBinding, DirectoryPool, connected::DirectoryConnection};
+use crate::{
+    DirectoryBinding, DirectoryPool, calls::DEFAULT_CALL_TIMEOUT, connected::DirectoryConnection,
+};
 
 mod transport;
 use transport::DirectoryHttpClient;
@@ -56,7 +58,6 @@ fn safe_builder() -> ClientBuilder {
         .no_proxy()
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(5))
-        .read_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(10))
 }
 
@@ -69,20 +70,24 @@ fn create_pool(bindings: Vec<(DirectoryBinding, Url)>, https_only: bool) -> Opti
         }
         policies.push(policy);
     }
-    DirectoryPool::with_connector(policies, move |binding, snapshot| {
-        let url = endpoints.get(&binding.local_id).cloned();
-        Box::pin(async move {
-            let url = url?;
-            let client = safe_builder().https_only(https_only).build().ok()?;
-            let mut config = StreamableHttpClientTransportConfig::with_uri(url.as_str())
-                .max_concurrent_requests(1)
-                .reinit_on_expired_session(false);
-            config.retry_config = Arc::new(NeverRetry::default());
-            let adapter = DirectoryHttpClient::new(client, url, binding.frame_bytes);
-            let transport = StreamableHttpClientTransport::with_client(adapter, config);
-            DirectoryConnection::attach_transport(transport, binding, snapshot).await
-        })
-    })
+    DirectoryPool::with_connector(
+        policies,
+        Some(DEFAULT_CALL_TIMEOUT),
+        move |binding, snapshot| {
+            let url = endpoints.get(&binding.local_id).cloned();
+            Box::pin(async move {
+                let url = url?;
+                let client = safe_builder().https_only(https_only).build().ok()?;
+                let mut config = StreamableHttpClientTransportConfig::with_uri(url.as_str())
+                    .max_concurrent_requests(1)
+                    .reinit_on_expired_session(false);
+                config.retry_config = Arc::new(NeverRetry::default());
+                let adapter = DirectoryHttpClient::new(client, url, binding.frame_bytes);
+                let transport = StreamableHttpClientTransport::with_client(adapter, config);
+                DirectoryConnection::attach_transport(transport, binding, snapshot).await
+            })
+        },
+    )
 }
 
 #[cfg(test)]

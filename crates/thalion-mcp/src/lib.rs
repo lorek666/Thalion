@@ -3,6 +3,7 @@
 //! The application owns service selection, authentication and transport setup.
 //! A directory response contains display labels and conveys no tool permissions.
 
+mod calls;
 mod connected;
 mod http;
 mod pool;

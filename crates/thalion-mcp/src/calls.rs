@@ -14,6 +14,8 @@ use tokio::{
 
 use crate::connected::DirectoryConnection;
 
+pub(crate) const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
 type Outcome = Result<String, ToolErrorCode>;
 
 pub(super) struct Call {
@@ -122,7 +124,7 @@ fn project_result(result: CallToolResult) -> Outcome {
     Ok(text)
 }
 
-struct StdioTool {
+struct ServiceTool {
     label: String,
     remote_name: String,
     schema: Value,
@@ -136,7 +138,7 @@ pub(super) fn register(
     schema: Value,
     port: CallPort,
 ) -> Result<(), String> {
-    registry.register(Arc::new(StdioTool {
+    registry.register(Arc::new(ServiceTool {
         label,
         remote_name,
         schema,
@@ -145,7 +147,7 @@ pub(super) fn register(
 }
 
 #[async_trait]
-impl Tool for StdioTool {
+impl Tool for ServiceTool {
     fn name(&self) -> &str {
         &self.label
     }
