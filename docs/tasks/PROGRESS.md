@@ -8,7 +8,7 @@ M2：[桌面首步 #46](../../../evidence/m2-t01/solo-native-delivery/receipt.md
 
 **MCP 和评测库存。** [#63 MCP 只读目录](../../../evidence/m2-t07a-directory/receipt.md) 合并 `01a6a2a`，[#64 部分归档后撤销](../../../evidence/m2-eval-undo/receipt.md) 合并 `d470849`，两项 PR 与精确主线 CI 各 9/9。[#65 原生 stdio](../../../evidence/m2-t07b-stdio/receipt.md) 合并 `03ca749`，PR 与精确主线 CI 各 9/9，三平台各有七项原生进程回执。[#66 评测库存](M2-T08-eval.md) 合并 `9b747b9`，本机 `main` 同步。候选 CI 第二轮和[精确合并主线 CI 首轮](https://github.com/lorek666/Thalion/actions/runs/48835785315) 均 9/9，macOS 普通、强制各 52/52，Ubuntu、Windows 各 50/50，三平台安全各 3/3。五项固定回放一致，问候 649 input tokens。[#66 收据](../../../evidence/m2-t08-eval/receipt.md)
 
-**看板和诊断。** #58 草稿 `a54e8ca` 已修复历史库辅助文件问题。存储回归 94/94，整仓 Rust 664/664，普通及强压各 53/53。双语候选 `291db54` 在四个 macOS WebView 进程核对了空档与三类真实持久化汇总。#58 三平台 CI 待验，窗口候选仍在本机。诊断草稿 #67 当前头 `1951fbc` 将刷盘和清理移到后台，覆盖暂存后离页撤权，本机整仓 17/17。实体保存器和 Linux/Windows 导出待验。[T05 任务单](M2-T05-usage.md) · [T06 任务单](M2-T06-diagnostics.md)
+**看板和诊断。** #58 候选 CI 9/9，已合入 `d523069`，本机 `main` 已快进，主线 CI 待签收。#71 双语窗口基于同一合并提交，本机检查 17/17，四个 macOS WebView 进程核对空档和会话、任务、型号的实际持久化用量。#67 在 Ubuntu 虚拟机验证 Linux 卷判定，实际 ext4 通过，tmpfs 和 procfs 被拒绝。实际系统保存器与 Windows 导出待验。[T05 任务单](M2-T05-usage.md) · [T06 任务单](M2-T06-diagnostics.md)
 
 **MCP 公开目录缓存。** #68 修订候选 CI 9/9，合入 `f050416`，本机已同步。主线首轮两项 macOS 作业在零步骤时取消，仅补跑两项后 9/9。三个平台各核实四项缓存测试和八项原生进程回执。桌面入口、后台作业、私有账号分区、HTTP 和逐次调用待验。[#68 收据](../../../evidence/m2-t07c-directory-cache/receipt.md) · [T07c 任务单](M2-T07-mcp.md#m2-t07c公开服务目录缓存)
 

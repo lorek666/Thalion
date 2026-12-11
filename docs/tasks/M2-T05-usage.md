@@ -12,4 +12,5 @@
 
 - 用量读模型草稿 `a54e8ca` 已接入主线 `f050416` 并推送。已关闭的历史库原文件和字节保持一致。活动 WAL 可见已提交的 16 tokens，且隔离未提交的 99 tokens。辅助文件不完整或数据库正在打开和关闭时，窗口可以刷新重试。存储回归 94/94，冻结检查 17/17，Rust 664/664、前端 58/58，两模式 Eval 各 53/53、安全各 3/3。[修复回执](../../../evidence/m2-t05-usage-summary/passive-wal-followup.md) · [#58 草稿](https://github.com/lorek666/Thalion/pull/58) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48852744461)
 - 双语窗口本机候选 `291db54` 叠加在上述草稿上。冻结检查 17/17，Rust 664/664、前端 61/61。四个隔离的 macOS WebView 进程各从真实 Tauri 查询核对了空档与持久化的会话、任务、型号总量，覆盖英语、简体中文、仅对话及部分撤销。控制器回归验证分页、过期回执与刷新。[原生回执](../../../evidence/m2-t05-usage-window/wal-window-organizer.log)
-- 后端候选和合并主线的三平台 CI、窗口 PR、窗口跨平台验收均待完成。
+- 后端最终头 `fcb67d5` 的三平台 CI 首轮 9/9，Windows 已通过历史 SQLite 锁和辅助文件复验。产品树以同样的内容合并为 `d5230696eeeebf661092128334e8c6ff5ce6ce47`，本机 `main` 已同步。[#58](https://github.com/lorek666/Thalion/pull/58) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48855313097) · [主线 CI](https://github.com/lorek666/Thalion/actions/runs/48859016073)
+- 窗口以 `d523069` 为基线，草稿头 `7f2df49` 在本机 17 项检查与四个原生 WebView 场景均通过。窗口与后端的托管验收目前分别核对。[#71](https://github.com/lorek666/Thalion/pull/71) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48859959788) · [本机原生回执](../../../evidence/m2-t05-usage-window/merged-backend-native-usage.log)

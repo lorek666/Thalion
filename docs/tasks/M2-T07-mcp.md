@@ -61,3 +61,7 @@
 - [ ] 候选和精确主线的三平台 CI、专项回执和清理。
 
 桌面调用确认及副作用文案、可按需下发的模型工具目录、Streamable HTTP、OAuth 和私有缓存仍在后续小项。原生专项见[本机进程验收](../../../evidence/m2-t07d-stdio-call/cancel-timeout-green.log)。
+
+**候选。** #70 头 `fde1e3f` 完成 17 项本机检查、653 项 Rust 测试、57 项前端测试和 10 项原生 stdio 回执。普通和强制压缩各 52/52，安全各 3/3。[草稿 PR](https://github.com/lorek666/Thalion/pull/70) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48858565325)
+
+**T07b 夹具复验。** #69 上一头三平台 Rust 均通过。macOS Eval 第一次在启动前被取消，单补后整套 9/9。已正常同步 #58 合并后的主线，当前草稿头 `ac9b51a` 的增量只涉及进程测试夹具。[草稿 PR](https://github.com/lorek666/Thalion/pull/69) · [最新候选 CI](https://github.com/lorek666/Thalion/actions/runs/48860696721)
