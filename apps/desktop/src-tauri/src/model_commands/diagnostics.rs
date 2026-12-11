@@ -92,15 +92,46 @@ pub(crate) struct ProbePicker(std::sync::atomic::AtomicUsize);
 
 #[cfg(feature = "native-smoke")]
 impl ProbePicker {
-    fn choose(&self, directory: &std::path::Path) -> Result<Option<PathBuf>, ExportReply> {
+    fn choose(
+        &self,
+        parent: WebviewWindow,
+        page: NonZeroU32,
+        directory: &std::path::Path,
+        send: oneshot::Sender<Result<Option<PathBuf>, ExportReply>>,
+    ) {
         use std::sync::atomic::Ordering;
+        use std::time::Duration;
 
-        match self.0.fetch_add(1, Ordering::Relaxed) {
-            0 => Ok(None),
-            1 => Ok(Some(directory.join("occupied.zip"))),
-            2 => Ok(Some(directory.join("thalion-diagnostics.zip"))),
+        let result = match self.0.fetch_add(1, Ordering::Relaxed) {
+            0 => {
+                if parent
+                    .eval("window.diagnosticsPickerWaiting = true")
+                    .is_err()
+                {
+                    let _ = send.send(Err(DiagnosticExportError::Unavailable.into()));
+                    return;
+                }
+                let destination = directory.join("revoked.zip");
+                tauri::async_runtime::spawn(async move {
+                    let replacement = tokio::time::timeout(Duration::from_secs(8), async {
+                        while !current_page(&parent).is_some_and(|now| now != page) {
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                        }
+                    })
+                    .await;
+                    let result = replacement
+                        .map(|()| Some(destination))
+                        .map_err(|_| ExportReply::Unknown);
+                    let _ = send.send(result);
+                });
+                return;
+            }
+            1 => Ok(None),
+            2 => Ok(Some(directory.join("occupied.zip"))),
+            3 => Ok(Some(directory.join("thalion-diagnostics.zip"))),
             _ => Err(DiagnosticExportError::Unavailable.into()),
-        }
+        };
+        let _ = send.send(result);
     }
 }
 
@@ -158,7 +189,7 @@ async fn select_destination(
             };
             #[cfg(feature = "native-smoke")]
             if let Some(picker) = parent.try_state::<ProbePicker>() {
-                let _ = send.send(picker.choose(directory));
+                picker.choose(parent.clone(), binding.page, directory, send);
                 return;
             }
             parent
@@ -190,11 +221,11 @@ pub(crate) async fn export_diagnostics(window: WebviewWindow) -> ExportReply {
     let Some(host) = window.try_state::<ModelHost>() else {
         return DiagnosticExportError::Unavailable.into();
     };
-    let Ok(_picker) = host.diagnostic_picker.try_lock() else {
-        return ExportReply::Busy;
-    };
     let Some(page) = current_page(&window) else {
         return DiagnosticExportError::Changed.into();
+    };
+    let Ok(_picker) = host.diagnostic_picker.try_lock() else {
+        return ExportReply::Busy;
     };
     let binding = {
         let state = host.state.lock().await;

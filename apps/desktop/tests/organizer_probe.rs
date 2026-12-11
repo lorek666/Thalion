@@ -154,6 +154,7 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
     let checkpoints: &[&str] = if diagnostics {
         &[
             "before-export",
+            "export-revoked",
             "export-cancelled",
             "export-occupied",
             "export-saved",

@@ -83,6 +83,27 @@ async function runOrganizer(port, phase) {
       await open();
       const first = location.hash;
       await checkpoint('before-export');
+      const exportDiagnostics = () => window.__TAURI_INTERNALS__.invoke('export_diagnostics');
+      const delayed = exportDiagnostics();
+      await wait('organizer-diagnostics-picker', () => window.diagnosticsPickerWaiting === true);
+      if ((await exportDiagnostics()).kind !== 'busy') {
+        window.organizerStatus = 'organizer-diagnostics-concurrent';
+        throw Error();
+      }
+      await close();
+      const outside = await exportDiagnostics();
+      if (outside.kind !== 'not_saved' || outside.reason !== 'changed') {
+        window.organizerStatus = 'organizer-diagnostics-outside';
+        throw Error();
+      }
+      await open();
+      const revoked = await delayed;
+      if (location.hash === first || revoked.kind !== 'not_saved' || revoked.reason !== 'changed' ||
+          get('diagnostics-status').textContent !== '') {
+        window.organizerStatus = 'organizer-diagnostics-revocation';
+        throw Error();
+      }
+      await checkpoint('export-revoked');
       await receipt('cancel', zh ? '已取消导出。' : 'Export canceled.');
       await checkpoint('export-cancelled');
       await close();

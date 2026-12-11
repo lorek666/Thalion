@@ -80,7 +80,8 @@ def run(binary, language):
         finally:
             server.shutdown()
             serving.join()
-    print(f"Native diagnostics: {language}: cancel left no file, occupied bytes preserved, one validated ZIP.")
+    print(f"Native diagnostics: {language}: concurrent export refused, late selection revoked, "
+          "cancel left no file, occupied bytes preserved, one validated ZIP.")
     return archive
 
 
