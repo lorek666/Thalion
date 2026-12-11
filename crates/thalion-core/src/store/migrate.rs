@@ -85,7 +85,7 @@ pub(crate) fn migrate_to(conn: &mut Connection, target: u32) -> Result<(), Store
     Ok(())
 }
 
-fn check_current_version(conn: &Connection, target: u32) -> Result<u32, StoreError> {
+pub(super) fn check_current_version(conn: &Connection, target: u32) -> Result<u32, StoreError> {
     let version: i64 = conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
         [],

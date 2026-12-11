@@ -9,6 +9,8 @@ use crate::store::UsageFilter;
 use crate::store::test_support::{SESSION, TASK, WORKSPACE, meta};
 use crate::telemetry::TraceStatus;
 
+mod dashboard;
+
 fn observed(
     index: u32,
     session_id: &str,

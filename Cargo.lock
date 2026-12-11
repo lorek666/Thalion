@@ -5043,6 +5043,7 @@ dependencies = [
  "rmcp",
  "serde_json",
  "tempfile",
+ "thalion-core",
  "tokio",
  "tracing",
 ]

@@ -5,6 +5,7 @@ mod model_editor;
 
 use tauri::{Manager, State, Url};
 use thalion_core::store::{LanguagePreferences, SavedLanguage, StoreError, UiLanguage};
+use thalion_core::store::{UsageAxis, UsageGroupKey, UsagePage, read_usage_page};
 
 struct LanguageHome(PathBuf);
 const STORAGE_UNAVAILABLE: &str = "language-storage-unavailable";
@@ -69,6 +70,20 @@ async fn set_ui_language(
     .await
 }
 
+#[tauri::command]
+async fn read_usage_dashboard(
+    home: State<'_, LanguageHome>,
+    axis: UsageAxis,
+    after: Option<UsageGroupKey>,
+) -> Result<UsagePage, &'static str> {
+    const UNAVAILABLE: &str = "usage-unavailable";
+    let path = home.absolute_path().map_err(|_| UNAVAILABLE)?;
+    tauri::async_runtime::spawn_blocking(move || read_usage_page(&path, axis, after.as_ref()))
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE)
+}
+
 /// Build the native host with typed onboarding commands and a host-owned data directory.
 pub fn desktop_builder(home: PathBuf) -> tauri::Builder<tauri::Wry> {
     build_host(home, model_commands::folder::DirectorySource::System)
@@ -123,6 +138,7 @@ fn build_host(
             system_ui_language,
             read_ui_language,
             set_ui_language,
+            read_usage_dashboard,
             model_commands::open_model_setup,
             model_commands::invalidate_model_work,
             model_commands::close_model_setup,

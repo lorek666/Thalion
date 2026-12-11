@@ -22,6 +22,28 @@ BASH = os.environ.get("EVAL_BASH") or (
 
 
 class CheckScripts(unittest.TestCase):
+    def test_usage_dashboard_requires_partial_coverage_actual_zero_and_separate_estimates(self):
+        task = "z06-usage-dashboard"
+        common = {"type": "usage_recorded", "session_id": "s", "task_id": "t", "provider": "mock", "model": "mock"}
+        self.events({**common, "step": 1, "input": 37, "cached_input": 0, "estimated_input": 70},
+                    {"type": "tool_finished", "tool_call_id": "usage-list", "is_error": False},
+                    {**common, "step": 2, "output": 2, "estimated_input": 91})
+        keys = [{"by":"session","session":"s"}, {"by":"task","session":"s","task":"t"},
+                {"by":"model","provider":"mock","model":"mock"}]
+        counts = {"input":{"tokens":"37","reports":1}, "cached_input":{"tokens":"0","reports":1},
+                  "output":{"tokens":"2","reports":1}}
+        group = {"calls":2, "actual":counts, "estimated_input":{"tokens":"161","reports":2}, "cache_hit":None}
+        document = {key["by"]: {"next":None, "groups":[{**group, "key":key}]} for key in keys}
+        row = document["task"]["groups"][0]
+        path = self.output / "usage_summary.json"
+        path.write_text(json.dumps(document))
+        self.check(task, True)
+        for patch in ({"calls":3}, {"estimated_input":None}, {"actual":{"input":{"tokens":"198","reports":2}}},
+                      {"cache_hit":{"fraction":0,"reports":2}}, {"key":{"by":"task","session":"other","task":"t"}}):
+            broken = {**document, "task":{"next":None, "groups":[{**row, **patch}]}}
+            path.write_text(json.dumps(broken))
+            self.check(task, False)
+
     def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
         task = "f06-refuse-sort"
         names = ("a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt")

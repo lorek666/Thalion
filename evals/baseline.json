@@ -54,7 +54,8 @@
     "z02-parallel-read-order",
     "z03-parallel-read-missing",
     "z04-read-two-pages",
-    "z05-read-after-edit"
+    "z05-read-after-edit",
+    "z06-usage-dashboard"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

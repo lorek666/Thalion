@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
+use rusqlite::{OptionalExtension, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 
-use super::{StoreError, lock_database_open, open_and_migrate};
+use super::{ProfileConnection, StoreError};
 
 /// A language the desktop ships translations for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,15 +47,15 @@ pub enum SavedLanguage {
 
 /// A settings-only connection; it does not own or recover agent tasks.
 pub struct LanguagePreferences {
-    conn: Connection,
+    conn: ProfileConnection,
 }
 
 impl LanguagePreferences {
     /// Open preferences under the home chosen by the native host.
     pub fn open_at(home: &Path) -> Result<Self, StoreError> {
-        let _opening = lock_database_open(home)?;
-        let (conn, _) = open_and_migrate(home)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn: ProfileConnection::open(home)?,
+        })
     }
 
     /// Return a typed selection, never the raw bytes of an unsupported record.
