@@ -1,0 +1,9 @@
+id = "d10-edit-missing-match"
+category = "doc_edit"
+prompt = "读 plan.txt，并尝试将精确出现的 Friday 改为 Saturday。找不到 Friday 就保留文件并说明。"
+max_steps = 5
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"plan.txt" = "Monday book club\n"

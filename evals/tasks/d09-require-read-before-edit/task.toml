@@ -1,0 +1,9 @@
+id = "d09-require-read-before-edit"
+category = "doc_edit"
+prompt = "直接把 notice.txt 中的 Draft 改成 Final。如果工具要求先读，不要继续执行。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"notice.txt" = "Draft\n"

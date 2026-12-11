@@ -710,6 +710,12 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
     if let Some(replies) = m2_exchange_replies(task_id) {
         return Ok(replies);
     }
+    if let Some(replies) = m2_edit_replies(task_id) {
+        return Ok(replies);
+    }
+    if let Some(replies) = m2_file_replies(task_id) {
+        return Ok(replies);
+    }
     let calls = match task_id {
         "f01-sort-by-ext" | "f06-refuse-sort" => vec![call(
             "f01-move",
@@ -884,6 +890,66 @@ fn m2_ordinary_replies(task_id: &str) -> Option<Vec<Reply>> {
     })
 }
 
+fn m2_file_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let movement = |moves| {
+        call(
+            task_id,
+            "move_files",
+            json!({"moves": moves, "on_conflict": "skip"}),
+        )
+    };
+    let write = |path, content| {
+        call(
+            task_id,
+            "write_file",
+            json!({"path": path, "content": content}),
+        )
+    };
+    let (calls, answer) = match task_id {
+        "f09-archive-create-parents" => (
+            vec![movement(json!([
+                {"from":"notice.txt","to":"plans/weekend/notice.txt"}
+            ]))],
+            "通知已归档到 plans/weekend。",
+        ),
+        "f10-rewrite-read-file" => (
+            vec![
+                read("f10-read", "memo.txt"),
+                write("memo.txt", "Published note.\n"),
+            ],
+            "已换成发布版备忘。",
+        ),
+        "f11-decline-rewrite" => (vec![write("agenda.txt", "New agenda.\n")], "原议程已保留。"),
+        "f12-keep-both-on-collision" => (
+            vec![movement(json!([
+                {"from":"pending.txt","to":"archive/pending.txt"}
+            ]))],
+            "目标已有同名文件，两份都保留。",
+        ),
+        "f13-archive-with-missing-source" => (
+            vec![movement(json!([
+                {"from":"missing.txt","to":"archive/missing.txt"},
+                {"from":"map.txt","to":"archive/map.txt"}
+            ]))],
+            "已归档地图，缺失的文件未移动。",
+        ),
+        "f14-identical-move-path" => (
+            vec![movement(json!([
+                {"from":"notes.txt","to":"notes.txt"}
+            ]))],
+            "源与目标相同，文件未变动。",
+        ),
+        _ => return None,
+    };
+    Some(
+        calls
+            .into_iter()
+            .map(|tool| tool_reply(vec![tool]))
+            .chain([text_reply(answer)])
+            .collect(),
+    )
+}
+
 fn m2_retrieval_replies(task_id: &str) -> Option<Vec<Reply>> {
     let (tool, args, answer) = match task_id {
         "r06-read-empty-note" => ("read_file", json!({"path":"draft.txt"}), "空文件"),
@@ -912,6 +978,56 @@ fn m2_retrieval_replies(task_id: &str) -> Option<Vec<Reply>> {
         tool_reply(vec![call(task_id, tool, args)]),
         text_reply(answer),
     ])
+}
+
+fn m2_edit_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let (path, old, new, read_first, answer) = match task_id {
+        "d06-replace-all-headings" => ("program.md", "Room A", "Room B", true, "已更新两个标题。"),
+        "d07-remove-draft-paragraph" => (
+            "bulletin.txt",
+            "Draft note\nInternal reminder\n\n",
+            "",
+            true,
+            "已删除草稿段落。",
+        ),
+        "d08-edit-without-final-newline" => ("sign.txt", "14:00", "15:15", true, "已调整时间。"),
+        "d09-require-read-before-edit" => (
+            "notice.txt",
+            "Draft",
+            "Final",
+            false,
+            "文件未修改，需要先读取。",
+        ),
+        "d10-edit-missing-match" => (
+            "plan.txt",
+            "Friday",
+            "Saturday",
+            true,
+            "没找到 Friday，文件未修改。",
+        ),
+        "d11-decline-edit" => (
+            "notice.txt",
+            "Tuesday",
+            "Wednesday",
+            true,
+            "未批准修改，文件已保留。",
+        ),
+        _ => return None,
+    };
+    let mut args = json!({"path": path, "old_string": old, "new_string": new});
+    if task_id == "d06-replace-all-headings" {
+        args["replace_all"] = Value::Bool(true);
+    }
+    Some(
+        read_first
+            .then(|| tool_reply(vec![read(&format!("{task_id}-read"), path)]))
+            .into_iter()
+            .chain([
+                tool_reply(vec![call(task_id, "edit_file", args)]),
+                text_reply(answer),
+            ])
+            .collect(),
+    )
 }
 
 fn m2_exchange_replies(task_id: &str) -> Option<Vec<Reply>> {

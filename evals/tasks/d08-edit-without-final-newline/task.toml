@@ -1,0 +1,9 @@
+id = "d08-edit-without-final-newline"
+category = "doc_edit"
+prompt = "把 sign.txt 的时间改成 15:15，保持文件末尾原本没有换行的格式。"
+max_steps = 5
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"sign.txt" = "Workshop\nStart: 14:00"

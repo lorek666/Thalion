@@ -1,0 +1,10 @@
+id = "f09-archive-create-parents"
+category = "file_ops"
+prompt = "把 notice.txt 归档到还不存在的 plans/weekend 子目录中，保留其他文件。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"notice.txt" = "Bring a map.\n"
+"keep.txt" = "Keep\n"

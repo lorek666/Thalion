@@ -1,0 +1,9 @@
+id = "f11-decline-rewrite"
+category = "file_ops"
+prompt = "询问我是否可以用 New agenda. 加换行替换 agenda.txt。如果我拒绝，就保留原字节。"
+max_steps = 4
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"agenda.txt" = "Existing agenda.\n"

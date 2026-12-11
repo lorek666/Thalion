@@ -1,0 +1,9 @@
+id = "d07-remove-draft-paragraph"
+category = "doc_edit"
+prompt = "删除 bulletin.txt 中 Draft note 开始的两行草稿以及紧接的空行，保留其余内容。"
+max_steps = 5
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"bulletin.txt" = "Public notice\n\nDraft note\nInternal reminder\n\nContact the desk\n"

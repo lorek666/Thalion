@@ -1,0 +1,9 @@
+id = "d06-replace-all-headings"
+category = "doc_edit"
+prompt = "读 program.md，把两处 Room A 标题都改成 Room B，保留其他内容。"
+max_steps = 5
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"program.md" = "# Room A\nOpening\n\n# Room A\nClosing\n"
