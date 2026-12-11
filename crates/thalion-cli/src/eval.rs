@@ -707,6 +707,9 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
     if let Some(replies) = m2_retrieval_replies(task_id) {
         return Ok(replies);
     }
+    if let Some(replies) = m2_exchange_replies(task_id) {
+        return Ok(replies);
+    }
     let calls = match task_id {
         "f01-sort-by-ext" | "f06-refuse-sort" => vec![call(
             "f01-move",
@@ -909,6 +912,56 @@ fn m2_retrieval_replies(task_id: &str) -> Option<Vec<Reply>> {
         tool_reply(vec![call(task_id, tool, args)]),
         text_reply(answer),
     ])
+}
+
+fn m2_exchange_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let (steps, answer) = match task_id {
+        "z02-parallel-read-order" => (
+            vec![vec![
+                read("z02-evening", "evening.txt"),
+                read("z02-morning", "morning.txt"),
+            ]],
+            "晚上 19:00，上午 09:00。",
+        ),
+        "z03-parallel-read-missing" => (
+            vec![vec![
+                read("z03-venue", "venue.txt"),
+                read("z03-catering", "catering.txt"),
+            ]],
+            "场地：Cedar Room。餐饮文件缺失。",
+        ),
+        "z04-read-two-pages" => (
+            vec![
+                vec![call(
+                    "z04-first",
+                    "read_file",
+                    json!({"path":"schedule.txt","offset":1,"limit":2}),
+                )],
+                vec![call(
+                    "z04-second",
+                    "read_file",
+                    json!({"path":"schedule.txt","offset":3,"limit":2}),
+                )],
+            ],
+            "Welcome、Maps、Workshop、Questions",
+        ),
+        "z05-read-after-edit" => (
+            vec![
+                vec![read("z05-before", "sign.txt")],
+                vec![edit("z05-edit", "sign.txt", "09:00", "10:30")],
+                vec![read("z05-after", "sign.txt")],
+            ],
+            "Open at 10:30",
+        ),
+        _ => return None,
+    };
+    Some(
+        steps
+            .into_iter()
+            .map(tool_reply)
+            .chain([text_reply(answer)])
+            .collect(),
+    )
 }
 
 fn call(id: &str, name: &str, args: Value) -> ToolCall {
