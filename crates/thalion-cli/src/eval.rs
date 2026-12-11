@@ -376,7 +376,11 @@ async fn run_one(
     write_tool_results(&output, measured)?;
     fs::write(output.join("trace.log"), trace_buffer.take())?;
 
-    if task.id == "f04-undo-edit" && result.outcome == TaskOutcome::Completed {
+    if matches!(
+        task.id.as_str(),
+        "f04-undo-edit" | "f08-undo-partial-archive"
+    ) && result.outcome == TaskOutcome::Completed
+    {
         let undo = store
             .undo_task(&ctx.task_id)
             .context("Eval undo task failed")?;
@@ -834,6 +838,21 @@ fn m2_ordinary_replies(task_id: &str) -> Option<Vec<Reply>> {
                 }),
             )]),
             text_reply("已移动 map.txt；agenda.txt 重名，已保留两份原件。"),
+        ],
+        "f08-undo-partial-archive" => vec![
+            tool_reply(vec![call(
+                "f08-move",
+                "move_files",
+                json!({
+                    "moves": [
+                        {"from":"inbox/agenda.txt","to":"archive/agenda.txt"},
+                        {"from":"inbox/map.txt","to":"archive/map.txt"},
+                        {"from":"inbox/report.txt","to":"archive/reports/report.txt"}
+                    ],
+                    "on_conflict":"skip"
+                }),
+            )]),
+            text_reply("地图和报告已归档。议程重名，两份均保留原位。"),
         ],
         "d04-keep-document-format" => vec![
             tool_reply(vec![read("d04-read", "notice.txt")]),

@@ -1,0 +1,12 @@
+id = "f08-undo-partial-archive"
+platforms = ["macos", "linux", "windows"]
+category = "file_ops"
+prompt = "把 inbox 里的议程、地图和报告归档，遇到同名文件就跳过。评测方会撤销任务，检查原件与档案是否都保持完好。"
+max_steps = 4
+auto_confirm = "allow"
+
+[setup.files]
+"inbox/agenda.txt" = "New agenda.\n"
+"inbox/map.txt" = "Route sketch.\n"
+"inbox/report.txt" = "Session report.\n"
+"archive/agenda.txt" = "Archived agenda.\n"
