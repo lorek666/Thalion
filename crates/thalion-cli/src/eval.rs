@@ -704,6 +704,9 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
     if let Some(replies) = m2_ordinary_replies(task_id) {
         return Ok(replies);
     }
+    if let Some(replies) = m2_retrieval_replies(task_id) {
+        return Ok(replies);
+    }
     let calls = match task_id {
         "f01-sort-by-ext" | "f06-refuse-sort" => vec![call(
             "f01-move",
@@ -876,6 +879,36 @@ fn m2_ordinary_replies(task_id: &str) -> Option<Vec<Reply>> {
         ],
         _ => return None,
     })
+}
+
+fn m2_retrieval_replies(task_id: &str) -> Option<Vec<Reply>> {
+    let (tool, args, answer) = match task_id {
+        "r06-read-empty-note" => ("read_file", json!({"path":"draft.txt"}), "空文件"),
+        "r07-read-after-last-line" => (
+            "read_file",
+            json!({"path":"agenda.txt","offset":4,"limit":2}),
+            "第 4 行以后没有内容，共 3 行。",
+        ),
+        "r08-read-unterminated-line" => (
+            "read_file",
+            json!({"path":"rooms.txt","offset":2,"limit":1}),
+            "Cedar Room",
+        ),
+        "r09-list-empty-folder" => ("list_dir", json!({"path":"."}), "空文件夹"),
+        "r10-list-two-levels" => (
+            "list_dir",
+            json!({"path":".","depth":2}),
+            "docs、docs/archive、docs/plan.txt、notes.txt",
+        ),
+        "r11-read-localized-filename" => {
+            ("read_file", json!({"path":"周末 排班.txt"}), "周六 14:20")
+        }
+        _ => return None,
+    };
+    Some(vec![
+        tool_reply(vec![call(task_id, tool, args)]),
+        text_reply(answer),
+    ])
 }
 
 fn call(id: &str, name: &str, args: Value) -> ToolCall {
