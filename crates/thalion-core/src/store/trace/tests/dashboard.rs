@@ -2,7 +2,6 @@ use super::*;
 use crate::store::{UsageAxis, UsageGroupKey};
 use serde_json::{Value, json};
 
-// The macOS temp root may be an alias. Pass only the physical fixture path to the read-only store.
 fn physical_fixture_root(temp: &tempfile::TempDir) -> std::path::PathBuf {
     dunce::canonicalize(temp.path()).unwrap()
 }
@@ -373,6 +372,37 @@ fn cold_usage_reader_treats_uri_punctuation_in_the_profile_as_path_bytes() {
     let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
     assert_eq!(page.groups[0].actual["input"].tokens, 22);
     assert!(before == fixture_inventory(&home));
+}
+
+#[cfg(unix)]
+#[test]
+fn usage_reader_resolves_the_host_profile_root_for_live_and_cold_snapshots() {
+    let temp = tempdir().unwrap();
+    let root = physical_fixture_root(&temp);
+    let profile = root.join("physical");
+    let alias = root.join("alias");
+    std::fs::create_dir(&profile).unwrap();
+    std::os::unix::fs::symlink(&profile, &alias).unwrap();
+    let mut writer = Store::open_at(profile.join("data")).unwrap();
+    append_fixture_usage(&mut writer, 326, 26);
+    let home = alias.join("data");
+
+    let live = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
+    assert_eq!(live.groups[0].actual["input"].tokens, 26);
+    drop(writer);
+    let before = fixture_inventory(&home);
+    let cold = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
+    assert_eq!(cold.groups[0].actual["input"].tokens, 26);
+    assert_eq!(before, fixture_inventory(&home));
+
+    let database = profile.join("data").join(crate::store::DATABASE_FILE);
+    let moved_database = database.with_extension("fixture");
+    std::fs::rename(&database, &moved_database).unwrap();
+    std::os::unix::fs::symlink(&moved_database, &database).unwrap();
+    assert!(matches!(
+        crate::store::read_usage_page(&home, UsageAxis::Session, None),
+        Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput
+    ));
 }
 
 #[test]
