@@ -66,7 +66,9 @@
 
 **T07b 夹具复验。** #69 上一头三平台 Rust 均通过。macOS Eval 第一次在启动前被取消，单补后整套 9/9。已正常同步 #58 合并后的主线，当前草稿头 `ac9b51a` 的增量只涉及进程测试夹具。[草稿 PR](https://github.com/lorek666/Thalion/pull/69) · [最新候选 CI](https://github.com/lorek666/Thalion/actions/runs/48860696721)
 
-**T07b 夹具已合并。** `ac9b51a` 的候选 CI 9/9，合入 `bcc2a96`，本机主线已同步。合并提交的 CI 尚在运行。逐次调用 #70 已同步这一基线并通过本机冻结检查。[主线 CI](https://github.com/lorek666/Thalion/actions/runs/48865563652) · [#70 更新后的 CI](https://github.com/lorek666/Thalion/actions/runs/48866541046)
+**T07b 夹具已验收。** `ac9b51a` 的候选 CI 9/9，合入 `bcc2a96`。主线前两轮的 macOS Eval 均在零步骤时取消，单项补跑后第三轮 9/9。三个平台各取八条真实进程回执。[主线 CI](https://github.com/lorek666/Thalion/actions/runs/48865563652/attempts/3) · [收据](../../../evidence/m2-t07-stdio-fixture/receipt.md)
+
+**T07d 基线复验。** #70 的 `f4e3514` 在 Ubuntu 初始化容器时遇到 Docker Hub 504 和 500，仅补跑该项后第二轮 9/9。看板合并后将主线 `00633bb` 正常并入候选，本机冻结验收 17/17，更新头 `15dae13`。[新候选 CI](https://github.com/lorek666/Thalion/actions/runs/48872772723)
 
 ## M2-T07e Streamable HTTP 公开目录
 
@@ -77,12 +79,15 @@
 
 **候选。** [#72](https://github.com/lorek666/Thalion/pull/72) 头 `40d83be69627eb6b6dc2287c713041493de4aca9`。关闭握手的回归在修复前超时，释放 watch 读锁后约 0.10 秒通过。本机 HTTP 6/6、TLS 回环 3/3、冻结整仓 17/17。Rust 670/670，前端 58/58，普通与强制压缩 Eval 各 53/53，安全各 3/3。[关闭失败回执](../../../evidence/m2-t07e-http-directory/http-close-red.log) · [修复验收](../../../evidence/m2-t07e-http-directory/http-close-green.log) · [冻结整仓](../../../evidence/m2-t07e-http-directory/close-reviewed-exits.txt) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48869444714)
 
+初始候选 CI 首轮 9/9。正常并入主线 `00633bb` 后，本机冻结检查仍为 17/17，更新头 `5810e46`。[新候选 CI](https://github.com/lorek666/Thalion/actions/runs/48873519334)
+
 ## M2-T07f Streamable HTTP 逐次调用
 
 基于 T07d 和 T07e。宿主只能把本机登记、实时发现的 HTTPS 工具连到同一条服务连接。使用宿主维护的无文件路径、命令和任意 URL 的参数契约。`PermissionService` 逐次审批，工具输出沿用 stdio 的文本投影和通用结果管理。
 
 - [x] 本机回环核对未批准、拒绝、无效参数、已关闭连接均没有发出工具请求。成功调用只发一次，响应只留下文本。
 - [x] 本机回环核对超时和取消会关闭当前连接。回环服务各收到一次请求，目录随连接失效。[HTTP 专项 8/8](../../../evidence/m2-t07f-http-call/approval-and-interruption-final.log)
-- [ ] 候选冻结整仓、依赖合并后的产品基线、候选和精确主线三平台证据。
+- [x] 本机候选 `f5618de` 冻结整仓 17/17，Rust 672/672，普通及强制压缩 Eval 各 53/53，安全各 3/3。[冻结检查](../../../evidence/m2-t07f-http-call/public-call-exits.txt)
+- [ ] 绑定依赖合并后的产品基线，补候选及精确主线的三平台证据。
 
 桌面调用、后台目录刷新、OAuth 和账号分区单独验收。
