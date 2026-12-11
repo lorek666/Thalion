@@ -3,10 +3,12 @@ use std::{fs, path::Path};
 use cap_std::fs::Dir;
 use nix::sys::{
     stat::{fstat, major, minor},
-    statfs::{EXT4_SUPER_MAGIC, SYSFS_MAGIC, XFS_SUPER_MAGIC, fstatfs},
+    statfs::{EXT4_SUPER_MAGIC, FsType, SYSFS_MAGIC, fstatfs},
     statvfs::FsFlags,
 };
 use thalion_core::diagnostics::DiagnosticError;
+
+const XFS_SUPER_MAGIC: FsType = FsType(0x5846_5342);
 
 pub(super) fn require_local_volume(dir: &Dir) -> Result<(), DiagnosticError> {
     let filesystem = fstatfs(dir).map_err(|_| DiagnosticError::InvalidDestination)?;
