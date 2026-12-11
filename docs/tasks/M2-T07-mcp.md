@@ -50,3 +50,14 @@
 **macOS 夹具复验。** 首轮托管 8/9。四项核心测试向 SQLite 传入含 `/var` 别名的临时目录，`SQLITE_OPEN_NOFOLLOW` 返回 1550。头 `8ed825f5035ac8448e8d41156ede68b7bdc34b01` 统一解析四个自建夹具的物理目录。带合成目录别名时本机专项 4/4，冻结整仓 17/17。[首轮失败](../../../evidence/m2-t07c-directory-cache/ci-48841024837-macos-failures.log) · [本机复验](../../../evidence/m2-t07c-directory-cache/temp-alias-green2.log) · [新头 CI](https://github.com/lorek666/Thalion/actions/runs/48847160727)
 
 **合并复验。** 修订候选 CI 9/9，已合入 `f05041663f450acafcf7c241d5677692cf92a4ed`，本机主线已快进。主线首轮 7/9，macOS Rust 和 Eval 在零步骤时取消。仅补跑这两项后第二轮 9/9。三平台各有四项缓存测试与八项原生进程回执。[主线第二轮](https://github.com/lorek666/Thalion/actions/runs/48849789175/attempts/2) · [#68 收据](../../../evidence/m2-t07c-directory-cache/receipt.md)
+
+## M2-T07d：原生 stdio 逐次调用
+
+按 [MCP 规格](../spec/mcp.md) 和 [ADR 0003 / 0005 / 0006](../adr/0001-0008.md)，已批准的本机服务经实时发现后，宿主可以为无路径、命令和任意 URL 入参的已知工具登记本地 schema。执行入口沿用现有工具注册表和 `PermissionService`。一次批准绑定原调用及其摘要，工具绑定发现它的那条连接。保留结果文本并沿用普通工具结果分级。
+
+- [x] 核对本机合成服务实际收到的调用。对端即使标记 `readOnlyHint`，首次仍须批准，拒绝与无效参数均无调用。选择会话级批准时也仅消耗一次。
+- [x] 确认输出含受控文本，协议 metadata 和结构化数据不经这一接口传入会话。
+- [x] 本机原生进程超时和取消后都从进程表消失。旧窗口的注册无法把操作发到新进程。
+- [ ] 候选和精确主线的三平台 CI、专项回执和清理。
+
+桌面调用确认及副作用文案、可按需下发的模型工具目录、Streamable HTTP、OAuth 和私有缓存仍在后续小项。原生专项见[本机进程验收](../../../evidence/m2-t07d-stdio-call/cancel-timeout-green.log)。
