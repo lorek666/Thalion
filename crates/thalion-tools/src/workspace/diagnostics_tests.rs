@@ -75,3 +75,42 @@ fn diagnostic_save_does_not_publish_to_a_replaced_working_directory() {
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
 }
+
+#[test]
+fn diagnostics_preflight_checks_the_new_leaf_without_building_an_archive() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let home = root.join("profile");
+    let folder = root.join("working");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let workspace = SelectedWorkspace::select(&home, &folder).unwrap();
+    let file = folder.join("existing.zip");
+    let directory = folder.join("directory.zip");
+    let alias = folder.join("alias.zip");
+    let vacant = folder.join("vacant.zip");
+    fs::write(&file, b"keep the existing file").unwrap();
+    fs::create_dir(&directory).unwrap();
+    std::os::unix::fs::symlink(&vacant, &alias).unwrap();
+
+    for destination in [&file, &directory, &alias] {
+        assert_eq!(
+            workspace.validate_diagnostics_destination(destination),
+            Err(DiagnosticError::DestinationExists)
+        );
+    }
+    assert_eq!(workspace.validate_diagnostics_destination(&vacant), Ok(()));
+    assert_eq!(fs::read(&file).unwrap(), b"keep the existing file");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+
+    let archive = DiagnosticArchive::build(DiagnosticSnapshot::default()).unwrap();
+    assert_eq!(
+        workspace.save_diagnostics(&archive, &vacant, || {
+            fs::write(&vacant, b"appeared after preflight").unwrap();
+            true
+        }),
+        Err(DiagnosticError::DestinationExists)
+    );
+    assert_eq!(fs::read(&vacant).unwrap(), b"appeared after preflight");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 4);
+}

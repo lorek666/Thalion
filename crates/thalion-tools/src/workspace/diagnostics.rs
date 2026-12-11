@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, path::Path};
+use std::{ffi::OsStr, io, path::Path};
 
 use cap_fs_ext::MetadataExt;
 use cap_std::fs::Dir;
@@ -10,9 +10,14 @@ use thalion_core::{
 use super::{SelectedWorkspace, same_directory};
 
 impl SelectedWorkspace {
-    /// Check that the native picker returned a direct child of the still-bound local workspace.
+    /// Check that the native picker named a vacant direct child of the still-bound local workspace.
     pub fn validate_diagnostics_destination(&self, selected: &Path) -> Result<(), DiagnosticError> {
-        self.diagnostics_basename(selected).map(|_| ())
+        let basename = self.diagnostics_basename(selected)?;
+        match self.dir.symlink_metadata(basename) {
+            Ok(_) => Err(DiagnosticError::DestinationExists),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(DiagnosticError::SaveFailed),
+        }
     }
 
     /// Publish one new archive at the native picker's exact selection. The host must keep
@@ -28,7 +33,7 @@ impl SelectedWorkspace {
             &self.dir,
             basename,
             |opened, named| opened.dev() == named.dev() && opened.ino() == named.ino(),
-            || confirm_publication() && self.validate_diagnostics_destination(selected).is_ok(),
+            || confirm_publication() && self.diagnostics_basename(selected).is_ok(),
         )
     }
 
