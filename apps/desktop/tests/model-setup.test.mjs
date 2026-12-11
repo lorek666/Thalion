@@ -145,3 +145,59 @@ test('an unexpected confirmation destination is never shown as saved or submitte
   await setup.save();
   assert.equal(calls.filter(call => call.command === 'save_model_choice').length,1);
 });
+
+const savedRelay = {kind:'present',choice:{preset:'relay',address:'https://relay.invalid/',model:'manual'}};
+
+test('equivalent HTTPS relay roots may ask the native host for the saved key', async t => {
+  for (const address of ['https://relay.invalid','https://relay.invalid:443/','https://ReLaY.invalid/']) {
+    await t.test(address, async () => {
+      const {setup,view,calls} = fixture({},savedRelay);
+      await setup.open();
+      setup.address(address);
+      assert.equal(view().reuse,true);
+      assert.equal(await setup.discover(''),true);
+      const request = calls.filter(call => call.command === 'discover_model_choices');
+      assert.equal(request.length,1);
+      assert.equal(request[0].args.preset,'relay');
+      assert.equal(request[0].args.address,address);
+      assert.equal(request[0].args.apiKey,null);
+      assert.equal(view().model,'manual');
+      await setup.check(false);
+      await setup.save();
+      assert.equal(view().stage,'saved');
+      assert.equal(view().address,savedRelay.choice.address);
+      setup.dispose();
+    });
+  }
+});
+
+test('changing the target or service still requires a key before discovery', async () => {
+  const {setup,view,calls} = fixture({},savedRelay);
+  await setup.open();
+  for (const address of ['https://other.invalid/','https://relay.invalid:8443/','https://relay.invalid/team/',
+    'https://relay.invalid/v1','http://relay.invalid/','https://relay.invalid/?mode=demo','not a URL']) {
+    setup.address(address);
+    assert.equal(view().reuse,false,address);
+    assert.equal(await setup.discover(''),false,address);
+    assert.equal(view().error,'errors.model.missingKey',address);
+  }
+  setup.service('openai');
+  assert.equal(await setup.discover(''),false);
+  assert.equal(view().error,'errors.model.missingKey');
+  assert.ok(!calls.some(call => call.command === 'discover_model_choices'));
+  setup.dispose();
+});
+
+test('equivalent presentation never overrides the native binding or remembers a key', async () => {
+  const {setup,view,calls} = fixture({discover_model_choices:() => Promise.reject('missing_key')},savedRelay);
+  await setup.open();
+  setup.address('https://relay.invalid:443/');
+  assert.equal(await setup.discover(''),false);
+  const request = calls.filter(call => call.command === 'discover_model_choices');
+  assert.equal(request.length,1);
+  assert.equal(request[0].args.apiKey,null);
+  assert.equal(view().stage,'entry');
+  assert.equal(view().error,'errors.model.missingKey');
+  assert.ok(!calls.some(call => call.command === 'save_model_choice'));
+  setup.dispose();
+});

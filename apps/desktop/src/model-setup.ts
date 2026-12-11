@@ -12,6 +12,12 @@ export function initialModelView(): ModelView {
     query:'',model:'',suggestions:[],partial:false,checks:null,retained:false,error:null};
 }
 
+function matchesSavedRelayRoot(saved: string | null, entered: string | null): boolean {
+  if (entered === null || entered.length > 2048) return false;
+  const host = /^https:\/\/([A-Za-z0-9.-]+)(?::443)?\/?$/.exec(entered)?.[1];
+  return host !== undefined && saved === `https://${host.toLowerCase()}/`;
+}
+
 export function createModelSetup(invoke: ModelInvoke, notify: (view: ModelView) => void) {
   let state = initialModelView();
   let session: number | null = null, revision = 0, mount = 0, searchRequest = 0;
@@ -21,7 +27,8 @@ export function createModelSetup(invoke: ModelInvoke, notify: (view: ModelView) 
   const editable = () => !disposed && session !== null && !['opening','unavailable','saving','saved'].includes(state.stage);
   const target = () => state.presets.find(item => item.id === state.preset);
   const address = () => target()?.custom_endpoint ? state.address : null;
-  const reuse = (preset: string, endpoint: string | null) => saved?.preset === preset && saved.address === endpoint;
+  const reuse = (preset: string, endpoint: string | null) => saved?.preset === preset &&
+    (saved.address === endpoint || (preset === 'relay' && matchesSavedRelayRoot(saved.address,endpoint)));
   const ticket = () => ({session, revision:++revision});
   const current = (stamp: ReturnType<typeof ticket>) => !disposed && stamp.session === session && stamp.revision === revision;
   const failed = (stamp: ReturnType<typeof ticket>, fallback: Stage, error: unknown) => {
