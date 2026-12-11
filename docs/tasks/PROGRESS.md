@@ -8,7 +8,7 @@ M2：[桌面首步 #46](../../../evidence/m2-t01/solo-native-delivery/receipt.md
 
 **MCP 和评测库存。** [#63 MCP 只读目录](../../../evidence/m2-t07a-directory/receipt.md) 合并 `01a6a2a`，[#64 部分归档后撤销](../../../evidence/m2-eval-undo/receipt.md) 合并 `d470849`，两项 PR 与精确主线 CI 各 9/9。[#65 原生 stdio](../../../evidence/m2-t07b-stdio/receipt.md) 修复 Windows 原生夹具的组长退出和等待释放文件锁，最终候选三平台 CI 9/9，每平台有七项进程回执。已合入 `03ca749`，本机 `main` 同步，[合并主线 CI](https://github.com/lorek666/Thalion/actions/runs/48827524524) 待验。[T08](M2-T08-eval.md) 保留原 30 项与判定，新增 22 项，本机普通、强制各 52/52，安全各 3/3。正在 #65 的合并基线上复验。
 
-**看板和诊断。** [#58](https://github.com/lorek666/Thalion/pull/58) 草稿头 `33a0ab7` 重现两项历史 WAL 失败，活动库可读到已提交记录、看不到未提交改动。历史资料的读取仍须建立一致性边界。[T06 隔离候选](../../../evidence/m2-t06-archive/receipt.md) 基于 `d470849`。原生目录句柄已接入保存桥，macOS 定向 2/2，覆盖同名不覆盖、非直接子文件拒绝及确认时替换目录。原生设置页、一次对话框授权、Linux/Windows 卷与三平台实际保存仍待验。
+**看板和诊断。** [#58](https://github.com/lorek666/Thalion/pull/58) 草稿头 `33a0ab7` 重现两项历史 WAL 失败。合成库对照确认 `immutable=1` 会漏掉尚在 WAL 中的已提交数据，历史读取仍须建立一致性边界。[T06 隔离候选](../../../evidence/m2-t06-archive/receipt.md) 基于 `d470849`，新头 `0511cd1`。绑目录句柄的保存桥在读数前拒绝已占用名，确认后发生的同名文件竞争仍不覆盖。macOS 定向 3/3、整仓 17/17。原生设置页、一次对话框授权、Linux/Windows 卷与三平台实际保存仍待验。
 
 当前里程碑：M1
 当前优先事项：M1-T10 会话恢复派发中，基线 `4b73181040080a3a14211be650fc1a9bd37d6d04`。M1-T07 已合并为 `4b73181`（main CI 48086683646 attempt 2 9/9）。全部 D 决策已定；后续 T11/T13 → T12/T15 → T16 → T14 → T17 → T18。
