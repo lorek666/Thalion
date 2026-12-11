@@ -129,7 +129,15 @@ fn require_local_volume(dir: &Dir, path: &Path) -> Result<(), DiagnosticError> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+fn require_local_volume(dir: &Dir, _path: &Path) -> Result<(), DiagnosticError> {
+    linux::require_local_volume(dir)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn require_local_volume(_dir: &Dir, _path: &Path) -> Result<(), DiagnosticError> {
     Err(DiagnosticError::UnsupportedPlatform)
 }

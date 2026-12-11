@@ -24,6 +24,9 @@ tokio = { workspace = true, features = ["net", "time"] }
 nix = { workspace = true, features = ["fs", "mount", "process", "signal"] }
 tokio = { workspace = true, features = ["io-util", "process", "time"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 futures.workspace = true
 thalion-providers = { path = "../thalion-providers", features = ["mock"] }
