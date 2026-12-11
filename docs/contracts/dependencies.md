@@ -42,6 +42,7 @@ M2-T01 的许可裁定仅适用于 `target-lexicon@0.12.16` 的 `Apache-2.0 WITH
 | tiktoken-rs | 本地 token 估算 | core | M1 |
 | rmcp | MCP 客户端 | mcp | M2 |
 | nix（MIT，沿用锁定的 0.32，`process`、`signal`） | 为明确批准连接的 MCP stdio 服务建立及终止 Unix 进程组 | thalion-mcp（仅 Unix） | M2-T07b |
+| nix（同一锁定版本，`event`） | 在回收组长前监听 macOS 进程退出；后代仍持有管道时也能停止并回收当前连接 | thalion-mcp（仅 macOS） | M2-T07b |
 | process-wrap（MIT OR Apache-2.0，11.0.0，`std`、`job-object`、`kill-on-drop`） | Windows 子进程以挂起状态进入 Job Object，绑定后启动；显式结束并查询整个 Job，宿主释放句柄也会终止仍在其中的成员 | thalion-mcp（仅 Windows） | M2-T07b |
 | tauri 2 及官方插件 | 桌面应用 | apps/desktop | M2 |
 | sys-locale（0.3.2，MIT OR Apache-2.0，无可选特性） | 仅读取本机首选界面语言。桌面三平台无额外运行依赖；对界面只投影 `en`、`zh-CN` 或缺失，不暴露 OS 信息插件、原始语言列表或执行命令。 | apps/desktop 的 Rust 宿主 | M2-T02b |
