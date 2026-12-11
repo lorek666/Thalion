@@ -34,6 +34,7 @@ async function runOrganizer(port, phase) {
     }
     await wait('organizer-language', () => get(radio).checked && document.documentElement.lang === locale &&
       get('continue')?.disabled === false);
+    await inspectDashboard(wait,zh,[]);
     get('continue').click();
     await wait('organizer-model', () => get('model-address') && get('model-key'));
     edit('model-address',`https://127.0.0.1:${port}/`);
@@ -69,6 +70,7 @@ async function runOrganizer(port, phase) {
       await wait('organizer-result', () => JSON.stringify(paths('.task-report .move-list bdi')) === JSON.stringify(expected) &&
         !!document.querySelector('.undo-moves') && all('.task-report .usage-report dd').some(item => item.textContent === '44'));
       await checkpoint('moved');
+      await inspectDashboard(wait,zh,[3,3]);
       get('chat-back').click();
       await wait('organizer-stay', () => document.activeElement === document.querySelector('dialog [data-default]'));
       document.querySelector('dialog [data-default]').click();
@@ -103,6 +105,7 @@ async function runOrganizer(port, phase) {
     } else {
       await wait('organizer-advice', () => !!document.querySelector('.task-outcome'));
       if (document.querySelector('dialog,.undo-moves,.task-report .move-list') || !document.body.textContent.includes('Reviewed.')) throw Error();
+      await inspectDashboard(wait,zh,[1]);
     }
     get('chat-back').click();
     await wait('organizer-return', () => !!get('folder-pick') && document.activeElement === get('folder-title'));
