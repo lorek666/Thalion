@@ -124,6 +124,17 @@ impl ProcessRestart {
         true
     }
 
+    pub(crate) fn interrupted(&mut self, finished: &ProcessAttempt, now: Instant) {
+        if let State::Running { attempt, .. } = &self.state
+            && Arc::ptr_eq(&attempt.0, &finished.0)
+        {
+            self.state = State::Waiting {
+                since: now,
+                delay: FIRST_DELAY,
+            };
+        }
+    }
+
     /// Permanently stop attempts from this supervisor, including pending retries.
     pub fn close(&mut self) {
         self.state = State::Closed;

@@ -3,12 +3,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use serde_json::Value;
+use thalion_tools::ToolRegistry;
 use tokio::{
     runtime::Builder,
-    sync::watch,
+    sync::{mpsc, watch},
     time::{sleep, timeout},
 };
 use tracing::subscriber::{NoSubscriber, with_default};
@@ -17,10 +19,15 @@ use crate::{
     DirectoryBinding, ProcessRestart, RestartStatus, StdioLaunch, StdioPipes,
     connected::{DIRECTORY_TIMEOUT, DirectoryConnection},
     pool::DirectorySnapshot,
+    received::qualified_label,
     stdio_cache,
 };
 
-/// Read-only directories for locally authorized stdio services.
+mod calls;
+
+const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Directories and approved calls for locally authorized stdio services.
 /// Each service owns one lazy worker and can retry only after cleanup.
 pub struct StdioDirectoryPool {
     slots: BTreeMap<String, Slot>,
@@ -39,14 +46,19 @@ struct Slot {
     binding: DirectoryBinding,
     launch: StdioLaunch,
     public_cache: Option<PathBuf>,
+    call_timeout: Duration,
     worker: OnceLock<Option<Worker>>,
 }
 
-type AttemptView = Option<watch::Receiver<DirectorySnapshot>>;
+#[derive(Clone)]
+struct Attempt {
+    snapshot: watch::Receiver<DirectorySnapshot>,
+    calls: calls::CallPort,
+}
 
 struct Worker {
     closing: watch::Sender<bool>,
-    attempts: watch::Receiver<AttemptView>,
+    attempts: watch::Receiver<Option<Attempt>>,
     finished: watch::Receiver<Option<bool>>,
     thread: JoinHandle<()>,
 }
@@ -69,6 +81,7 @@ impl StdioDirectoryPool {
                 binding,
                 launch,
                 public_cache: None,
+                call_timeout: DEFAULT_CALL_TIMEOUT,
                 worker: OnceLock::new(),
             });
         }
@@ -87,6 +100,16 @@ impl StdioDirectoryPool {
         Some(self)
     }
 
+    /// Set the deadline for calls to one service before the pool starts using it.
+    pub fn with_call_timeout(mut self, local_id: &str, deadline: Duration) -> Option<Self> {
+        let slot = self.slots.get_mut(local_id)?;
+        if deadline.is_zero() || deadline > DEFAULT_CALL_TIMEOUT || slot.worker.get().is_some() {
+            return None;
+        }
+        slot.call_timeout = deadline;
+        Some(self)
+    }
+
     /// Take a display snapshot, refreshing in the background if cached labels were available.
     /// Keep the returned snapshot for the current context window.
     pub async fn initial_directory(&self, local_id: &str) -> Option<StdioDirectoryView> {
@@ -102,22 +125,53 @@ impl StdioDirectoryPool {
 
     /// Return a complete current directory, waiting through bounded restart attempts.
     pub async fn directory(&self, local_id: &str) -> Option<Arc<[String]>> {
+        self.live_directory(local_id)
+            .await
+            .map(|(labels, _)| labels)
+    }
+
+    /// Register a vetted, path-free tool using its locally defined argument schema.
+    /// The registration is valid only for the live connection that discovered it.
+    /// The host must supply a contract with no file, command, or arbitrary URL inputs.
+    pub async fn register_tool(
+        &self,
+        registry: &mut ToolRegistry,
+        local_id: &str,
+        remote_name: &str,
+        schema: Value,
+    ) -> Result<(), String> {
+        let label = qualified_label(local_id, remote_name);
+        let (labels, port) = self
+            .live_directory(local_id)
+            .await
+            .ok_or("mcp_unavailable")?;
+        if labels.binary_search(&label).is_err() {
+            return Err("mcp_tool_not_discovered".into());
+        }
+        calls::register(registry, label, remote_name.to_owned(), schema, port)
+    }
+
+    async fn live_directory(&self, local_id: &str) -> Option<(Arc<[String]>, calls::CallPort)> {
         let slot = self.slots.get(local_id)?;
         let worker = slot.worker.get_or_init(|| Worker::start(slot)).as_ref()?;
         let mut closing = worker.closing.subscribe();
         let mut attempts = worker.attempts.clone();
         loop {
             let current = attempts.borrow_and_update().clone();
-            if let Some(mut view) = current {
+            if let Some(Attempt {
+                mut snapshot,
+                calls,
+            }) = current
+            {
                 tokio::select! {
                     biased;
                     _ = closing.wait_for(|closed| *closed) => return None,
                     next = attempts.changed() => { next.ok()?; continue; }
-                    snapshot = view.wait_for(|value| !matches!(value, DirectorySnapshot::Pending)) => {
-                        if let Ok(snapshot) = snapshot
-                            && let DirectorySnapshot::Ready(labels) = &*snapshot
+                    result = snapshot.wait_for(|value| !matches!(value, DirectorySnapshot::Pending)) => {
+                        if let Ok(result) = result
+                            && let DirectorySnapshot::Ready(labels) = &*result
                         {
-                            return Some(labels.clone());
+                            return Some((labels.clone(), calls));
                         }
                     }
                 }
@@ -199,6 +253,7 @@ impl Worker {
         let binding = slot.binding.clone();
         let launch = slot.launch.clone();
         let public_cache = slot.public_cache.clone();
+        let call_timeout = slot.call_timeout;
         let thread = thread::Builder::new()
             .name("thalion-mcp-stdio".into())
             .spawn(move || {
@@ -211,6 +266,7 @@ impl Worker {
                                 binding,
                                 launch,
                                 public_cache,
+                                call_timeout,
                                 shutdown,
                                 updates,
                             ))
@@ -239,8 +295,9 @@ impl Worker {
         binding: DirectoryBinding,
         launch: StdioLaunch,
         public_cache: Option<PathBuf>,
+        call_timeout: Duration,
         mut closing: watch::Receiver<bool>,
-        updates: watch::Sender<AttemptView>,
+        updates: watch::Sender<Option<Attempt>>,
     ) -> bool {
         let mut restart = ProcessRestart::default();
         loop {
@@ -263,24 +320,37 @@ impl Worker {
                 return false;
             };
             let (snapshot, view) = watch::channel(DirectorySnapshot::Pending);
-            updates.send_replace(Some(view));
+            let (port, requests, cleaned) = calls::channel();
+            updates.send_replace(Some(Attempt {
+                snapshot: view,
+                calls: port,
+            }));
+            let mut clean = true;
+            let mut interrupted = false;
             if let Ok(mut process) = launch.spawn() {
                 if let Ok(pipes) = process.take_pipes() {
                     tokio::select! {
                         biased;
                         _ = closing.wait_for(|closed| *closed) => {},
                         _ = process.wait_for_exit() => {},
-                        () = Self::discover(pipes, &binding, public_cache.as_deref(), &snapshot) => {},
+                        stopped = Self::discover(pipes, &binding, public_cache.as_deref(), &snapshot, requests, call_timeout) => interrupted = stopped,
                     }
                 }
                 DirectorySnapshot::invalidate(&snapshot);
-                if process.stop().is_err() {
-                    return false;
-                }
+                clean = process.stop().is_ok();
             } else {
                 DirectorySnapshot::invalidate(&snapshot);
             }
-            restart.crashed(&attempt, Instant::now());
+            cleaned.send_replace(Some(clean));
+            if !clean {
+                return false;
+            }
+            let now = Instant::now();
+            if interrupted {
+                restart.interrupted(&attempt, now);
+            } else {
+                restart.crashed(&attempt, now);
+            }
         }
     }
 
@@ -289,7 +359,9 @@ impl Worker {
         binding: &DirectoryBinding,
         public_cache: Option<&Path>,
         snapshot: &watch::Sender<DirectorySnapshot>,
-    ) {
+        mut requests: mpsc::Receiver<calls::Call>,
+        call_timeout: Duration,
+    ) -> bool {
         let mut connection_state = snapshot.subscribe();
         let connection = timeout(
             DIRECTORY_TIMEOUT,
@@ -297,11 +369,11 @@ impl Worker {
         )
         .await;
         let Ok(Some(connection)) = connection else {
-            return;
+            return false;
         };
         let labels = tokio::select! {
             biased;
-            _ = connection_state.wait_for(DirectorySnapshot::unavailable) => return,
+            _ = connection_state.wait_for(DirectorySnapshot::unavailable) => return false,
             labels = connection.directory() => labels,
         };
         if let Some(labels) = labels {
@@ -309,9 +381,12 @@ impl Worker {
                 stdio_cache::save(home, binding, &labels);
             }
             DirectorySnapshot::publish(snapshot, labels);
-            let _ = connection_state
-                .wait_for(DirectorySnapshot::unavailable)
-                .await;
+            return tokio::select! {
+                biased;
+                _ = connection_state.wait_for(DirectorySnapshot::unavailable) => false,
+                stopped = calls::serve(&connection, &mut requests, call_timeout) => stopped,
+            };
         }
+        false
     }
 }

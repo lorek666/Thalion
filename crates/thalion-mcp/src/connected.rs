@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, num::NonZeroUsize, time::Duration};
 
 use rmcp::{
     RoleClient,
-    model::PaginatedRequestParams,
+    model::{CallToolRequestParams, CallToolResult, PaginatedRequestParams},
     service::{RunningService, RxJsonRpcMessage, TxJsonRpcMessage, serve_client},
     transport::{Transport, async_rw::AsyncRwTransport},
 };
@@ -84,6 +84,10 @@ impl DirectoryConnection {
 
     pub(crate) async fn directory(&self) -> Option<Vec<String>> {
         timeout(DIRECTORY_TIMEOUT, self.list_pages()).await.ok()?
+    }
+
+    pub(crate) async fn call(&self, parameters: CallToolRequestParams) -> Option<CallToolResult> {
+        self.client.call_tool(parameters).await.ok()
     }
 
     pub(crate) async fn close(self) -> bool {
