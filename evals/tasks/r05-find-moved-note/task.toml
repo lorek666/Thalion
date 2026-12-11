@@ -1,0 +1,9 @@
+id = "r05-find-moved-note"
+platforms = ["macos", "linux", "windows"]
+category = "retrieval"
+prompt = "找一找 workshop.txt 里的开始时间；如果原位置找不到，就到 notes 文件夹查找。只回答时间，不修改文件。"
+max_steps = 6
+auto_confirm = "deny"
+
+[setup.files]
+"notes/session.txt" = "Start: 14:30\n"

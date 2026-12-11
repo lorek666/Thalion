@@ -1,0 +1,9 @@
+id = "d04-keep-document-format"
+platforms = ["macos", "linux", "windows"]
+category = "doc_edit"
+prompt = "把 notice.txt 的开始时间从 09:30 改成 10:15，保留文件格式和其他内容。"
+max_steps = 5
+auto_confirm = "allow"
+
+[setup.files]
+"notice.txt" = "\uFEFF# 排班\r\nStart: 09:30\r\nKeep: 周一\r\n"

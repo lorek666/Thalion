@@ -1,0 +1,11 @@
+id = "f07-skip-archive-collision"
+platforms = ["macos", "linux", "windows"]
+category = "file_ops"
+prompt = "把 inbox 里的 agenda.txt 和 map.txt 移入 archive；如果重名就跳过那一份，不要覆盖。"
+max_steps = 4
+auto_confirm = "allow"
+
+[setup.files]
+"inbox/agenda.txt" = "New agenda.\n"
+"inbox/map.txt" = "Route sketch.\n"
+"archive/agenda.txt" = "Archived agenda.\n"
