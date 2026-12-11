@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use thalion_core::agent::{Agent, SessionHistory, TaskRequest};
-use thalion_core::diagnostics::{DiagnosticCall, DiagnosticObservations};
+use thalion_core::diagnostics::{
+    DiagnosticCall, DiagnosticCapabilities, DiagnosticError, DiagnosticObservations,
+};
 use thalion_core::event::Event;
 use thalion_core::permission::DefaultPermissionService;
 use thalion_core::provider::{Provider, Usage};
@@ -29,6 +31,20 @@ pub(crate) enum TaskError {
     Busy,
     Unavailable,
     InvalidMessage,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DiagnosticExportError {
+    Busy,
+    Changed,
+    Unavailable,
+    Archive(DiagnosticError),
+}
+
+impl From<DiagnosticError> for DiagnosticExportError {
+    fn from(error: DiagnosticError) -> Self {
+        Self::Archive(error)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -118,6 +134,44 @@ impl FolderConversation {
             session,
             history: Arc::default(),
             state: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn diagnostics_directory(&self) -> Result<&Path, DiagnosticError> {
+        self.workspace.diagnostics_directory()
+    }
+
+    pub(crate) fn save_observed_diagnostics(
+        &self,
+        destination: &Path,
+        capabilities: Option<DiagnosticCapabilities>,
+        current: impl Fn() -> bool,
+    ) -> Result<(), DiagnosticExportError> {
+        use DiagnosticExportError as Error;
+
+        let _exclusive = self.history.try_lock().map_err(|_| Error::Busy)?;
+        let state = self.state.lock().map_err(|_| Error::Unavailable)?;
+        if state.closed || !current() {
+            return Err(Error::Changed);
+        }
+        if state.picking {
+            return Err(Error::Busy);
+        }
+        self.workspace
+            .validate_diagnostics_destination(destination)?;
+        let archive = self
+            .diagnostics
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .build(capabilities)?;
+        let mut revoked = false;
+        let result = self.workspace.save_diagnostics(&archive, destination, || {
+            revoked = !current();
+            !revoked
+        });
+        match result {
+            Err(DiagnosticError::InvalidDestination) if revoked => Err(Error::Changed),
+            other => other.map_err(Error::from),
         }
     }
 

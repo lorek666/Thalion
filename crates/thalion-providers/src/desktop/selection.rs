@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
+use thalion_core::diagnostics::DiagnosticCapabilities;
 use thalion_core::provider::{Provider, SelfCheckKind, SelfCheckReport};
 use thalion_core::store::{ModelSelectionIndex, ModelSelectionRef, SavedModelRef};
 use thalion_core::tool::sha256_hex;
@@ -257,14 +258,22 @@ impl CheckedChoice {
             self.source.verified.bound_key().secret(),
             records,
         )?;
+        let checked = |kind| {
+            self.report
+                .items
+                .iter()
+                .find(|item| item.kind == kind)
+                .map(|item| item.passed)
+        };
         Ok(ConfiguredModel {
             source: self.source.clone(),
             choice: self.selected.clone(),
-            checked_tools: self
-                .report
-                .items
-                .iter()
-                .any(|item| item.kind == SelfCheckKind::Tools && item.passed),
+            checked_capabilities: DiagnosticCapabilities {
+                tools: checked(SelfCheckKind::Tools),
+                streaming: checked(SelfCheckKind::Streaming),
+                long_context: checked(SelfCheckKind::LongContext),
+                prompt_cache: checked(SelfCheckKind::PromptCache),
+            },
             previous_retired: cleaned,
         })
     }
@@ -273,14 +282,20 @@ impl CheckedChoice {
 pub struct ConfiguredModel {
     source: Arc<DiscoveredChoice>,
     choice: ModelChoice,
-    checked_tools: bool,
+    checked_capabilities: DiagnosticCapabilities,
     pub previous_retired: bool,
 }
 
 impl ConfiguredModel {
     /// Only a confirmed model whose tool probe passed may receive the desktop catalog.
     pub fn tools_available(&self) -> bool {
-        self.checked_tools && self.provider().capabilities(&self.choice.model).tools
+        self.checked_capabilities.tools == Some(true)
+            && self.provider().capabilities(&self.choice.model).tools
+    }
+
+    /// Observed compatibility from the exact check that confirmed this model.
+    pub fn diagnostic_capabilities(&self) -> DiagnosticCapabilities {
+        self.checked_capabilities
     }
 
     pub fn selection(&self) -> &ModelChoice {

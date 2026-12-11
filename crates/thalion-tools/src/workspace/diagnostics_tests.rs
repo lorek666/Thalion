@@ -114,3 +114,21 @@ fn diagnostics_preflight_checks_the_new_leaf_without_building_an_archive() {
     assert_eq!(fs::read(&vacant).unwrap(), b"appeared after preflight");
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 4);
 }
+
+#[test]
+fn diagnostics_reject_known_cloud_directories_even_on_a_local_volume() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let home = root.join("profile");
+    fs::create_dir(&home).unwrap();
+    for provider in ["CloudStorage", "mobile documents"] {
+        let current = root.join("Library").join(provider).join("test-workspace");
+        fs::create_dir_all(&current).unwrap();
+        let workspace = SelectedWorkspace::select(&home, &current).unwrap();
+        assert_eq!(
+            workspace.diagnostics_directory(),
+            Err(DiagnosticError::InvalidDestination)
+        );
+        assert_eq!(fs::read_dir(&current).unwrap().count(), 0);
+    }
+}

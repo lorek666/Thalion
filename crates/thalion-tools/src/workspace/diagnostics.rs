@@ -10,6 +10,17 @@ use thalion_core::{
 use super::{SelectedWorkspace, same_directory};
 
 impl SelectedWorkspace {
+    /// The bound local directory used to initialize the native diagnostics picker.
+    pub fn diagnostics_directory(&self) -> Result<&Path, DiagnosticError> {
+        if same_directory(&self.dir, &self.path).is_err()
+            || same_directory(&self.home_dir, &self.home).is_err()
+        {
+            return Err(DiagnosticError::InvalidDestination);
+        }
+        require_local_volume(&self.dir, &self.path)?;
+        Ok(&self.path)
+    }
+
     /// Check that the native picker named a vacant direct child of the still-bound local workspace.
     pub fn validate_diagnostics_destination(&self, selected: &Path) -> Result<(), DiagnosticError> {
         let basename = self.diagnostics_basename(selected)?;
@@ -46,20 +57,29 @@ impl SelectedWorkspace {
             || selected.as_os_str() != parent.join(basename).as_os_str()
             || !DiagnosticArchive::accepts_filename(basename)
             || parent.as_os_str() != self.path.as_os_str()
-            || same_directory(&self.dir, &self.path).is_err()
-            || same_directory(&self.home_dir, &self.home).is_err()
         {
             return Err(invalid);
         }
-        require_local_volume(&self.dir)?;
+        self.diagnostics_directory()?;
         Ok(basename)
     }
 }
 
 #[cfg(target_os = "macos")]
-fn require_local_volume(dir: &Dir) -> Result<(), DiagnosticError> {
+fn require_local_volume(dir: &Dir, path: &Path) -> Result<(), DiagnosticError> {
     use nix::{mount::MntFlags, sys::statfs::fstatfs};
 
+    if path.ancestors().any(|ancestor| {
+        ancestor.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("CloudStorage")
+                || name.eq_ignore_ascii_case("Mobile Documents")
+        }) && ancestor
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case("Library"))
+    }) {
+        return Err(DiagnosticError::InvalidDestination);
+    }
     let filesystem = fstatfs(dir).map_err(|_| DiagnosticError::InvalidDestination)?;
     if filesystem.flags().contains(MntFlags::MNT_LOCAL)
         && !filesystem.flags().contains(MntFlags::MNT_RDONLY)
@@ -72,6 +92,6 @@ fn require_local_volume(dir: &Dir) -> Result<(), DiagnosticError> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn require_local_volume(_dir: &Dir) -> Result<(), DiagnosticError> {
+fn require_local_volume(_dir: &Dir, _path: &Path) -> Result<(), DiagnosticError> {
     Err(DiagnosticError::UnsupportedPlatform)
 }

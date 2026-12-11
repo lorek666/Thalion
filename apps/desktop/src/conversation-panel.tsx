@@ -2,6 +2,7 @@ import {useLayoutEffect,useRef,useState} from 'react';
 import {Channel,invoke} from '@tauri-apps/api/core';
 import {createConversation,initialConversation,undoable} from './conversation.ts';
 import {display} from './desktop-runtime.ts';
+import {DiagnosticsSettings} from './diagnostics-settings.tsx';
 import type {FolderView} from './folder-picker.ts';
 import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
 import type {MessageKey} from './locale-display.ts';
@@ -20,9 +21,12 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
   const [view,setView] = useState(initialConversation);
   const [draft,setDraft] = useState('');
   const [confirmLeave,setConfirmLeave] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
   const controller = useRef<ReturnType<typeof createConversation> | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const log = useRef<HTMLDivElement>(null);
+  const diagnosticsButton = useRef<HTMLButtonElement>(null);
+  const returnFromDiagnostics = useRef(false);
   useLayoutEffect(() => {
     heading.current?.focus();
     const chat = createConversation({locale,session,folderId:folder.id},invoke,receive => new Channel<unknown>(receive),setView);
@@ -32,13 +36,19 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
   useLayoutEffect(() => {
     if (view.turns.length) log.current?.lastElementChild?.querySelector<HTMLElement>('.task-outcome,[role="alert"]')?.focus();
   },[view.turns.length]);
+  useLayoutEffect(() => {
+    if (!showDiagnostics && returnFromDiagnostics.current) {
+      returnFromDiagnostics.current = false;
+      diagnosticsButton.current?.focus();
+    }
+  }, [showDiagnostics]);
   const text = (key:MessageKey) => display.text(locale,key);
   const busy = leaving || view.pending !== null || view.undoing !== null;
   const review = view.pending?.review;
   const issue = leaveError ?? view.error;
   const examples = folder.toolsAvailable ? toolsExamples : chatExamples.map(key => [key,key] as const);
   const answer = (approve:boolean) => {if (review) void controller.current?.answer(review.key,approve);};
-  return <section className="panel conversation-panel" aria-labelledby="chat-title">
+  return <><section className="panel conversation-panel" aria-labelledby="chat-title" hidden={showDiagnostics}>
     <header><h1 id="chat-title" ref={heading} tabIndex={-1}>{text('onboarding.chat.title')}</h1>
       <p className="folder-choice"><bdi>{folder.displayPath}</bdi></p>
       <p className="boundary">{text(folder.toolsAvailable ? 'onboarding.chat.scope' : 'onboarding.chat.textOnly')}</p></header>
@@ -65,6 +75,8 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
     </form>
     <footer className="actions"><button id="chat-back" type="button" className="secondary" disabled={busy}
       onClick={() => {if (view.turns.some(undoable)) setConfirmLeave(true); else back();}}>{text('onboarding.chat.back')}</button>
+      <button id="chat-diagnostics" type="button" className="secondary" disabled={busy} ref={diagnosticsButton}
+        onClick={() => setShowDiagnostics(true)}>{text('settings.diagnostics.title')}</button>
       {leaveError && <button type="button" className="secondary" disabled={busy} onClick={settings}>{text('onboarding.chat.reconfigure')}</button>}
     </footer>
     {review && <Decision key={review.key.ticket} title={text('onboarding.chat.review')} cancel={() => answer(false)}>
@@ -78,5 +90,8 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
         <button type="button" data-default className="secondary" onClick={() => setConfirmLeave(false)}>{text('onboarding.chat.stay')}</button>
         <button type="button" onClick={() => {setConfirmLeave(false);back();}}>{text('onboarding.chat.leave')}</button></div>
     </Decision>}
-  </section>;
+  </section>{showDiagnostics && <DiagnosticsSettings locale={locale} back={() => {
+    returnFromDiagnostics.current = true;
+    setShowDiagnostics(false);
+  }}/>}</>;
 }

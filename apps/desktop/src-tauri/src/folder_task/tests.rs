@@ -12,6 +12,69 @@ const FILES: [(&str, &str); 5] = [
     ("e.txt", "TXT/e.txt"),
 ];
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn diagnostic_save_uses_the_current_quiescent_session_and_respects_revocation() {
+    use super::DiagnosticExportError;
+
+    let (_temp, _folder, chat) = selected();
+    let target = chat.workspace.path().join("report.zip");
+    let outside = chat.workspace.application_home().join("outside.zip");
+    let provider = MockProvider::new([done()]);
+    chat.run(
+        CheckedModel {
+            provider: &provider,
+            model: "fixture",
+            tools: false,
+        },
+        "Show me what this session observes.".into(),
+        UiLanguage::English,
+        |_| true,
+    )
+    .await
+    .unwrap();
+    let active = chat.history.lock().await;
+    assert_eq!(
+        chat.save_observed_diagnostics(&target, None, || true),
+        Err(DiagnosticExportError::Busy)
+    );
+    drop(active);
+    assert!(!target.exists());
+    assert_eq!(
+        chat.save_observed_diagnostics(&outside, None, || true),
+        Err(DiagnosticExportError::Archive(
+            DiagnosticError::InvalidDestination
+        ))
+    );
+    let checks = std::cell::Cell::new(0);
+    assert_eq!(
+        chat.save_observed_diagnostics(&target, None, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 1
+        }),
+        Err(DiagnosticExportError::Changed)
+    );
+    assert_eq!(checks.get(), 2);
+    assert!(!target.exists());
+    assert!(!outside.exists());
+    chat.save_observed_diagnostics(&target, None, || true)
+        .unwrap();
+    let saved = fs::read(&target).unwrap();
+    assert!(saved.starts_with(b"PK\x03\x04"));
+    assert!(
+        saved
+            .windows(b"observed_rows_only".len())
+            .any(|part| part == b"observed_rows_only")
+    );
+    chat.close();
+    let later = target.with_file_name("later.zip");
+    assert_eq!(
+        chat.save_observed_diagnostics(&later, None, || true),
+        Err(DiagnosticExportError::Changed)
+    );
+    assert!(!later.exists());
+}
+
 #[test]
 fn native_receipts_preserve_large_counters_and_the_difference_between_missing_and_zero() {
     let reading = MeterReading {

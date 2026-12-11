@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "export-observed-diagnostics"
+description = "Use a single native save dialog for the current local workspace diagnostic summary."
+commands.allow = ["export_diagnostics"]

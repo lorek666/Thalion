@@ -3,11 +3,25 @@ mod folder_task;
 mod model_commands;
 mod model_editor;
 
-use tauri::{Manager, State};
+use tauri::{Manager, State, Url};
 use thalion_core::store::{LanguagePreferences, SavedLanguage, StoreError, UiLanguage};
 
 struct LanguageHome(PathBuf);
 const STORAGE_UNAVAILABLE: &str = "language-storage-unavailable";
+
+/// Whether navigation stays at the platform's packaged application origin.
+pub fn is_internal_app_url(url: &Url) -> bool {
+    let (scheme, host) = if cfg!(windows) {
+        ("http", "tauri.localhost")
+    } else {
+        ("tauri", "localhost")
+    };
+    url.scheme() == scheme
+        && url.host_str() == Some(host)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
 
 impl LanguageHome {
     fn absolute_path(&self) -> Result<PathBuf, &'static str> {
@@ -72,6 +86,16 @@ pub fn organizer_probe_builder(
     )
 }
 
+/// Use fixed picker outcomes in the smoke executable while retaining the normal export command.
+#[cfg(feature = "native-smoke")]
+pub fn diagnostics_probe_builder(
+    home: PathBuf,
+    folder: thalion_tools::SelectedWorkspace,
+) -> tauri::Builder<tauri::Wry> {
+    organizer_probe_builder(home, folder)
+        .manage(model_commands::diagnostics::ProbePicker::default())
+}
+
 fn build_host(
     home: PathBuf,
     source: model_commands::folder::DirectorySource,
@@ -111,7 +135,8 @@ fn build_host(
             model_commands::chat::send_folder_message,
             model_commands::chat::stop_folder_task,
             model_commands::chat::answer_move_review,
-            model_commands::chat::undo_folder_task
+            model_commands::chat::undo_folder_task,
+            model_commands::diagnostics::export_diagnostics
         ])
 }
 

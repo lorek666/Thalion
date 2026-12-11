@@ -1,0 +1,286 @@
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{Manager, Url, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt, FilePath};
+use thalion_core::diagnostics::DiagnosticError;
+use thalion_core::tool::CancelToken;
+use thalion_providers::desktop::ConfiguredModel;
+use tokio::sync::{Mutex, oneshot};
+
+use super::{ModelHost, WindowState};
+use crate::folder_task::{DiagnosticExportError, FolderConversation};
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ExportReply {
+    Saved,
+    Cancelled,
+    Busy,
+    NotSaved { reason: Reason },
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Reason {
+    Changed,
+    Unavailable,
+    Unsupported,
+    InvalidDestination,
+    DestinationExists,
+}
+
+impl From<DiagnosticExportError> for ExportReply {
+    fn from(error: DiagnosticExportError) -> Self {
+        use DiagnosticError as Archive;
+        use DiagnosticExportError as Error;
+
+        match error {
+            Error::Busy => Self::Busy,
+            Error::Changed => Self::NotSaved {
+                reason: Reason::Changed,
+            },
+            Error::Archive(Archive::UnsupportedPlatform) => Self::NotSaved {
+                reason: Reason::Unsupported,
+            },
+            Error::Archive(Archive::InvalidDestination) => Self::NotSaved {
+                reason: Reason::InvalidDestination,
+            },
+            Error::Archive(Archive::DestinationExists) => Self::NotSaved {
+                reason: Reason::DestinationExists,
+            },
+            Error::Unavailable
+            | Error::Archive(
+                Archive::InvalidSnapshot | Archive::ArchiveFailed | Archive::SaveFailed,
+            ) => Self::NotSaved {
+                reason: Reason::Unavailable,
+            },
+            Error::Archive(_) => Self::Unknown,
+        }
+    }
+}
+
+fn settings_page(url: &Url) -> Option<NonZeroU32> {
+    if !crate::is_internal_app_url(url)
+        || !matches!(url.path(), "" | "/" | "/index.html")
+        || url.query().is_some()
+    {
+        return None;
+    }
+    let instance = url.fragment()?.strip_prefix("diagnostics-settings-")?;
+    let number: NonZeroU32 = instance.parse().ok()?;
+    (instance == number.to_string()).then_some(number)
+}
+
+fn current_page(window: &WebviewWindow) -> Option<NonZeroU32> {
+    settings_page(&window.url().ok()?)
+}
+
+struct Binding {
+    page: NonZeroU32,
+    document: CancelToken,
+    model: Arc<ConfiguredModel>,
+    chat: Arc<FolderConversation>,
+}
+
+#[cfg(feature = "native-smoke")]
+#[derive(Default)]
+pub(crate) struct ProbePicker(std::sync::atomic::AtomicUsize);
+
+#[cfg(feature = "native-smoke")]
+impl ProbePicker {
+    fn choose(&self, directory: &std::path::Path) -> Result<Option<PathBuf>, ExportReply> {
+        use std::sync::atomic::Ordering;
+
+        match self.0.fetch_add(1, Ordering::Relaxed) {
+            0 => Ok(None),
+            1 => Ok(Some(directory.join("occupied.zip"))),
+            2 => Ok(Some(directory.join("thalion-diagnostics.zip"))),
+            _ => Err(DiagnosticExportError::Unavailable.into()),
+        }
+    }
+}
+
+impl Binding {
+    fn capture(state: &WindowState, page: NonZeroU32) -> Option<Self> {
+        if state.document.is_cancelled() {
+            return None;
+        }
+        Some(Self {
+            page,
+            document: state.document.clone(),
+            model: state.active.clone()?,
+            chat: state.folder.diagnostic_conversation()?.clone(),
+        })
+    }
+
+    fn current(&self, state: &WindowState, window: &WebviewWindow) -> bool {
+        !self.document.is_cancelled()
+            && !state.document.is_cancelled()
+            && state
+                .active
+                .as_ref()
+                .is_some_and(|model| Arc::ptr_eq(model, &self.model))
+            && state
+                .folder
+                .diagnostic_conversation()
+                .is_some_and(|chat| Arc::ptr_eq(chat, &self.chat))
+            && current_page(window) == Some(self.page)
+    }
+}
+
+async fn select_destination(
+    window: &WebviewWindow,
+    state: Arc<Mutex<WindowState>>,
+    binding: Arc<Binding>,
+) -> Result<Option<PathBuf>, ExportReply> {
+    let (send, receive) = oneshot::channel();
+    let parent = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let Ok(state) = state.try_lock() else {
+                let _ = send.send(Err(ExportReply::Busy));
+                return;
+            };
+            if !binding.current(&state, &parent) {
+                let _ = send.send(Err(ExportReply::from(DiagnosticExportError::Changed)));
+                return;
+            }
+            let directory = match binding.chat.diagnostics_directory() {
+                Ok(directory) => directory,
+                Err(error) => {
+                    let _ = send.send(Err(DiagnosticExportError::from(error).into()));
+                    return;
+                }
+            };
+            #[cfg(feature = "native-smoke")]
+            if let Some(picker) = parent.try_state::<ProbePicker>() {
+                let _ = send.send(picker.choose(directory));
+                return;
+            }
+            parent
+                .dialog()
+                .file()
+                .set_parent(&parent)
+                .set_directory(directory)
+                .set_file_name("thalion-diagnostics.zip")
+                .set_can_create_directories(false)
+                .save_file(move |selection| {
+                    let result = match selection {
+                        None => Ok(None),
+                        Some(FilePath::Path(path)) => Ok(Some(path)),
+                        Some(FilePath::Url(_)) => Err(ExportReply::NotSaved {
+                            reason: Reason::InvalidDestination,
+                        }),
+                    };
+                    let _ = send.send(result);
+                });
+        })
+        .map_err(|_| ExportReply::from(DiagnosticExportError::Unavailable))?;
+    receive
+        .await
+        .map_err(|_| ExportReply::from(DiagnosticExportError::Unavailable))?
+}
+
+#[tauri::command]
+pub(crate) async fn export_diagnostics(window: WebviewWindow) -> ExportReply {
+    let Some(host) = window.try_state::<ModelHost>() else {
+        return DiagnosticExportError::Unavailable.into();
+    };
+    let Ok(_picker) = host.diagnostic_picker.try_lock() else {
+        return ExportReply::Busy;
+    };
+    let Some(page) = current_page(&window) else {
+        return DiagnosticExportError::Changed.into();
+    };
+    let binding = {
+        let state = host.state.lock().await;
+        let Some(binding) = Binding::capture(&state, page) else {
+            return DiagnosticExportError::Changed.into();
+        };
+        Arc::new(binding)
+    };
+    let destination = match select_destination(&window, host.state.clone(), binding.clone()).await {
+        Ok(Some(destination)) => destination,
+        Ok(None) => return ExportReply::Cancelled,
+        Err(reply) => return reply,
+    };
+    let (send, receive) = oneshot::channel();
+    let parent = window.clone();
+    let state = host.state.clone();
+    if window
+        .run_on_main_thread(move || {
+            let reply = match state.try_lock() {
+                Ok(state) => binding
+                    .chat
+                    .save_observed_diagnostics(
+                        &destination,
+                        Some(binding.model.diagnostic_capabilities()),
+                        || binding.current(&state, &parent),
+                    )
+                    .map_or_else(ExportReply::from, |()| ExportReply::Saved),
+                Err(_) => ExportReply::Busy,
+            };
+            let _ = send.send(reply);
+        })
+        .is_err()
+    {
+        return DiagnosticExportError::Unavailable.into();
+    }
+    receive.await.unwrap_or(ExportReply::Unknown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_current_settings_instance_on_the_packaged_page_is_eligible() {
+        let local = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        for (path, expected) in [
+            ("#diagnostics-settings-3", NonZeroU32::new(3)),
+            ("/#diagnostics-settings-1", NonZeroU32::new(1)),
+            ("/index.html#diagnostics-settings-2", NonZeroU32::new(2)),
+            ("/", None),
+            ("/preview.html#diagnostics-settings-1", None),
+            ("/?q=1#diagnostics-settings-1", None),
+            ("/#diagnostics-settings-01", None),
+            ("/#diagnostics-settings-0", None),
+        ] {
+            assert_eq!(
+                settings_page(&Url::parse(&format!("{local}{path}")).unwrap()),
+                expected
+            );
+        }
+        assert!(
+            settings_page(&Url::parse("https://example.invalid/#diagnostics-settings-1").unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn uncertain_publication_or_cleanup_uses_the_same_path_free_receipt() {
+        for error in [
+            DiagnosticError::PublicationUncertain,
+            DiagnosticError::SavedWithCleanupIssue,
+            DiagnosticError::CleanupFailed,
+        ] {
+            let reply = ExportReply::from(DiagnosticExportError::from(error));
+            assert_eq!(
+                serde_json::to_value(reply).unwrap(),
+                serde_json::json!({"kind": "unknown"})
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(ExportReply::from(DiagnosticExportError::Changed)).unwrap(),
+            serde_json::json!({"kind": "not_saved", "reason": "changed"})
+        );
+    }
+}
