@@ -250,3 +250,264 @@ fn dashboard_pages_whole_groups_without_skipping_legacy_unassigned_tasks() {
         );
     }
 }
+
+fn append_fixture_usage(store: &mut Store, index: u32, input: u64) {
+    let usage = Usage {
+        input: Some(input),
+        ..Usage::default()
+    };
+    let batch = observed(
+        index,
+        SESSION,
+        TASK,
+        "fixture-provider",
+        "fixture-model",
+        usage,
+        CacheInputAccounting::Unknown,
+    );
+    store
+        .append_task_telemetry(SESSION, TASK, Path::new(WORKSPACE), batch)
+        .unwrap();
+}
+
+fn fixture_inventory(home: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    std::fs::read_dir(home)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), std::fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn cold_wal_dashboard_reads_persisted_usage_without_changing_profile_files() {
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp);
+    let mut writer = Store::open_at(&home).unwrap();
+    append_fixture_usage(&mut writer, 320, 15);
+    drop(writer);
+    let before = fixture_inventory(&home);
+    assert!(!home.join("thalion.db-wal").exists());
+    assert!(!home.join("thalion.db-shm").exists());
+
+    for _ in 0..2 {
+        let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
+        assert_eq!(page.groups.len(), 1);
+        let group = &page.groups[0];
+        assert_eq!(group.calls, 1);
+        assert_eq!(group.actual["input"].tokens, 15);
+        let after = fixture_inventory(&home);
+        assert_eq!(
+            before.keys().collect::<Vec<_>>(),
+            after.keys().collect::<Vec<_>>()
+        );
+        assert!(before == after, "the dashboard changed a profile file");
+    }
+}
+
+#[test]
+fn live_wal_dashboard_reads_committed_usage_without_seeing_an_open_write() {
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp);
+    let mut writer = Store::open_at(&home).unwrap();
+    writer
+        .conn
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    writer
+        .conn
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let database = home.join(crate::store::DATABASE_FILE);
+    let checkpointed = std::fs::read(&database).unwrap();
+    append_fixture_usage(&mut writer, 321, 16);
+    assert!(
+        std::fs::metadata(home.join("thalion.db-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+    assert!(checkpointed == std::fs::read(&database).unwrap());
+
+    let pending = writer.conn.transaction().unwrap();
+    assert_eq!(
+        pending
+            .execute("UPDATE usage_records SET input=99", [])
+            .unwrap(),
+        1
+    );
+    let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
+    assert_eq!(page.groups.len(), 1);
+    let group = &page.groups[0];
+    assert_eq!(group.calls, 1);
+    assert_eq!(group.actual["input"].tokens, 16);
+    pending.rollback().unwrap();
+    assert!(checkpointed == std::fs::read(&database).unwrap());
+}
+
+#[test]
+fn usage_reader_refuses_an_incomplete_wal_pair_without_creating_a_sidecar() {
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp);
+    let mut writer = Store::open_at(&home).unwrap();
+    append_fixture_usage(&mut writer, 322, 21);
+    drop(writer);
+    std::fs::write(home.join("thalion.db-wal"), []).unwrap();
+    let before = fixture_inventory(&home);
+
+    let result = crate::store::read_usage_page(&home, UsageAxis::Session, None);
+    assert!(before == fixture_inventory(&home));
+    assert!(result.is_err());
+}
+
+#[test]
+fn cold_usage_reader_treats_uri_punctuation_in_the_profile_as_path_bytes() {
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp).join("local #usage %2F 统计");
+    let mut writer = Store::open_at(&home).unwrap();
+    append_fixture_usage(&mut writer, 323, 22);
+    drop(writer);
+    let before = fixture_inventory(&home);
+
+    let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
+    assert_eq!(page.groups[0].actual["input"].tokens, 22);
+    assert!(before == fixture_inventory(&home));
+}
+
+#[test]
+fn usage_reader_defers_to_profile_open_or_close_in_progress() {
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp);
+    let mut writer = Store::open_at(&home).unwrap();
+    append_fixture_usage(&mut writer, 324, 24);
+    drop(writer);
+    let before = fixture_inventory(&home);
+
+    let opening = crate::store::lock_database_open(&home).unwrap();
+    assert!(matches!(
+        crate::store::read_usage_page(&home, UsageAxis::Session, None),
+        Err(crate::store::StoreError::UsageSnapshotUnavailable)
+    ));
+    assert!(before == fixture_inventory(&home));
+    drop(opening);
+    let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
+    assert_eq!(page.groups[0].actual["input"].tokens, 24);
+}
+
+#[test]
+fn settings_connection_releases_the_last_wal_after_usage_readers_finish() {
+    use std::sync::{Barrier, mpsc};
+    use std::time::Duration;
+
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp);
+    let mut writer = Store::open_at(&home).unwrap();
+    let settings = crate::store::LanguagePreferences::open_at(&home).unwrap();
+    append_fixture_usage(&mut writer, 325, 25);
+    drop(writer);
+
+    let reader = std::fs::File::open(home.join(crate::store::DATABASE_OPEN_LOCK)).unwrap();
+    reader.lock_shared().unwrap();
+    let ready = Barrier::new(2);
+    let (closed, finished) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            ready.wait();
+            drop(settings);
+            closed.send(()).unwrap();
+        });
+        ready.wait();
+        let closing = finished.recv_timeout(Duration::from_millis(100));
+        let sidecars_exist =
+            home.join("thalion.db-wal").is_file() && home.join("thalion.db-shm").is_file();
+        drop(reader);
+        assert_eq!(closing, Err(mpsc::RecvTimeoutError::Timeout));
+        assert!(sidecars_exist);
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    let before = fixture_inventory(&home);
+    assert!(!home.join("thalion.db-wal").exists());
+    assert!(!home.join("thalion.db-shm").exists());
+    let page = crate::store::read_usage_page(&home, UsageAxis::Session, None).unwrap();
+    assert_eq!(page.groups[0].actual["input"].tokens, 25);
+    assert!(before == fixture_inventory(&home));
+}
+
+#[cfg(unix)]
+#[test]
+fn readonly_historical_wal_profile_can_be_read_without_sidecars_or_lock_files() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode<'a> {
+        path: &'a Path,
+        old: Permissions,
+    }
+
+    impl Drop for RestoreMode<'_> {
+        fn drop(&mut self) {
+            // This only changes permissions on this test's fixture, before TempDir cleans it up.
+            let _ = fs::set_permissions(self.path, self.old.clone());
+        }
+    }
+
+    let temp = tempdir().unwrap();
+    let home = physical_fixture_root(&temp).join("historical");
+    fs::create_dir(&home).unwrap();
+    let database = home.join(crate::store::DATABASE_FILE);
+    let mut writer = rusqlite::Connection::open(&database).unwrap();
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    crate::store::migrate::migrate_to(&mut writer, 1).unwrap();
+    writer
+        .execute(
+            "INSERT INTO usage_records(id,session_id,provider,model,input,cached_input,created_at)
+             VALUES('old','s','fixture-provider','fixture-model',23,4,'now')",
+            [],
+        )
+        .unwrap();
+    drop(writer);
+
+    let before = fixture_inventory(&home);
+    assert_eq!(
+        before.keys().map(|key| key.as_os_str()).collect::<Vec<_>>(),
+        [database.file_name().unwrap()]
+    );
+    let database_permissions = fs::metadata(&database).unwrap().permissions();
+    let home_permissions = fs::metadata(&home).unwrap().permissions();
+    let verify = {
+        let _restore_database = RestoreMode {
+            path: &database,
+            old: database_permissions.clone(),
+        };
+        fs::set_permissions(&database, Permissions::from_mode(0o400)).unwrap();
+        let _restore_home = RestoreMode {
+            path: &home,
+            old: home_permissions.clone(),
+        };
+        fs::set_permissions(&home, Permissions::from_mode(0o500)).unwrap();
+        crate::store::read_usage_page(&home, UsageAxis::Session, None)
+    };
+
+    assert_eq!(
+        fs::metadata(&home).unwrap().permissions().mode(),
+        home_permissions.mode()
+    );
+    assert_eq!(
+        fs::metadata(&database).unwrap().permissions().mode(),
+        database_permissions.mode()
+    );
+    assert!(
+        before == fixture_inventory(&home),
+        "the dashboard changed the historical fixture"
+    );
+    let page = verify.unwrap();
+    assert_eq!(page.groups.len(), 1);
+    let group = &page.groups[0];
+    assert_eq!(group.calls, 1);
+    assert_eq!(group.actual["input"].tokens, 23);
+    assert!(group.cache_hit.is_none());
+}

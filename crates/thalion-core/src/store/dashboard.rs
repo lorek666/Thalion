@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
+use std::fs::{self, File, Metadata};
+use std::io::{Error, ErrorKind};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, Row, params};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::{
-    DATABASE_FILE, Store, StoreError, migrate, trace::cache_accounting, usage::unsigned_field,
+    DATABASE_FILE, DATABASE_OPEN_LOCK, Store, StoreError, migrate, trace::cache_accounting,
+    usage::unsigned_field,
 };
 use crate::provider::cache_ratio_counts;
 
@@ -264,29 +267,91 @@ pub fn read_usage_page(
         .into());
     }
     let file = home.join(DATABASE_FILE);
-    match std::fs::symlink_metadata(&file) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(UsagePage::default());
+    let gate_path = home.join(DATABASE_OPEN_LOCK);
+    let guard = reader_gate(&gate_path)?;
+    let Some(before) = regular_file(&file)? else {
+        return Ok(UsagePage::default());
+    };
+    let state = sidecars(home)?;
+    let mode = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let mut conn = match state {
+        (false, false) => {
+            Connection::open_with_flags(immutable_uri(&file)?, mode | OpenFlags::SQLITE_OPEN_URI)?
         }
-        Err(error) => return Err(error.into()),
-        Ok(info) if !info.is_file() => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "regular database file required",
-            )
-            .into());
-        }
-        Ok(_) => {}
+        (true, true) if guard.is_some() => Connection::open_with_flags(&file, mode)?,
+        _ => return Err(StoreError::UsageSnapshotUnavailable),
+    };
+    let result = (|| {
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        conn.pragma_update(None, "trusted_schema", false)?;
+        let transaction = conn.transaction()?;
+        let version = migrate::check_current_version(&transaction, migrate::LATEST_VERSION)?;
+        let result = page(&transaction, axis, after, version >= 5)?;
+        transaction.commit()?;
+        Ok(result)
+    })();
+    drop(conn);
+    if state != sidecars(home)? {
+        return Err(StoreError::UsageSnapshotUnavailable);
     }
-    let mut conn = Connection::open_with_flags(
-        file,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    conn.busy_timeout(std::time::Duration::from_secs(2))?;
-    conn.pragma_update(None, "trusted_schema", false)?;
-    let transaction = conn.transaction()?;
-    let version = migrate::check_current_version(&transaction, migrate::LATEST_VERSION)?;
-    let result = page(&transaction, axis, after, version >= 5)?;
-    transaction.commit()?;
-    Ok(result)
+    if state == (false, false) {
+        let after = regular_file(&file)?.ok_or(StoreError::UsageSnapshotUnavailable)?;
+        if before.len() != after.len()
+            || before.modified()? != after.modified()?
+            || (guard.is_none() && regular_file(&gate_path)?.is_some())
+        {
+            return Err(StoreError::UsageSnapshotUnavailable);
+        }
+    }
+    result
+}
+
+fn regular_file(path: &Path) -> Result<Option<Metadata>, StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_file() => Ok(Some(info)),
+        Ok(_) => Err(Error::new(ErrorKind::InvalidInput, "regular profile file required").into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn reader_gate(path: &Path) -> Result<Option<File>, StoreError> {
+    if regular_file(path)?.is_none() {
+        return Ok(None);
+    }
+    let gate = File::open(path)?;
+    match gate.try_lock_shared() {
+        Ok(()) => Ok(Some(gate)),
+        Err(fs::TryLockError::WouldBlock) => Err(StoreError::UsageSnapshotUnavailable),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn sidecars(home: &Path) -> Result<(bool, bool), StoreError> {
+    if regular_file(&home.join("thalion.db-journal"))?.is_some() {
+        return Err(StoreError::UsageSnapshotUnavailable);
+    }
+    Ok((
+        regular_file(&home.join("thalion.db-wal"))?.is_some(),
+        regular_file(&home.join("thalion.db-shm"))?.is_some(),
+    ))
+}
+
+fn immutable_uri(path: &Path) -> Result<String, StoreError> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "profile path is not UTF-8"))?;
+    let mut uri = String::from("file:");
+    let hex = b"0123456789ABCDEF";
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push('%');
+            uri.push(char::from(hex[usize::from(byte >> 4)]));
+            uri.push(char::from(hex[usize::from(byte & 15)]));
+        }
+    }
+    uri.push_str("?immutable=1");
+    Ok(uri)
 }

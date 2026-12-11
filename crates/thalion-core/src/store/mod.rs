@@ -23,6 +23,7 @@ mod tests;
 
 use std::ffi::OsString;
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -50,6 +51,7 @@ pub use usage::{UsageFilter, UsageRecord};
 
 /// The database file below `THALION_HOME` (or `~/.thalion`).
 pub const DATABASE_FILE: &str = "thalion.db";
+const DATABASE_OPEN_LOCK: &str = "thalion.db.open.lock";
 
 /// Errors from opening or using the store.
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +120,8 @@ pub enum StoreError {
     UsageCountOutOfRange,
     #[error("the usage cursor does not match the requested grouping")]
     InvalidUsageCursor,
+    #[error("a consistent read-only usage snapshot is unavailable")]
+    UsageSnapshotUnavailable,
     #[error("the blocking store worker stopped")]
     WorkerStopped,
 }
@@ -201,7 +205,7 @@ pub struct TaskRecord {
 
 /// One open SQLite database.
 pub struct Store {
-    pub(crate) conn: Connection,
+    pub(crate) conn: ProfileConnection,
     path: PathBuf,
     active_lock: fs::File,
     history_lock_path: PathBuf,
@@ -218,7 +222,7 @@ impl Store {
         let home = home.as_ref();
         // Serialize opens, including the transition to a shared lifetime lock.
         // Both locks are released by the OS even when the process is killed.
-        let _opening = lock_database_open(home)?;
+        let opening = lock_database_open(home)?;
         let active = open_lock_file(&home.join("thalion.db.active.lock"))?;
         let first_connection = match active.try_lock() {
             Ok(()) => true,
@@ -226,8 +230,8 @@ impl Store {
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
         let (conn, path) = open_and_migrate(home)?;
-        let store = Self {
-            conn,
+        let mut store = Self {
+            conn: ProfileConnection { conn, gate: None },
             path,
             active_lock: active,
             history_lock_path: std::path::absolute(home.join("thalion.db.history.lock"))?,
@@ -237,6 +241,7 @@ impl Store {
             store.active_lock.unlock()?;
         }
         store.active_lock.lock_shared()?;
+        store.conn.coordinate_close(opening)?;
         Ok(store)
     }
 
@@ -426,9 +431,54 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> 
 
 fn lock_database_open(home: &Path) -> Result<fs::File, StoreError> {
     fs::create_dir_all(home)?;
-    let lock = open_lock_file(&home.join("thalion.db.open.lock"))?;
+    let lock = open_lock_file(&home.join(DATABASE_OPEN_LOCK))?;
     lock.lock()?;
     Ok(lock)
+}
+
+pub(crate) struct ProfileConnection {
+    conn: Connection,
+    gate: Option<fs::File>,
+}
+
+impl ProfileConnection {
+    fn open(home: &Path) -> Result<Self, StoreError> {
+        let opening = lock_database_open(home)?;
+        let (conn, _) = open_and_migrate(home)?;
+        let mut profile = Self { conn, gate: None };
+        profile.coordinate_close(opening)?;
+        Ok(profile)
+    }
+
+    fn coordinate_close(&mut self, opening: fs::File) -> Result<(), StoreError> {
+        opening.unlock()?;
+        self.gate = Some(opening);
+        Ok(())
+    }
+}
+
+impl Deref for ProfileConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl DerefMut for ProfileConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+impl Drop for ProfileConnection {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.gate
+            && let Err(error) = gate.lock()
+        {
+            tracing::warn!(kind = ?error.kind(), "profile close lock unavailable");
+        }
+    }
 }
 
 fn open_and_migrate(home: &Path) -> Result<(Connection, PathBuf), StoreError> {
