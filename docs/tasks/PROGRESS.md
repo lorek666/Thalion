@@ -4,6 +4,10 @@
 
 M2：[桌面首步 #46](../../../evidence/m2-t01/solo-native-delivery/receipt.md)、[语言存储 #47](../../../evidence/m2-t02a-language-preference/receipt.md)、[正式窗口与重开 #48](../../../evidence/m2-t02b-native-preferences/receipt.md)、[模型目录 #49](../../../evidence/m2-t03a-model-catalog/receipt.md)、[写入争用 #50](../../../evidence/history-writer-contention/receipt.md)、[凭据与连接 #51](../../../evidence/m2-t03b-connection-profile/receipt.md)、[保存选择 #52](../../../evidence/m2-t03c-model-setup/receipt.md)、[双语第二步 #53](../../../evidence/m2-t03c-connection-window/receipt.md)、[工作文件夹 #54](../../../evidence/m2-t04-workspace/receipt.md)、[回复语言 #55](../../../evidence/m2-t04-chat-language/receipt.md)、[整理宿主 #56](../../../evidence/m2-t04-organizer-session/receipt.md)、[双语对话窗口 #57](../../../evidence/m2-t04-conversation-window/receipt.md) 与[源码预览说明 #59](M2-source-guide-pr59-evidence.md) 已合入 `1dc5e41` 并验收主线 9/9，#46–57、#59 专属树已清理。正在推进 #58 看板后端只读 WAL 边界修复与看板窗口交付，以及 M2 后续项（T03c 根地址复用、T06 诊断导出、T07 MCP Client、M2 Eval 扩展）；真人三分钟与发布仍未验收。下方为历史快照。
 
+**2026-12-11 续接。** [#60 中转站地址复用](https://github.com/lorek666/Thalion/pull/60) 和 [#61 四项普通 Eval](https://github.com/lorek666/Thalion/pull/61) 已通过本机整仓预检并开草稿，等待各自三平台 CI 和主线验收。#60 Rust 631、前端 57、Eval 普通及强制各 25/25，原生探针通过；#61 Rust 631、前端 51、Eval 普通及强制各 29/29，安全各 3/3，主线用例数仍为 25。
+
+**看板和诊断。** [#58](https://github.com/lorek666/Thalion/pull/58) 精确草稿头 `33a0ab7` 上重现两项历史 WAL 失败，活动库进一步证实读到已提交记录、看不到未提交改动。保留失败与草稿；修复需验证历史资料和活动写入都能安全读取。T06 在隔离候选修复没有能力资料时误标为“已覆盖当前型号”，并固定 ZIP 成员元数据；核心 201 单测、5 集成、格式、Clippy 和依赖审计通过。正式导出、实际选择器和产品取数仍待验。当前聊天继续独立推进。
+
 当前里程碑：M1
 当前优先事项：M1-T10 会话恢复派发中，基线 `4b73181040080a3a14211be650fc1a9bd37d6d04`。M1-T07 已合并为 `4b73181`（main CI 48086683646 attempt 2 9/9）。全部 D 决策已定；后续 T11/T13 → T12/T15 → T16 → T14 → T17 → T18。
 
