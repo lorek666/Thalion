@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     thread::{self, JoinHandle},
     time::Instant,
@@ -16,6 +17,7 @@ use crate::{
     DirectoryBinding, ProcessRestart, RestartStatus, StdioLaunch, StdioPipes,
     connected::{DIRECTORY_TIMEOUT, DirectoryConnection},
     pool::DirectorySnapshot,
+    stdio_cache,
 };
 
 /// Read-only directories for locally authorized stdio services.
@@ -24,9 +26,19 @@ pub struct StdioDirectoryPool {
     slots: BTreeMap<String, Slot>,
 }
 
+/// A complete display snapshot for one view. Its labels carry no tool authorization.
+#[derive(Debug)]
+pub enum StdioDirectoryView {
+    /// Cached labels, with a refresh in the existing native worker.
+    Cached(Arc<[String]>),
+    /// Labels from the service's current complete response.
+    Live(Arc<[String]>),
+}
+
 struct Slot {
     binding: DirectoryBinding,
     launch: StdioLaunch,
+    public_cache: Option<PathBuf>,
     worker: OnceLock<Option<Worker>>,
 }
 
@@ -56,10 +68,36 @@ impl StdioDirectoryPool {
             entry.insert(Slot {
                 binding,
                 launch,
+                public_cache: None,
                 worker: OnceLock::new(),
             });
         }
         Some(Self { slots })
+    }
+
+    /// Enable on-disk display caching for explicitly known public, unauthenticated slots.
+    /// Call during construction before using or closing any slot. The home belongs to the host.
+    pub fn with_public_cache(mut self, home: &Path, public_services: &[&str]) -> Option<Self> {
+        if !home.is_absolute() || self.slots.values().any(|slot| slot.worker.get().is_some()) {
+            return None;
+        }
+        for service in public_services {
+            self.slots.get_mut(*service)?.public_cache = Some(home.to_owned());
+        }
+        Some(self)
+    }
+
+    /// Take a display snapshot, refreshing in the background if cached labels were available.
+    /// Keep the returned snapshot for the current context window.
+    pub async fn initial_directory(&self, local_id: &str) -> Option<StdioDirectoryView> {
+        let slot = self.slots.get(local_id)?;
+        if let Some(home) = slot.public_cache.clone()
+            && let Some(labels) = stdio_cache::load(home, slot.binding.clone()).await
+        {
+            let worker = slot.worker.get_or_init(|| Worker::start(slot)).as_ref()?;
+            return (!*worker.closing.borrow()).then(|| StdioDirectoryView::Cached(labels.into()));
+        }
+        self.directory(local_id).await.map(StdioDirectoryView::Live)
     }
 
     /// Return a complete current directory, waiting through bounded restart attempts.
@@ -101,6 +139,18 @@ impl StdioDirectoryPool {
             Some(worker) => worker.wait_for_cleanup().await,
             None => true,
         }
+    }
+
+    /// Disable a public slot, wait for its worker, and forget its saved display labels.
+    pub async fn forget_public_directory(&self, local_id: &str) -> bool {
+        let Some(home) = self
+            .slots
+            .get(local_id)
+            .and_then(|slot| slot.public_cache.clone())
+        else {
+            return false;
+        };
+        self.close(local_id).await && stdio_cache::remove(home, local_id.to_owned()).await
     }
 
     /// Stop all workers, including those waiting to retry, and await cleanup.
@@ -148,6 +198,7 @@ impl Worker {
         let (completion, finished) = watch::channel(None);
         let binding = slot.binding.clone();
         let launch = slot.launch.clone();
+        let public_cache = slot.public_cache.clone();
         let thread = thread::Builder::new()
             .name("thalion-mcp-stdio".into())
             .spawn(move || {
@@ -156,7 +207,13 @@ impl Worker {
                         .enable_all()
                         .build()
                         .is_ok_and(|runtime| {
-                            runtime.block_on(Self::run(binding, launch, shutdown, updates))
+                            runtime.block_on(Self::run(
+                                binding,
+                                launch,
+                                public_cache,
+                                shutdown,
+                                updates,
+                            ))
                         })
                 });
                 completion.send_replace(Some(clean));
@@ -181,6 +238,7 @@ impl Worker {
     async fn run(
         binding: DirectoryBinding,
         launch: StdioLaunch,
+        public_cache: Option<PathBuf>,
         mut closing: watch::Receiver<bool>,
         updates: watch::Sender<AttemptView>,
     ) -> bool {
@@ -212,7 +270,7 @@ impl Worker {
                         biased;
                         _ = closing.wait_for(|closed| *closed) => {},
                         _ = process.wait_for_exit() => {},
-                        () = Self::discover(pipes, binding.clone(), &snapshot) => {},
+                        () = Self::discover(pipes, &binding, public_cache.as_deref(), &snapshot) => {},
                     }
                 }
                 DirectorySnapshot::invalidate(&snapshot);
@@ -228,13 +286,14 @@ impl Worker {
 
     async fn discover(
         pipes: StdioPipes,
-        binding: DirectoryBinding,
+        binding: &DirectoryBinding,
+        public_cache: Option<&Path>,
         snapshot: &watch::Sender<DirectorySnapshot>,
     ) {
         let mut connection_state = snapshot.subscribe();
         let connection = timeout(
             DIRECTORY_TIMEOUT,
-            DirectoryConnection::attach(pipes, binding, snapshot.clone()),
+            DirectoryConnection::attach(pipes, binding.clone(), snapshot.clone()),
         )
         .await;
         let Ok(Some(connection)) = connection else {
@@ -246,6 +305,9 @@ impl Worker {
             labels = connection.directory() => labels,
         };
         if let Some(labels) = labels {
+            if let Some(home) = public_cache {
+                stdio_cache::save(home, binding, &labels);
+            }
             DirectorySnapshot::publish(snapshot, labels);
             let _ = connection_state
                 .wait_for(DirectorySnapshot::unavailable)

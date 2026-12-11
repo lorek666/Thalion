@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rmcp.workspace = true
+thalion-core = { path = "../thalion-core" }
 tokio = { workspace = true, features = ["io-util", "process", "time"] }
 tracing.workspace = true
 
