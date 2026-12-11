@@ -65,3 +65,14 @@
 **候选。** #70 头 `fde1e3f` 完成 17 项本机检查、653 项 Rust 测试、57 项前端测试和 10 项原生 stdio 回执。普通和强制压缩各 52/52，安全各 3/3。[草稿 PR](https://github.com/lorek666/Thalion/pull/70) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48858565325)
 
 **T07b 夹具复验。** #69 上一头三平台 Rust 均通过。macOS Eval 第一次在启动前被取消，单补后整套 9/9。已正常同步 #58 合并后的主线，当前草稿头 `ac9b51a` 的增量只涉及进程测试夹具。[草稿 PR](https://github.com/lorek666/Thalion/pull/69) · [最新候选 CI](https://github.com/lorek666/Thalion/actions/runs/48860696721)
+
+**T07b 夹具已合并。** `ac9b51a` 的候选 CI 9/9，合入 `bcc2a96`，本机主线已同步。合并提交的 CI 尚在运行。逐次调用 #70 已同步这一基线并通过本机冻结检查。[主线 CI](https://github.com/lorek666/Thalion/actions/runs/48865563652) · [#70 更新后的 CI](https://github.com/lorek666/Thalion/actions/runs/48866541046)
+
+## M2-T07e Streamable HTTP 公开目录
+
+依据 [PRD §5.4](../../PRD.md)、[MCP 规格](../spec/mcp.md)与调研 §3.13。宿主登记固定的 HTTPS 服务地址，按首次索取目录惰性连接。同一服务共用握手和目录快照。对端版本必须等于宿主登记版本，工具名称沿用本地目录规则，合格结果只供展示。限制单个响应体、目录页数和游标。每次请求均绑定登记地址，关闭代理、重定向、自动重试和会话重建。
+
+- [x] 本机回环覆盖连接复用、JSON 和 SSE 体积限制、版本不符、会话到期和重定向。可信证书可以完成握手和目录读取，未知证书及主机名不符时服务器收不到应用请求。[协议回归](../../../evidence/m2-t07e-http-directory/http-protocol.log) · [TLS 回环](../../../evidence/m2-t07e-http-directory/https-local-transport.log)
+- [ ] 冻结全仓检查、候选及合并后的三平台 CI、专项证据和清理。
+
+HTTP 工具执行、登录及账号缓存分区随后续工作验收。

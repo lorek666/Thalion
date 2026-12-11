@@ -24,7 +24,7 @@ M2-T01 的许可裁定仅适用于 `target-lexicon@0.12.16` 的 `Apache-2.0 WITH
 | tracing-subscriber | 日志输出 | thalion-cli、apps/desktop | M0 |
 | ulid | ID 生成 | core | M0 |
 | time | 时间（RFC 3339） | 全部 | M0 |
-| reqwest（rustls-tls、json、stream） | HTTP | providers、tools | M0 |
+| reqwest（rustls-tls、json、stream） | HTTP | providers、tools（M0），mcp（M2-T07e） | M0 |
 | eventsource-stream | SSE 解析 | providers | M0 |
 | keyring | 凭据 | core、providers | M0 |
 | rust-i18n | Rust 侧文案 | 全部 | M0 |
@@ -37,10 +37,12 @@ M2-T01 的许可裁定仅适用于 `target-lexicon@0.12.16` 的 `Apache-2.0 WITH
 | clap（derive） | 命令行参数 | thalion-cli | M0 |
 | toml | 读 task.toml 与配置 | core、cli | M0 |
 | tempfile | 测试临时目录；运行时临时文件 | 全部（dev）；core | M0 |
-| wiremock | mock HTTP server | providers、tools（dev） | M0 |
+| wiremock | mock HTTP server | providers、tools（M0），mcp（M2-T07e），仅开发依赖 | M0 |
 | rusqlite（bundled） | SQLite | core | M1 |
 | tiktoken-rs | 本地 token 估算 | core | M1 |
 | rmcp | MCP 客户端 | mcp | M2 |
+| http-body-util（MIT，沿用锁定的 0.1.5） | 在解码 JSON 和 SSE 前限制 MCP HTTP 响应字节数 | thalion-mcp | M2-T07e |
+| sse-stream（MIT OR Apache-2.0，0.2.6） | 使用同一 SDK 依赖解析有界 SSE 响应 | thalion-mcp | M2-T07e |
 | nix（MIT，沿用锁定的 0.32，`process`、`signal`） | 为明确批准连接的 MCP stdio 服务建立及终止 Unix 进程组 | thalion-mcp（仅 Unix） | M2-T07b |
 | nix（同一锁定版本，`event`） | 在回收组长前监听 macOS 进程退出；后代仍持有管道时也能停止并回收当前连接 | thalion-mcp（仅 macOS） | M2-T07b |
 | process-wrap（MIT OR Apache-2.0，11.0.0，`std`、`job-object`、`kill-on-drop`） | Windows 子进程以挂起状态进入 Job Object，绑定后启动；显式结束并查询整个 Job，宿主释放句柄也会终止仍在其中的成员 | thalion-mcp（仅 Windows） | M2-T07b |
@@ -52,6 +54,8 @@ M2-T01 的许可裁定仅适用于 `target-lexicon@0.12.16` 的 `Apache-2.0 WITH
 | sqlite-vec | 向量召回 | core | P1.2 之后，需用户另行同意 |
 
 M2-T07b 的定版由用户在当前 Goal 授权。`rmcp 3.13.0` 的默认子进程包装无法保证 Unix 父进程先退出后整组回收；应用自己持有进程组或 Job Object。Windows 固定 `process-wrap 11.0.0`，其依赖可继续锁在 `windows 0.62.2`；`11.1.0` 改用 `windows ^0.101`。`11.0.0` 的归档已与 crates.io 校验和核对，并含 MIT 和 Apache-2.0 许可正文。加入正式锁需通过现有 `cargo deny` 和三平台验收。详见[进程回收证据](../../../evidence/m2-t07b-stdio/process-lifetime-review.md)。
+
+M2-T07e 在当前 Goal 的授权下复用锁定的 `reqwest 0.12.28` 和 Rustls，并启用 `rmcp` 的 Streamable HTTP 协议层。适配器使用 `http-body-util` 限制响应体大小，`sse-stream` 提供与 SDK 一致的事件类型和解析，两者的归档均含许可证正文。现行许可和来源检查通过。本机回环 HTTPS 已核对有效信任根、未知证书和主机名校验。[许可检查](../../../evidence/m2-t07e-http-directory/http-existing-stack-deny.log) · [TLS 回环验收](../../../evidence/m2-t07e-http-directory/https-local-transport.log)
 
 ## 前端（pnpm，M2 起）
 react、react-dom、typescript、vite、i18next、react-i18next、@tauri-apps/api 及官方插件、vitest、@testing-library/react、eslint、prettier。
