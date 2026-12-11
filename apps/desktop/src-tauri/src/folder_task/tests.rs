@@ -269,6 +269,16 @@ async fn chat_only_preserves_the_conversation_without_offering_files_or_an_undo(
     assert!(requests.iter().all(|request| request.tools.is_empty()));
     assert!(requests[1].messages.starts_with(&requests[0].messages));
     assert_eq!(requests[1].messages.len(), 3);
+    let first_event = chat.history.lock().await.events().remove(0);
+    {
+        let mut diagnostics = chat.diagnostics.lock().unwrap();
+        assert!(diagnostics.build(None).is_ok());
+        diagnostics.observe(&first_event);
+        assert_eq!(
+            diagnostics.build(None).err(),
+            Some(thalion_core::diagnostics::DiagnosticError::InvalidSnapshot)
+        );
+    }
     chat.close();
     assert!(
         chat.run(

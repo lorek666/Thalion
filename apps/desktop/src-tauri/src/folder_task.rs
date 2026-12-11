@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use thalion_core::agent::{Agent, SessionHistory, TaskRequest};
+use thalion_core::diagnostics::{DiagnosticCall, DiagnosticObservations};
+use thalion_core::event::Event;
 use thalion_core::permission::DefaultPermissionService;
 use thalion_core::provider::{Provider, Usage};
 use thalion_core::session::{Part, Role, TaskEndKind, TaskOutcome};
@@ -80,6 +82,7 @@ pub(crate) struct FolderConversation {
     workspace: Arc<SelectedWorkspace>,
     session: String,
     history: Arc<AsyncMutex<SessionHistory>>,
+    diagnostics: Arc<Mutex<DiagnosticObservations>>,
     state: Mutex<State>,
 }
 
@@ -108,9 +111,11 @@ struct CheckedModel<'a> {
 
 impl FolderConversation {
     pub(crate) fn new(workspace: SelectedWorkspace) -> Self {
+        let session = new_tool_id();
         Self {
             workspace: Arc::new(workspace),
-            session: new_tool_id(),
+            diagnostics: Arc::new(Mutex::new(DiagnosticObservations::new(session.clone()))),
+            session,
             history: Arc::default(),
             state: Mutex::default(),
         }
@@ -236,6 +241,7 @@ impl FolderConversation {
             register_organizer_tools(&mut registry).map_err(|_| TaskError::Unavailable)?;
         }
         let observe = active.clone();
+        let diagnostics = self.diagnostics.clone();
         let first = history.messages().len();
         let permission = DefaultPermissionService::new();
         let result = Agent::new(model.provider, &registry, &permission, active.as_ref())
@@ -243,7 +249,15 @@ impl FolderConversation {
                 &mut history,
                 TaskRequest::conversation(model.model, message, locale),
                 &ctx,
-                move |event| observe.observe(event),
+                move |event| {
+                    if !matches!(event, Event::AssistantDelta(_)) {
+                        diagnostics
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .observe(event);
+                    }
+                    observe.observe(event);
+                },
             )
             .await;
         let effects = active.take_effects();
@@ -262,15 +276,23 @@ impl FolderConversation {
                 state.undoable.insert(active.id.clone());
             }
         }
+        let telemetry = history.take_task_telemetry();
+        let calls = DiagnosticCall::from_recent_telemetry(&telemetry);
         let telemetry_saved = store
             .append_task_telemetry(
                 self.session.clone(),
                 active.id.clone(),
                 ctx.workspace.clone(),
-                history.take_task_telemetry(),
+                telemetry,
             )
             .await
             .is_ok();
+        if telemetry_saved && !calls.is_empty() {
+            self.diagnostics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .observe_committed_calls(calls);
+        }
         Ok(TaskReply {
             answers,
             meter: effects.meter,
@@ -314,6 +336,10 @@ impl FolderConversation {
         })
         .await
         .map_err(|_| TaskError::Unavailable)??;
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe_undo(report.files_restored > 0, !report.conflicts.is_empty());
         if report.conflicts.is_empty() {
             self.state
                 .lock()

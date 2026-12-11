@@ -5,6 +5,7 @@
 pub mod agent;
 
 pub mod context;
+pub mod diagnostics;
 pub mod event;
 pub mod permission;
 pub mod prompt;
