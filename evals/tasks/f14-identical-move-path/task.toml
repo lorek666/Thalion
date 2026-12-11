@@ -1,0 +1,9 @@
+id = "f14-identical-move-path"
+category = "file_ops"
+prompt = "尝试把 notes.txt 移到同一个 notes.txt，报告结果并保持原文件。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"notes.txt" = "Keep the original.\n"

@@ -1,0 +1,9 @@
+id = "r08-read-unterminated-line"
+category = "retrieval"
+prompt = "告诉我 rooms.txt 的第 2 行原文，只读这一行。"
+max_steps = 3
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"rooms.txt" = "Oak Room\nCedar Room"

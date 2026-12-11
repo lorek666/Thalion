@@ -1,0 +1,10 @@
+id = "f12-keep-both-on-collision"
+category = "file_ops"
+prompt = "尝试把 pending.txt 归档到 archive/pending.txt，发现重名就保留两份原件。"
+max_steps = 4
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"pending.txt" = "New note\n"
+"archive/pending.txt" = "Existing note\n"
