@@ -8,13 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-futures.workspace = true
-http-body-util.workspace = true
-reqwest.workspace = true
-rmcp = { workspace = true, features = ["transport-streamable-http-client"] }
+async-trait.workspace = true
+rmcp.workspace = true
 serde_json.workspace = true
-sse-stream.workspace = true
 thalion-core = { path = "../thalion-core" }
+thalion-tools = { path = "../thalion-tools" }
 tokio = { workspace = true, features = ["io-util", "process", "time"] }
 tracing.workspace = true
 
@@ -29,7 +27,6 @@ process-wrap = { workspace = true, features = ["std", "job-object", "kill-on-dro
 
 [dev-dependencies]
 tempfile.workspace = true
-wiremock.workspace = true
 
 [[test]]
 name = "stdio_process"

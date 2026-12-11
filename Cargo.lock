@@ -3762,10 +3762,7 @@ version = "3.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3649431065fbd379791432dfdf5568c27223f07b1ee12f3f911242c8766f2fe7"
 dependencies = [
- "base64 0.23.1",
- "bytes",
  "futures",
- "http",
  "indexmap 2.14.2",
  "jiff 1.1.1",
  "libc",
@@ -3774,7 +3771,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -4458,19 +4454,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sse-stream"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
-dependencies = [
- "bytes",
- "futures-util",
- "http-body",
- "http-body-util",
- "pin-project-lite",
-]
-
-[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5045,19 +5028,16 @@ dependencies = [
 name = "thalion-mcp"
 version = "0.0.0"
 dependencies = [
- "futures",
- "http-body-util",
+ "async-trait",
  "nix 0.32.0",
  "process-wrap",
- "reqwest 0.12.28",
  "rmcp",
  "serde_json",
- "sse-stream",
  "tempfile",
  "thalion-core",
+ "thalion-tools",
  "tokio",
  "tracing",
- "wiremock",
 ]
 
 [[package]]
