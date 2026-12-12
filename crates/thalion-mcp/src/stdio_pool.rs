@@ -17,15 +17,12 @@ use tracing::subscriber::{NoSubscriber, with_default};
 
 use crate::{
     DirectoryBinding, ProcessRestart, RestartStatus, StdioLaunch, StdioPipes,
+    calls::{self, DEFAULT_CALL_TIMEOUT},
     connected::{DIRECTORY_TIMEOUT, DirectoryConnection},
     pool::DirectorySnapshot,
     received::qualified_label,
     stdio_cache,
 };
-
-mod calls;
-
-const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Directories and approved calls for locally authorized stdio services.
 /// Each service owns one lazy worker and can retry only after cleanup.
