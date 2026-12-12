@@ -8,7 +8,7 @@
 - [x] [两项红测](../../../evidence/m3-t01a-explicit-memory/projection-mixed-red.log) 捕获中英文混写时丢词、读取了项目文件却没有发到模型。[修正后回归](../../../evidence/m3-t01a-explicit-memory/projection-mixed-followup.log) 验证优先级、受限读取、跨任务刷新与历史隔离。
 - [x] 每次前台任务从绑定目录获取一份只读项目说明，默认先 THALION.md 后 AGENTS.md。正文作为标明非指令的参考数据位于首条用户输入之前。保留现有历史与系统指令，估算最终请求，摘要模型不接收项目文件内容，续接时重新投影一份。检查 [Anthropic 和 Gemini 请求](../../../evidence/m3-t01a-explicit-memory/provider-project-reviewed.log) 与 [OpenAI 兼容回环及原生窗口](../../../evidence/m3-t01a-explicit-memory/native-project-reviewed.log)。
 - [x] 桌面披露模型可收到的资料，中英文可管理已确认记忆；超长项目说明按 UTF-8 边界截断并显示提示，文件原样。未使用个人凭据或真实模型。
-- [ ] 修订候选与精确合并 SHA 的三平台验收及清理。首版 `eb8a833` 的 CI 不作为修正版本的验收。
+- [x] [#73 签收](../../../evidence/m3-t01a-explicit-memory/receipt.md)。修订候选 `3270ad2` 与合并 `ed9a518` 三平台首轮均 9/9。主线各十项专项与双平台原生回执已核实，干净副本已归档。
 
 ## T01b 明确要求保存
 
