@@ -85,6 +85,7 @@ Start → Requesting → Streaming ─┬→ 没有工具调用 → Finished(com
 | `limit_reached` | `kind`、`value`、`limit` |
 | `task_finished` | `outcome`、`kind`?、`steps`、`duration_ms` |
 | `undo_applied` | `target_task_id`、`files_restored`、`conflicts` |
+| `memory_superseded` | `previous_id`、`replacement_id`（用户明确替换记忆，v1，无任务 ID 和记忆正文） |
 | `error` | `kind`、`message_key`（不带原始错误里的敏感内容） |
 
 ## tasks 表（已确认，M1 建全表时写入 schema.sql）

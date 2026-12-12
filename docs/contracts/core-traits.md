@@ -76,7 +76,9 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 `Usage` 中的计数均表示 Provider 实际报告的值。显式 `0` 保留为 `Some(0)`，缺失或 `null` 读作 `None`，不得将缺失值填成零。OpenAI 兼容接口的 JSON 回复与 SSE 用量块的 `total` 取自 `usage.total_tokens`。`UsageRecorded` 通过展平 `usage` 输出原有的顶层字段，Rust 结构只保留各计数一处来源。新 `usage_recorded` 事件使用 v2，缺失的 Option 字段省略；读取器继续兼容全部 v1 事件，其他未改变结构的事件仍使用 v1。之后持久化到 `usage_records` 时，缺失字段写入 SQL `NULL`。
 
 ## 事件（events 表 payload，serde tag = "type"）
-`session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `error`
+`session_started` · `user_message` · `assistant_delta` · `assistant_message` · `tool_proposed` · `permission_decided` · `effect_intended` · `tool_started` · `tool_finished` · `checkpoint_created` · `usage_recorded` · `compacted` · `limit_reached` · `task_finished` · `undo_applied` · `memory_superseded` · `error`
+
+`memory_superseded` v1 用于记忆面板中用户明确选中旧记录并确认替换的操作。在宿主绑定的文件夹会话内追加，不带 `task_id`，仅增加 `previous_id`、`replacement_id` 两个 ULID。事件不含记忆正文或路径。旧记录归档、新记录激活、FTS 索引与事件必须在同一事务提交。普通编辑保留 ID，删除硬删除，不生成替换事件。
 
 公共字段：`v`（该事件 payload 的版本，从 1 开始；改字段含义或删字段要升版本，读取时兼容所有旧版本）、`id`（ULID）、`session_id`、`task_id`、`ts`（RFC3339）、`seq`（会话内单调递增）。
 
