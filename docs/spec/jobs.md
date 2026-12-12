@@ -3,7 +3,7 @@
 对应 PRD §5.6。表结构见 `docs/contracts/schema.sql` 的 `jobs`。
 
 ## 状态与类型
-- `status`：`queued` / `running` / `paused` / `succeeded` / `failed` / `cancelled`（schema 暂未加 CHECK 约束，见 PROGRESS 待办）。
+- `status`：`queued` / `running` / `paused` / `succeeded` / `failed` / `cancelled`。M1 D7 已定，现行 schema 与迁移均包含 CHECK 约束。
 - 初始 `kind`：`compact`（预压缩）、`memory_extract`、`mcp_refresh`、`checkpoint_gc`、`scheduled`。
 - `progress` 取 0–1；`payload_json` / `result_json` 不存凭据和完整文件内容。
 
