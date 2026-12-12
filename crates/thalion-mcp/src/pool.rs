@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    pin::Pin,
     sync::{Arc, OnceLock},
 };
 
@@ -25,6 +26,10 @@ pub(crate) enum DirectorySnapshot {
 impl DirectorySnapshot {
     pub(crate) fn unavailable(&self) -> bool {
         matches!(self, Self::Unavailable)
+    }
+
+    pub(crate) async fn wait_until_unavailable(receiver: &mut watch::Receiver<Self>) {
+        drop(receiver.wait_for(Self::unavailable).await);
     }
 
     pub(crate) fn publish(sender: &watch::Sender<Self>, labels: Vec<String>) {
@@ -62,20 +67,42 @@ struct DirectoryWorker {
 ///
 /// Each slot shares one complete snapshot among observers. Closing the slot or
 /// losing its transport invalidates its snapshot for the lifetime of this pool.
-pub struct DirectoryPool<Open> {
+pub struct DirectoryPool {
     slots: BTreeMap<String, Slot>,
-    open: Arc<Open>,
+    open: Arc<Connector>,
 }
 
-impl<Open, Attempt, Stream> DirectoryPool<Open>
-where
-    Open: Fn(String) -> Attempt + Send + Sync + 'static,
-    Attempt: Future<Output = Option<Stream>>,
-    Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+type ConnectAttempt = Pin<Box<dyn Future<Output = Option<DirectoryConnection>> + Send>>;
+type Connector =
+    dyn Fn(DirectoryBinding, watch::Sender<DirectorySnapshot>) -> ConnectAttempt + Send + Sync;
+
+impl DirectoryPool {
     /// Register the host's service bindings. Reject duplicate identities and
     /// colliding labels before the host opens any streams.
-    pub fn new(bindings: impl IntoIterator<Item = DirectoryBinding>, open: Open) -> Option<Self> {
+    pub fn new<Open, Attempt, Stream>(
+        bindings: impl IntoIterator<Item = DirectoryBinding>,
+        open: Open,
+    ) -> Option<Self>
+    where
+        Open: Fn(String) -> Attempt + Send + Sync + 'static,
+        Attempt: Future<Output = Option<Stream>> + Send + 'static,
+        Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::with_connector(bindings, move |binding, snapshot| {
+            let pending = open(binding.local_id.clone());
+            Box::pin(
+                async move { DirectoryConnection::attach(pending.await?, binding, snapshot).await },
+            )
+        })
+    }
+
+    pub(crate) fn with_connector(
+        bindings: impl IntoIterator<Item = DirectoryBinding>,
+        open: impl Fn(DirectoryBinding, watch::Sender<DirectorySnapshot>) -> ConnectAttempt
+        + Send
+        + Sync
+        + 'static,
+    ) -> Option<Self> {
         let mut slots = BTreeMap::new();
         let mut labels = BTreeSet::new();
         for binding in bindings {
@@ -133,7 +160,7 @@ where
     }
 }
 
-impl<Open> Drop for DirectoryPool<Open> {
+impl Drop for DirectoryPool {
     fn drop(&mut self) {
         for slot in self.slots.values() {
             if let Some(Some(worker)) = slot.worker.get() {
@@ -144,12 +171,7 @@ impl<Open> Drop for DirectoryPool<Open> {
 }
 
 impl DirectoryWorker {
-    fn start<Open, Attempt, Stream>(binding: DirectoryBinding, open: Arc<Open>) -> Option<Self>
-    where
-        Open: Fn(String) -> Attempt + Send + Sync + 'static,
-        Attempt: Future<Output = Option<Stream>>,
-        Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    {
+    fn start(binding: DirectoryBinding, open: Arc<Connector>) -> Option<Self> {
         let (snapshot, _) = watch::channel(DirectorySnapshot::Pending);
         let (completion, finished) = watch::channel(None);
         let worker_snapshot = snapshot.clone();
@@ -171,36 +193,28 @@ impl DirectoryWorker {
         Some(Self { snapshot, finished })
     }
 
-    async fn discover<Open, Attempt, Stream>(
+    async fn discover(
         binding: DirectoryBinding,
-        open: Arc<Open>,
+        open: Arc<Connector>,
         snapshot: &watch::Sender<DirectorySnapshot>,
-    ) -> bool
-    where
-        Open: Fn(String) -> Attempt,
-        Attempt: Future<Output = Option<Stream>>,
-        Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    {
+    ) -> bool {
         let mut closure = snapshot.subscribe();
         let connection = tokio::select! {
             biased;
-            _ = closure.wait_for(DirectorySnapshot::unavailable) => return true,
-            connection = timeout(DIRECTORY_TIMEOUT, async {
-                let stream = open(binding.local_id.clone()).await?;
-                DirectoryConnection::attach(stream, binding, snapshot.clone()).await
-            }) => connection.ok().flatten(),
+            () = DirectorySnapshot::wait_until_unavailable(&mut closure) => return true,
+            connection = timeout(DIRECTORY_TIMEOUT, open(binding, snapshot.clone())) => connection.ok().flatten(),
         };
         let Some(connection) = connection else {
             return true;
         };
         let labels = tokio::select! {
             biased;
-            _ = closure.wait_for(DirectorySnapshot::unavailable) => None,
+            () = DirectorySnapshot::wait_until_unavailable(&mut closure) => None,
             labels = connection.directory() => labels,
         };
         if let Some(labels) = labels {
             DirectorySnapshot::publish(snapshot, labels);
-            let _ = closure.wait_for(DirectorySnapshot::unavailable).await;
+            DirectorySnapshot::wait_until_unavailable(&mut closure).await;
         } else {
             DirectorySnapshot::invalidate(snapshot);
         }
