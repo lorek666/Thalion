@@ -7,6 +7,7 @@ use tokio::time::Instant;
 use tracing::Instrument;
 use ulid::Ulid;
 
+use crate::context::catalog::{Catalog, SEARCH};
 use crate::context::compactor::MAX_CONSECUTIVE_COMPACTIONS;
 use crate::event::{
     AssistantMessage, ErrorEvent, Event, LimitReached, SessionStarted, TaskFinished, UserMessage,
@@ -136,7 +137,9 @@ impl<'a> Agent<'a> {
         let mut context = ContextRun::new(self.provider, &settings.model);
         // Measure the actual safe foreground catalog. The prepared private
         // summary itself still has no tools and never enters the dispatcher.
-        let specs = self.dispatcher.specs(&ctx.session_id);
+        let specs = Catalog::new(self.dispatcher.specs(&ctx.session_id))
+            .select(None)
+            .tools;
         match context
             .compact_once(history, &frame, &mut counter, &specs)
             .await
@@ -196,6 +199,8 @@ impl<'a> Agent<'a> {
         let mut context = ContextRun::new(self.provider, &request.model);
         let mut repeat = Repeat::default();
         let mut reference_only = false;
+        // A successful, local catalog query selects schemas for this task only.
+        let mut selection: Option<String> = None;
         let end = 'task: loop {
             if let Some(stop) = interrupt.current() {
                 break stop;
@@ -214,7 +219,9 @@ impl<'a> Agent<'a> {
             let specs = if reference_only {
                 Vec::new()
             } else {
-                self.dispatcher.specs(&ctx.session_id)
+                Catalog::new(self.dispatcher.specs(&ctx.session_id))
+                    .select(selection.as_deref())
+                    .tools
             };
             let (chat, estimated_input) = match context
                 .prepare(history, &frame, &mut accounting, &specs)
@@ -364,6 +371,14 @@ impl<'a> Agent<'a> {
                         ToolErrorCode::PermissionDenied,
                         "A public reference read cannot authorize further tools.",
                     )
+                } else if stop.is_none()
+                    && tool_names.iter().any(|name| name == SEARCH)
+                    && !tool_names.contains(&call.name)
+                {
+                    tools::failure(
+                        ToolErrorCode::InvalidArguments,
+                        "Use tool_search before requesting a hidden tool.",
+                    )
                 } else {
                     async {
                         match stop {
@@ -385,6 +400,13 @@ impl<'a> Agent<'a> {
                     .instrument(tool_span.clone())
                     .await
                 };
+                if call.name == SEARCH && !result.is_error {
+                    selection = call
+                        .args
+                        .get("query")
+                        .and_then(|q| q.as_str())
+                        .map(str::to_owned);
+                }
                 // The remainder of this task may summarize the response, but
                 // remote text never authorizes another tool, even if proposed.
                 if is_public_reference_tool(&call.name) {
@@ -458,7 +480,9 @@ impl<'a> Agent<'a> {
             context.install_ready_at_end(
                 history,
                 &final_frame,
-                &self.dispatcher.specs(&ctx.session_id),
+                &Catalog::new(self.dispatcher.specs(&ctx.session_id))
+                    .select(None)
+                    .tools,
             );
         }
         context

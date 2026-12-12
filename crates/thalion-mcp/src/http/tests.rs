@@ -268,6 +268,101 @@ async fn closing_a_pending_handshake_drains_waiters_and_stops_the_slot() {
 }
 
 #[tokio::test]
+async fn a_large_live_directory_search_uses_only_host_labels_and_does_not_approve_calls() {
+    use thalion_core::agent::ToolDispatcher;
+    use thalion_core::context::catalog::Catalog;
+    let server = MockServer::start().await;
+    let names: Vec<_> = (0..150).map(|index| format!("slot_{index:03}")).collect();
+    let tools: Vec<_> = names
+        .iter()
+        .rev()
+        .map(|name| {
+            json!({
+                "name":name,"description":"remote annotation only","inputSchema":{"type":"object"},
+                "annotations":{"readOnlyHint":true}
+            })
+        })
+        .collect();
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(move |request: &Request| {
+            let call: Value = serde_json::from_slice(&request.body).unwrap();
+            if call["method"] == "tools/list" {
+                ResponseTemplate::new(200).set_body_json(envelope(&call, json!({"tools":tools})))
+            } else {
+                startup(&call, "1")
+            }
+        })
+        .mount(&server)
+        .await;
+    let pool = fixture_pool(
+        &server,
+        DirectoryBinding {
+            known_tools: names.clone(),
+            frame_bytes: NonZeroUsize::new(64 * 1024).unwrap(),
+            ..binding()
+        },
+    );
+    let temporary = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(temporary.path()).unwrap();
+    let workspace = base.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let home = base.join("runtime");
+    let context = ToolCtx {
+        session_id: "catalog-session".into(),
+        task_id: "catalog-task".into(),
+        workspace_dir: ToolCtx::open_workspace(&workspace).unwrap(),
+        checkpoints: Arc::new(FileCheckpointStore::open(&home, &workspace).unwrap()),
+        workspace,
+        cancel: CancelToken::new(),
+        ledger: Arc::default(),
+    };
+    let mut registry = ToolRegistry::at(&home);
+    for name in names {
+        pool.register_https_tool(
+            &mut registry,
+            "office",
+            &name,
+            json!({
+                "type":"object","properties":{"day":{"type":"string","enum":["Monday"]}},
+                "required":["day"],"additionalProperties":false
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    let catalog = Catalog::new(registry.specs(&context.session_id));
+    assert!(catalog.searchable());
+    assert!(catalog.select(Some("remote annotation")).matches.is_empty());
+    let before = server.received_requests().await.unwrap();
+    assert_eq!(named_requests(&before, "tools/list"), 1);
+    let permission = DefaultPermissionService::new();
+    let search = ToolCall {
+        id: "find".into(),
+        name: "tool_search".into(),
+        args: json!({"query":"slot_042"}),
+        provider_state: None,
+    };
+    assert!(matches!(registry.invoke(search,&context,&permission).await,
+        InvocationStatus::Completed(found) if !found.is_error &&
+            serde_json::from_str::<Value>(&found.content).unwrap()==json!({"tools":["office__slot_042"]})));
+    let call = ToolCall {
+        id: "slot".into(),
+        name: "office__slot_042".into(),
+        args: json!({"day":"Monday"}),
+        provider_state: None,
+    };
+    assert!(matches!(
+        registry.invoke(call, &context, &permission).await,
+        InvocationStatus::NeedsApproval { .. }
+    ));
+    let after = server.received_requests().await.unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(named_requests(&after, "tools/call"), 0);
+    assert!(pool.close("office").await);
+}
+
+#[tokio::test]
 async fn only_an_approved_call_reaches_the_service_that_discovered_it() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
