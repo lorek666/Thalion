@@ -59,6 +59,7 @@ pub use usage::{UsageFilter, UsageRecord};
 /// The database file below `THALION_HOME` (or `~/.thalion`).
 pub const DATABASE_FILE: &str = "thalion.db";
 const DATABASE_OPEN_LOCK: &str = "thalion.db.open.lock";
+const HISTORY_LOCK: &str = "thalion.db.history.lock";
 
 /// Errors from opening or using the store.
 #[derive(Debug, thiserror::Error)]
@@ -241,7 +242,7 @@ impl Store {
             conn: ProfileConnection { conn, gate: None },
             path,
             active_lock: active,
-            history_lock_path: std::path::absolute(home.join("thalion.db.history.lock"))?,
+            history_lock_path: std::path::absolute(home.join(HISTORY_LOCK))?,
         };
         if first_connection {
             store.recover_running_tasks(OffsetDateTime::now_utc())?;

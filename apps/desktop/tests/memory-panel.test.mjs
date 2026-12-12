@@ -42,6 +42,22 @@ test('memory records use the selected folder and serialize writes, then read the
   assert.equal(last().updated, true);
 });
 
+test('a stale replacement keeps the current view, never retries and cannot fall back to an edit', async () => {
+  const {panel, calls, last} = fixture();
+  const load = panel.load();
+  calls[0].resolve([row]);
+  await load;
+  const change = {action: 'replace', id: row.id, expected: row.content, content: 'Use complete headings.'};
+  const write = panel.change(change);
+  assert.deepEqual(calls[1].args, {session: 13, folderId: 8, change});
+  calls[1].reject('missing');
+  assert.equal(await write, false);
+  assert.equal(last().error, 'errors.memory.missing');
+  assert.deepEqual(last().rows, [row]);
+  assert.equal(last().updated, false);
+  assert.equal(calls.length, 2);
+});
+
 test('errors are localized, and a failed list refresh never repeats a committed change', async () => {
   const {panel, calls, last} = fixture();
   const change = {action: 'edit', id: row.id, content: 'Updated note'};

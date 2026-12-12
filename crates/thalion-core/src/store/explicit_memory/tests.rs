@@ -115,6 +115,209 @@ fn recognize_only_direct_standalone_memory_requests() {
 }
 
 #[test]
+fn replacement_is_scoped_atomic_and_uses_the_shared_event_sequence() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let session = Ulid::generate().to_string();
+    let mut first = fixture.open(&fixture.first);
+    let mut second = fixture.open(&fixture.second);
+    let original = first
+        .remember(MemoryScope::Workspace, "Coral calendar", now)
+        .unwrap();
+    let global = first
+        .remember(MemoryScope::Global, "Coral labels", now)
+        .unwrap();
+    assert!(
+        !second
+            .supersede(
+                &session,
+                original.id,
+                &original.content,
+                "Teal calendar",
+                now
+            )
+            .unwrap()
+    );
+    assert!(
+        first
+            .supersede(
+                &session,
+                original.id,
+                &original.content,
+                "Teal calendar",
+                now
+            )
+            .unwrap()
+    );
+    assert!(
+        !first
+            .supersede(
+                &session,
+                original.id,
+                &original.content,
+                "Green calendar",
+                now
+            )
+            .unwrap()
+    );
+    assert!(
+        second
+            .supersede(&session, global.id, &global.content, "Teal labels", now)
+            .is_err()
+    );
+    assert!(
+        first
+            .supersede(&session, global.id, &global.content, "Teal labels", now)
+            .unwrap()
+    );
+    drop(first);
+    let store = fixture.open(&fixture.first);
+    let active = store.list_active().unwrap();
+    assert_eq!(active.len(), 2);
+    assert_eq!(store.recall("teal").unwrap().len(), 2);
+    assert!(store.recall("coral").unwrap().is_empty());
+    assert_eq!(second.list_active().unwrap().len(), 1);
+    assert_eq!(second.list_active().unwrap()[0].content, "Teal labels");
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories WHERE status='archived'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'coral'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    let history = crate::store::Store::open_at(&fixture.profile).unwrap();
+    let events = history.events(&session).unwrap();
+    assert_eq!(events.len(), 2);
+    for (index, old) in [original, global].iter().enumerate() {
+        let event = &events[index];
+        let line = serde_json::to_string(event).unwrap();
+        assert!(!line.contains("Coral") && !line.contains("Teal") && !line.contains("task_id"));
+        assert_eq!(event.meta().seq, (index + 1) as u64);
+        assert_eq!(event.meta().session_id, session);
+        let new = active.iter().find(|item| item.scope == old.scope).unwrap();
+        assert_ne!(new.id, old.id);
+        assert!(
+            matches!(event, crate::event::Event::MemorySuperseded(change)
+            if change.previous_id == old.id && change.replacement_id == new.id)
+        );
+    }
+}
+
+#[test]
+fn replacement_declines_a_busy_history_writer_without_changing_the_record() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let session = Ulid::generate().to_string();
+    let old = store
+        .remember(MemoryScope::Workspace, "Coral reports", now)
+        .unwrap();
+    let lock = open_lock_file(&fixture.profile.join(HISTORY_LOCK)).unwrap();
+    lock.try_lock().unwrap();
+    assert!(matches!(
+        store.supersede(&session, old.id, &old.content, "Green reports", now),
+        Err(MemoryError::Unavailable)
+    ));
+    drop(lock);
+    assert_eq!(
+        store.list_active().unwrap().as_slice(),
+        std::slice::from_ref(&old)
+    );
+    assert!(
+        store
+            .supersede(&session, old.id, &old.content, "Green reports", now)
+            .unwrap()
+    );
+    assert_eq!(
+        crate::store::Store::open_at(&fixture.profile)
+            .unwrap()
+            .events(&session)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn replacement_refuses_stale_edits_and_rolls_back_when_event_storage_fails() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let session = Ulid::generate().to_string();
+    let entry = store
+        .remember(MemoryScope::Workspace, "English reports", now)
+        .unwrap();
+    assert!(store.edit(entry.id, "German reports", now).unwrap());
+    assert!(
+        !store
+            .supersede(&session, entry.id, &entry.content, "Stale reports", now)
+            .unwrap()
+    );
+    assert!(matches!(
+        store.supersede(
+            &session,
+            entry.id,
+            "German reports",
+            "password: synthetic-example",
+            now
+        ),
+        Err(MemoryError::Sensitive)
+    ));
+    assert!(
+        !store
+            .supersede(&session, entry.id, "German reports", "German reports", now)
+            .unwrap()
+    );
+    store.conn.execute_batch("CREATE TEMP TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    assert!(
+        store
+            .supersede(&session, entry.id, "German reports", "Spanish reports", now)
+            .is_err()
+    );
+    assert_eq!(store.recall("German").unwrap()[0].id, entry.id);
+    assert!(store.recall("Spanish").unwrap().is_empty());
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM memories", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM sessions", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM events", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn mixed_language_questions_keep_the_latin_search_term() {
     let fixture = Fixture::new();
     let mut store = fixture.open(&fixture.first);
@@ -227,6 +430,24 @@ fn each_scope_has_its_own_capacity_and_deletion_releases_a_slot() {
         Err(MemoryError::ScopeFull)
     ));
     assert!(store.recall("Overflow").unwrap().is_empty());
+    let item = store.recall("Item").unwrap().pop().unwrap();
+    assert!(
+        store
+            .supersede(
+                &Ulid::generate().to_string(),
+                item.id,
+                &item.content,
+                "New entry at capacity",
+                now
+            )
+            .unwrap()
+    );
+    assert_eq!(store.list_active().unwrap().len(), 500);
+    assert_eq!(store.recall("capacity").unwrap().len(), 1);
+    assert!(matches!(
+        store.remember(MemoryScope::Workspace, "Still full", now),
+        Err(MemoryError::ScopeFull)
+    ));
     store
         .remember(MemoryScope::Global, "Global preference", now)
         .unwrap();

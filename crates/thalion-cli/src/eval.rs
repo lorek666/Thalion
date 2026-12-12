@@ -330,6 +330,10 @@ async fn run_one(
             memory::prepare(runtime.clone(), workspace.clone(), task.prompt.clone()).await?
         }
         memory::DIRECT => memory::direct(&runtime, &workspace, &task.prompt, locale).await?,
+        case @ (memory::REPLACEMENT | memory::INBOX | memory::BUDGET) => {
+            memory::prepare_recall(case, &runtime, &workspace, &ctx.session_id, &task.prompt)
+                .await?
+        }
         _ => String::new(),
     };
     trace_buffer.clear();
@@ -373,6 +377,16 @@ async fn run_one(
     write_request_log(&output, &requests)?;
     if task.id == memory::DIRECT {
         memory::verify_scope(&runtime, &workspace, &output, &task.prompt).await?;
+    }
+    if task.id == memory::BUDGET {
+        memory::measure_budget(
+            runtime.clone(),
+            workspace.clone(),
+            task.prompt.clone(),
+            &output,
+            &requests,
+        )
+        .await?;
     }
     if task.id == usage_summary::ID {
         usage_summary::capture(runtime.clone(), output.clone()).await?;
@@ -687,7 +701,10 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
-    if matches!(task_id, memory::ID | memory::DIRECT) {
+    if matches!(
+        task_id,
+        memory::ID | memory::DIRECT | memory::REPLACEMENT | memory::INBOX | memory::BUDGET
+    ) {
         return Ok(vec![text_reply("Use the confirmed preference.")]);
     }
     if task_id == usage_summary::ID {

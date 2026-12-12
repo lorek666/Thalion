@@ -1,6 +1,56 @@
 use super::*;
 
 #[tokio::test]
+async fn explicit_replacement_uses_the_host_session_and_rejects_stale_input() {
+    use super::memory::{MemoryChange, MemoryCommandError};
+    use thalion_core::store::{MemoryScope, Store};
+    let profile = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let chat = Arc::new(FolderConversation::new(
+        SelectedWorkspace::select(profile.path(), folder.path()).unwrap(),
+    ));
+    chat.change_memory(MemoryChange::Add {
+        scope: MemoryScope::Workspace,
+        content: "Initial".into(),
+    })
+    .await
+    .unwrap();
+    let previous = chat.read_memories().await.unwrap().remove(0);
+    let change = |expected: &str| MemoryChange::Replace {
+        id: previous.id.to_string(),
+        expected: expected.into(),
+        content: "Replacement".into(),
+    };
+    assert_eq!(
+        chat.change_memory(change("Different")).await,
+        Err(MemoryCommandError::Missing)
+    );
+    assert!(chat.change_memory(change("Initial")).await.is_ok());
+    assert_eq!(
+        chat.change_memory(change("Initial")).await,
+        Err(MemoryCommandError::Missing)
+    );
+    let current = chat.read_memories().await.unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].scope, MemoryScope::Workspace);
+    assert_ne!(previous.id, current[0].id);
+    let events = Store::open_at(profile.path())
+        .unwrap()
+        .events(&chat.session)
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind(), "memory_superseded");
+    chat.close();
+    assert_eq!(
+        chat.change_memory(change("Initial")).await,
+        Err(MemoryCommandError::Changed)
+    );
+    assert!(serde_json::from_value::<MemoryChange>(serde_json::json!({
+        "action":"replace", "id":previous.id, "expected":"Initial", "content":"Other", "session":"arbitrary"
+    })).is_err());
+}
+
+#[tokio::test]
 async fn memory_management_is_bound_to_the_open_folder_and_cannot_edit_another_scope() {
     use super::memory::{MemoryChange, MemoryCommandError};
     use thalion_core::store::MemoryScope;

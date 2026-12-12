@@ -5,13 +5,15 @@ use std::{
 };
 
 use regex::Regex;
-use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ulid::Ulid;
 
-use super::{ProfileConnection, StoreError};
+use super::events::append_event_in_transaction;
+use super::{HISTORY_LOCK, ProfileConnection, StoreError, open_lock_file};
 use crate::context::budget::TokenEstimator;
+use crate::event::{EVENT_VERSION, Event, EventMeta, MemorySuperseded};
 use crate::telemetry::redact;
 
 const MAX_CHARS: usize = 500;
@@ -175,6 +177,7 @@ impl From<rusqlite::Error> for MemoryError {
 /// Local memory access bound to the profile and the host-selected workspace.
 pub struct ExplicitMemory {
     conn: ProfileConnection,
+    history_lock_path: PathBuf,
     workspace: PathBuf,
     workspace_scope: String,
 }
@@ -193,6 +196,8 @@ impl ExplicitMemory {
         conn.busy_timeout(std::time::Duration::ZERO)?;
         Ok(Self {
             conn,
+            history_lock_path: std::path::absolute(home.join(HISTORY_LOCK))
+                .map_err(|_| MemoryError::Unavailable)?,
             workspace,
             workspace_scope,
         })
@@ -217,6 +222,21 @@ impl ExplicitMemory {
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = Self::insert(&transaction, scope_key, content, &time)?;
+        transaction.commit()?;
+        Ok(MemoryEntry {
+            id,
+            scope,
+            content: content.to_owned(),
+        })
+    }
+
+    fn insert(
+        transaction: &Transaction<'_>,
+        scope_key: &str,
+        content: &str,
+        time: &str,
+    ) -> Result<Ulid, MemoryError> {
         let active: i64 = transaction.query_row(
             "SELECT count(*) FROM memories WHERE scope=? AND status='active'",
             [scope_key],
@@ -235,12 +255,100 @@ impl ExplicitMemory {
             "INSERT INTO memories_fts (rowid,content) VALUES (?1,?2)",
             params![transaction.last_insert_rowid(), content],
         )?;
+        Ok(id)
+    }
+
+    /// Seed an indexed, unconfirmed match in the offline Eval's isolated profile.
+    /// Deliberately leave it in FTS so the test exercises the query's status filter.
+    #[cfg(feature = "offline-eval")]
+    pub fn seed_inbox_eval(&mut self) -> Result<(), MemoryError> {
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = Self::insert(
+            &transaction,
+            &self.workspace_scope,
+            "Use plum calendar headings.",
+            "1970-01-01T00:00:00Z",
+        )?;
+        transaction.execute(
+            "UPDATE memories SET status='inbox',source='auto' WHERE id=?1",
+            [id.to_string()],
+        )?;
         transaction.commit()?;
-        Ok(MemoryEntry {
-            id,
-            scope,
-            content: content.to_owned(),
-        })
+        Ok(())
+    }
+
+    /// Replace an unchanged, explicitly selected memory and record the change atomically.
+    /// Return false when the selection is stale, invisible or unchanged.
+    pub fn supersede(
+        &mut self,
+        session: &str,
+        previous_id: Ulid,
+        expected: &str,
+        replacement: &str,
+        now: OffsetDateTime,
+    ) -> Result<bool, MemoryError> {
+        let replacement = validate(replacement, &self.workspace)?;
+        if expected == replacement {
+            return Ok(false);
+        }
+        let session_id = session
+            .parse::<Ulid>()
+            .map_err(|_| MemoryError::Unavailable)?
+            .to_string();
+        let now = now.to_offset(time::UtcOffset::UTC);
+        let time = now.format(&Rfc3339).map_err(|_| MemoryError::Unavailable)?;
+        let writer =
+            open_lock_file(&self.history_lock_path).map_err(|_| MemoryError::Unavailable)?;
+        writer.try_lock().map_err(|_| MemoryError::Unavailable)?;
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = transaction
+            .query_row(
+                "SELECT rowid,scope FROM memories WHERE id=?1 AND status='active'
+             AND scope IN ('global',?2) AND content=?3",
+                params![previous_id.to_string(), self.workspace_scope, expected],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((rowid, scope)) = previous else {
+            return Ok(false);
+        };
+        let bound = transaction.execute(
+            "INSERT INTO sessions (id,workspace,created_at,updated_at) VALUES (?1,?2,?3,?3)
+             ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at
+             WHERE sessions.workspace=excluded.workspace",
+            params![session_id, self.workspace.to_string_lossy(), time],
+        )?;
+        if bound != 1 {
+            return Err(MemoryError::InvalidWorkspace);
+        }
+        transaction.execute(
+            "INSERT INTO memories_fts (memories_fts,rowid,content) VALUES ('delete',?1,?2)",
+            params![rowid, expected],
+        )?;
+        transaction.execute(
+            "UPDATE memories SET status='archived',updated_at=?1 WHERE rowid=?2",
+            params![time, rowid],
+        )?;
+        let replacement_id = Self::insert(&transaction, &scope, replacement, &time)?;
+        let mut event = Event::MemorySuperseded(MemorySuperseded {
+            previous_id,
+            replacement_id,
+            meta: EventMeta {
+                v: EVENT_VERSION,
+                id: Ulid::generate(),
+                session_id,
+                task_id: None,
+                ts: now,
+                seq: 0,
+            },
+        });
+        append_event_in_transaction(&transaction, &mut event, &mut Default::default())?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// List confirmed memories accessible within this workspace.

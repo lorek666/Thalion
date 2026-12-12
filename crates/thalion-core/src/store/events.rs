@@ -116,9 +116,10 @@ pub(super) fn append_event_in_transaction(
     event: &mut Event,
     last_sequence: &mut HashMap<String, i64>,
 ) -> Result<Event, StoreError> {
-    if let Event::SessionStarted(started) = event {
-        started.meta.task_id = None;
-    } else {
+    if matches!(event, Event::SessionStarted(_) | Event::MemorySuperseded(_)) {
+        event.meta_mut().task_id = None;
+    }
+    if !matches!(event, Event::SessionStarted(_)) {
         project_tool_proposed(event);
         let workspace = session_workspace(transaction, &event.meta().session_id)?;
         match event {

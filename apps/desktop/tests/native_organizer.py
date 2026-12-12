@@ -79,7 +79,7 @@ class Organizer(Relay):
             wanted = batch == 0
             if ("<memory>" in tail) != wanted or (self.server.memory in tail) != wanted:
                 return self.reply(422, {})
-            if self.server.initial_memory in tail or any(
+            if "violet extension preference" in tail or "紫色备忘" in tail or self.server.initial_memory in tail or any(
                     "<memory>" in row.get("content", "") for row in messages[:-1] if isinstance(row.get("content"), str)):
                 return self.reply(422, {})
         self.server.steps += 1
@@ -129,6 +129,7 @@ def check(binary, phases=("organizer-en", "organizer-zh", "organizer-advice", "o
             print(f"Native usage dashboard: {phase} empty profile and persisted session, task and model totals verified.")
             if server.memory is not None:
                 print(f"Native confirmed memory: {phase} add, blocked sensitive text, edit, recall, and deletion verified.")
+                print(f"Native memory replacement: {phase} opted in twice; archived values excluded from requests.")
                 print(f"Native direct memory: {phase} saved locally, sensitive input refused, zero extra model calls.")
             if phase == "organizer-advice":
                 print("Native project memory: bounded UTF-8 prefix, unchanged file and truncation notice verified.")
