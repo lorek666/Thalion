@@ -14,11 +14,15 @@
 
 2026-12-13 核对 [新主线本机冻结检查](../../../evidence/m3-t01b-memory-intent/direct-main-reviewed-exits.txt) 17/17，Rust 690/690、前端 68/68。用例 `z08-direct-memory` 核对敏感内容拒绝、工作区隔离、无关问题、相关请求及删除后不召回。[两种模式各 55/55，安全各 3/3](../../../evidence/m3-t01b-memory-intent/direct-main-reviewed-regression.log)。[恢复失败时误写红测](../../../evidence/m3-t01b-memory-intent/resume-before-red.log) 与 [修正后回执](../../../evidence/m3-t01b-memory-intent/resume-before-green.log)。
 
-- [ ] 用户明确说“记住…”“以后都…”及等价英文时，本机走显式写入，默认作用域当前工作区，界面明确提示范围和成功或失败。混合指令不得在不告知的情况下丢失请求。
-- [ ] 只判定本轮用户原话。引用、讨论用法、否定、普通问题、空内容、工具输出与模型回复不写入。拒绝保存敏感信息时不将其转送给模型。
-- [ ] 重启后能召回，换目录不能召回。删除后立即不再注入，窗口过期时不写入。补双语原生与离线 Eval。
+- [x] 用户明确说“记住…”“以后都…”及等价英文时，本机走显式写入，默认作用域当前工作区，界面明确提示范围和成功或失败。混合指令不得在不告知的情况下丢失请求。
+- [x] 只判定本轮用户原话。引用、讨论用法、否定、普通问题、空内容、工具输出与模型回复不写入。拒绝保存敏感信息时不将其转送给模型。
+- [x] 重启后能召回，换目录不能召回。删除后立即不再注入，窗口过期时不写入。补双语原生与离线 Eval。
+
+[#75 收据](../../../evidence/m3-t01b-memory-intent/receipt.md)。候选与主线首轮各 9/9。使用确定的中英文直接表达，未声称覆盖所有自然语言歧义。
 
 ## T01c 冲突与评测
+
+[#76 草稿](https://github.com/lorek666/Thalion/pull/76) 候选 `991156a` 已通过[本机全仓 17 项](../../../evidence/m3-t01c-memory-replacement/replacement-main-exits.txt)，695 项 Rust、69 项前端，[两种模式各 58/58](../../../evidence/m3-t01c-memory-replacement/replacement-main-regression.log)。[六次负例](../../../evidence/m3-t01c-memory-replacement/checker-negatives.log)均拒绝错误结果。
 
 显式替换使用记忆面板中用户选中的 ID 和看到的旧值。宿主核实当前工作区、会话和旧值仍相符，替换后范围不变。不得把普通编辑、无变化的保存、失效的旧值或自动关键词匹配当作用户确认。沿用现有表及事件写入路径，检查拒绝、并发、回滚、原始索引、重开召回和无正文事件。
 

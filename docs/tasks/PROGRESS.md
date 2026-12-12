@@ -1,6 +1,6 @@
 # 进度
 
-**当前交接（2026-12-13）。** [#73 记忆与项目说明](../../../evidence/m3-t01a-explicit-memory/receipt.md) 已签收，合并 `ed9a518`，主线首轮 9/9。[#75 明确保存](https://github.com/lorek666/Thalion/pull/75) 候选 `f564696` 待托管验收。本机普通与强制压缩各 55/55。[T01c](M3-T01-memory.md) 已验证替换事务和过期拒绝，继续原生界面和评测。#72、#74 已签收，#67 诊断导出草稿有冲突，桌面 MCP、D25、真人引导与发布继续单独验收。后文保留历史快照。
+**当前交接（2026-12-13）。** [#75 明确保存](../../../evidence/m3-t01b-memory-intent/receipt.md) 已签收，合并 `9668025`，主线首轮 9/9。[记忆替换 #76](M3-T01-memory.md) 候选 `991156a` 等三平台签收。[工具目录 T07g](M2-T07-mcp.md) 本机双模式各 59/59，待同步新主线。[任务恢复 T02a](M3-T02-jobs.md) 开始核心验收。#67 诊断导出草稿有冲突，桌面 MCP、D25、真人引导与发布继续单独验收。后文保留历史快照。
 
 **当前交接（2026-12-10，优先于后面的历史快照）：** M1-T17 的离线组合项已由 [#44](https://github.com/lorek666/Thalion/pull/44) 合入 `ef35584`；PR 首轮 9/9，主线因 macOS 容量只补跑一个作业后 9/9。D25 手动入口已由 [#45](https://github.com/lorek666/Thalion/pull/45) 合入 `7bcc3bf`；PR 第二轮 9/9，[主线首轮 9/9](https://github.com/lorek666/Thalion/actions/runs/48438726578)。两棵专属工作树均已清理。三个仅限 main、需所有者批准的环境没有测试账户 Secrets；真实 Provider 运行未验。[#44 收据](../../../evidence/m1-t17/solo-pr44/receipt.md) · [D25 收据](../../../evidence/m1-t17/solo-d25-delivery/receipt.md)。
 
