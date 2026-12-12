@@ -75,7 +75,7 @@
 依据 [PRD §5.4](../../PRD.md)、[MCP 规格](../spec/mcp.md)与调研 §3.13。宿主登记固定的 HTTPS 服务地址，按首次索取目录惰性连接。同一服务共用握手和目录快照。对端版本必须等于宿主登记版本，工具名称沿用本地目录规则，合格结果只供展示。限制单个响应体、目录页数和游标。每次请求均绑定登记地址，关闭代理、重定向、自动重试和会话重建。
 
 - [x] 本机回环覆盖连接复用、JSON 和 SSE 体积限制、版本不符、会话到期和重定向。可信证书可以完成握手和目录读取，未知证书及主机名不符时服务器收不到应用请求。[协议回归](../../../evidence/m2-t07e-http-directory/http-protocol.log) · [TLS 回环](../../../evidence/m2-t07e-http-directory/https-local-transport.log)
-- [ ] 冻结全仓检查、候选及合并后的三平台 CI、专项证据和清理。
+- [x] 冻结全仓检查、候选及合并后的三平台 CI 各 9/9；三平台各六项 HTTP 目录与两条 stdio 调用回执，专属副本已清理。[#72 收据](../../../evidence/m2-t07e-http-directory/receipt.md)
 
 **候选。** [#72](https://github.com/lorek666/Thalion/pull/72) 头 `40d83be69627eb6b6dc2287c713041493de4aca9`。关闭握手的回归在修复前超时，释放 watch 读锁后约 0.10 秒通过。本机 HTTP 6/6、TLS 回环 3/3、冻结整仓 17/17。Rust 670/670，前端 58/58，普通与强制压缩 Eval 各 53/53，安全各 3/3。[关闭失败回执](../../../evidence/m2-t07e-http-directory/http-close-red.log) · [修复验收](../../../evidence/m2-t07e-http-directory/http-close-green.log) · [冻结整仓](../../../evidence/m2-t07e-http-directory/close-reviewed-exits.txt) · [候选 CI](https://github.com/lorek666/Thalion/actions/runs/48869444714)
 
@@ -94,4 +94,4 @@
 
 [#74](https://github.com/lorek666/Thalion/pull/74) 头 `8a387c4` 只移植已验证的调用增量，唯一父提交为 `6cb9297`。任务补丁与 `f5618de` 一致。[冻结检查](../../../evidence/m2-t07f-http-call/public-merged-base-exits.txt) 17/17，Rust 673/673、前端 61/61，普通及强制压缩各 53/53、安全各 3/3。[候选首轮](https://github.com/lorek666/Thalion/actions/runs/48920921637/attempts/1)为 8/9，[Windows Rust 作业](https://github.com/lorek666/Thalion/actions/runs/48920921637/job/150459647106)在模型引导回环步骤失败。同一提交重跑通过，首轮失败根因未确认。回环验证不等于真实 Provider 或远端服务验收。
 
-桌面调用、后台目录刷新、OAuth 和账号分区单独验收。
+[主线专项回执](../../../evidence/m2-t07f-http-call/receipt.md) 覆盖三平台各八项 HTTP 测试及两条 stdio 调用。专属副本已移至本机 `work/tmp/solo-prd-archive-20261213/pr74-8a387c4`。桌面调用、后台目录刷新、OAuth 和账号分区单独验收。

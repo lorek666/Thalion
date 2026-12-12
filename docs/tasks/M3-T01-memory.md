@@ -12,6 +12,8 @@
 
 ## T01b 明确要求保存
 
+2026-12-13 核对 [新主线本机冻结检查](../../../evidence/m3-t01b-memory-intent/direct-main-reviewed-exits.txt) 17/17，Rust 690/690、前端 68/68。用例 `z08-direct-memory` 核对敏感内容拒绝、工作区隔离、无关问题、相关请求及删除后不召回。[两种模式各 55/55，安全各 3/3](../../../evidence/m3-t01b-memory-intent/direct-main-reviewed-regression.log)。[恢复失败时误写红测](../../../evidence/m3-t01b-memory-intent/resume-before-red.log) 与 [修正后回执](../../../evidence/m3-t01b-memory-intent/resume-before-green.log)。
+
 - [ ] 用户明确说“记住…”“以后都…”及等价英文时，本机走显式写入，默认作用域当前工作区，界面明确提示范围和成功或失败。混合指令不得在不告知的情况下丢失请求。
 - [ ] 只判定本轮用户原话。引用、讨论用法、否定、普通问题、空内容、工具输出与模型回复不写入。拒绝保存敏感信息时不将其转送给模型。
 - [ ] 重启后能召回，换目录不能召回。删除后立即不再注入，窗口过期时不写入。补双语原生与离线 Eval。
