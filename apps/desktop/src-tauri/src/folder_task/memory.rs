@@ -11,9 +11,22 @@ use super::{FolderConversation, TaskError};
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum MemoryChange {
-    Add { scope: MemoryScope, content: String },
-    Edit { id: String, content: String },
-    Delete { id: String },
+    Add {
+        scope: MemoryScope,
+        content: String,
+    },
+    Edit {
+        id: String,
+        content: String,
+    },
+    Replace {
+        id: String,
+        expected: String,
+        content: String,
+    },
+    Delete {
+        id: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -65,6 +78,7 @@ impl FolderConversation {
         self: &Arc<Self>,
         change: MemoryChange,
     ) -> Result<(), MemoryCommandError> {
+        let session = self.session.clone();
         self.with_memory(move |store| {
             let changed = match change {
                 MemoryChange::Add { scope, content } => {
@@ -73,6 +87,17 @@ impl FolderConversation {
                 }
                 MemoryChange::Edit { id, content } => store.edit(
                     id.parse().map_err(|_| MemoryCommandError::Missing)?,
+                    &content,
+                    SystemTime::now().into(),
+                )?,
+                MemoryChange::Replace {
+                    id,
+                    expected,
+                    content,
+                } => store.supersede(
+                    &session,
+                    id.parse().map_err(|_| MemoryCommandError::Missing)?,
+                    &expected,
                     &content,
                     SystemTime::now().into(),
                 )?,

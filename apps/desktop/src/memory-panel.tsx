@@ -18,6 +18,8 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
   const [scope, setScope] = useState<MemoryScope>('workspace');
   const [content, setContent] = useState('');
   const [editing, setEditing] = useState<MemoryRow | null>(null);
+  const [archivePrevious, setArchivePrevious] = useState(false);
+  const canSave = validMemory(content) && (!archivePrevious || (editing !== null && content.trim() !== editing.content));
   const [removing, setRemoving] = useState<MemoryRow | null>(null);
   const text = (key: MessageKey) => display.text(locale, key);
   useLayoutEffect(() => {
@@ -39,6 +41,7 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
 
   function resetForm() {
     setEditing(null);
+    setArchivePrevious(false);
     setContent('');
     setScope('workspace');
   }
@@ -59,8 +62,10 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
     {view.rows && <>
       <form onSubmit={event => {
         event.preventDefault();
-        if (view.busy || removing || !validMemory(content)) return;
-        void panel.current?.change(editing ? {action: 'edit', id: editing.id, content} : {action: 'add', scope, content})
+        if (view.busy || removing || !canSave) return;
+        void panel.current?.change(!editing ? {action: 'add', scope, content}
+          : archivePrevious ? {action: 'replace', id: editing.id, expected: editing.content, content}
+          : {action: 'edit', id: editing.id, content})
           .then(changed => { if (changed) {resetForm(); heading.current?.focus();} });
       }}>
         <fieldset disabled={view.busy || removing !== null}>
@@ -74,9 +79,16 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
           <label htmlFor="memory-content">{text('settings.memory.content')}</label>
           <textarea id="memory-content" ref={input} rows={3} dir="auto" value={content}
             onChange={event => setContent(event.currentTarget.value)}/>
+          {editing && <label htmlFor="archive-previous">
+            <input id="archive-previous" type="checkbox" checked={archivePrevious}
+              onChange={event => setArchivePrevious(event.currentTarget.checked)}/>
+            {text('settings.memory.archivePrevious')}
+          </label>}
           <div className="actions">
             {editing && <button type="button" className="secondary" onClick={resetForm}>{text('settings.memory.cancel')}</button>}
-            <button id="memory-save" type="submit" disabled={!validMemory(content)}>{text('settings.memory.save')}</button>
+            <button id="memory-save" type="submit" disabled={!canSave}>
+              {text(archivePrevious ? 'settings.memory.replace' : 'settings.memory.save')}
+            </button>
           </div>
         </fieldset>
       </form>
@@ -99,7 +111,7 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
           </div>
         </div> : <div className="actions">
           <button type="button" data-memory-edit className="secondary" disabled={view.busy || removing !== null}
-            onClick={() => {setEditing(row); setContent(row.content);}}>{text('settings.memory.edit')}</button>
+            onClick={() => {setEditing(row); setArchivePrevious(false); setContent(row.content);}}>{text('settings.memory.edit')}</button>
           <button type="button" data-memory-delete className="secondary" disabled={view.busy || removing !== null}
             onClick={() => {resetForm(); setRemoving(row);}}>{text('settings.memory.delete')}</button>
         </div>}

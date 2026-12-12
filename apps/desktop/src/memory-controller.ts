@@ -5,6 +5,7 @@ import type {ModelInvoke} from './model-wire.ts';
 export type MemoryScope = 'workspace' | 'global';
 export type MemoryRow = {id: string; scope: MemoryScope; content: string};
 export type MemoryChange = {action: 'add'; scope: MemoryScope; content: string}
+  | {action: 'replace'; id: string; expected: string; content: string}
   | {action: 'edit'; id: string; content: string} | {action: 'delete'; id: string};
 type Selection = {session: number; folderId: number};
 type MemoryView = {busy: boolean; rows: MemoryRow[] | null; error: MessageKey | null; updated: boolean};

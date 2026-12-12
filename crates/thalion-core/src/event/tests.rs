@@ -244,6 +244,15 @@ fn one_of_each_event() -> Vec<Sample> {
             &["target_task_id", "files_restored", "conflicts"],
         ),
         (
+            "memory_superseded",
+            Event::MemorySuperseded(MemorySuperseded {
+                previous_id: Ulid::generate(),
+                replacement_id: Ulid::generate(),
+                meta: outside_any_task(17),
+            }),
+            &["previous_id", "replacement_id"],
+        ),
+        (
             "error",
             Event::Error(ErrorEvent {
                 kind: ProviderErrorKind::Network,
@@ -273,6 +282,7 @@ fn type_name(event: &Event) -> &'static str {
         Event::LimitReached(_) => "limit_reached",
         Event::TaskFinished(_) => "task_finished",
         Event::UndoApplied(_) => "undo_applied",
+        Event::MemorySuperseded(_) => "memory_superseded",
         Event::Error(_) => "error",
     }
 }
@@ -362,7 +372,7 @@ fn events_by_call(actual: &[Value]) -> BTreeMap<String, Vec<&str>> {
 #[test]
 fn every_event_round_trips_with_its_type_name_version_and_fields() {
     let samples = one_of_each_event();
-    assert_eq!(samples.len(), 16);
+    assert_eq!(samples.len(), 17);
     for (name, event, fields) in &samples {
         assert_eq!(
             type_name(event),
@@ -384,7 +394,9 @@ fn every_event_round_trips_with_its_type_name_version_and_fields() {
         // Outside any task there is no `task_id` key at all, not a `null`.
         assert_eq!(
             recorded.get("task_id"),
-            (*name != "session_started").then(|| json!(TASK)).as_ref(),
+            (!matches!(*name, "session_started" | "memory_superseded"))
+                .then(|| json!(TASK))
+                .as_ref(),
             "{name}"
         );
 
@@ -401,7 +413,7 @@ fn every_event_round_trips_with_its_type_name_version_and_fields() {
             .chain(["type"])
             .chain(fields.iter().copied())
             .collect();
-        if *name != "session_started" {
+        if !matches!(*name, "session_started" | "memory_superseded") {
             expected.push("task_id");
         }
         expected.sort_unstable();

@@ -52,6 +52,23 @@ async function runOrganizer(port, phase) {
     edit('memory-content', updatedMemory);
     get('memory-save').click();
     await wait('memory-edit-saved', () => memoryRow()?.textContent === updatedMemory && get('memory-content').value === '');
+    document.querySelector('[data-memory-edit]').click();
+    await wait('memory-replace-mode', () => get('archive-previous')?.checked === false);
+    get('archive-previous').click();
+    await wait('memory-replace-disabled', () => get('memory-save').disabled &&
+      get('memory-save').textContent === (zh ? '替换' : 'Replace'));
+    edit('memory-content', zh ? '扩展名按紫色备忘。' : 'Use the violet extension preference.');
+    await wait('memory-replace-ready', () => !get('memory-save').disabled);
+    get('memory-save').click();
+    await wait('memory-replaced', () => all('.memory-row').length === 1 &&
+      memoryRow()?.textContent === (zh ? '扩展名按紫色备忘。' : 'Use the violet extension preference.') && !get('archive-previous'));
+    document.querySelector('[data-memory-edit]').click();
+    await wait('memory-replace-reset', () => get('archive-previous')?.checked === false);
+    get('archive-previous').click();
+    edit('memory-content', updatedMemory);
+    await wait('memory-replace-back-ready', () => !get('memory-save').disabled);
+    get('memory-save').click();
+    await wait('memory-replaced-back', () => memoryRow()?.textContent === updatedMemory && !get('archive-previous'));
     await closeMemory();
   }
   async function removeMemory() {

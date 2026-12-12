@@ -74,7 +74,9 @@ impl Store {
         let written = transaction.execute(
             "INSERT INTO sessions (id,workspace,provider,model,created_at,updated_at)
              VALUES (?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at
+             ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,
+               provider=COALESCE(sessions.provider,excluded.provider),
+               model=COALESCE(sessions.model,excluded.model)
              WHERE sessions.workspace=excluded.workspace",
             params![
                 session_id,

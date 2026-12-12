@@ -57,7 +57,10 @@
     "z05-read-after-edit",
     "z06-usage-dashboard",
     "z07-confirmed-memory",
-    "z08-direct-memory"
+    "z08-direct-memory",
+    "z09-memory-replacement",
+    "z10-memory-inbox",
+    "z11-memory-budget"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

@@ -24,7 +24,11 @@ test('both desktop catalogs have matching complete sets',()=>{
   const usageKeys = Object.keys(en).filter(key => /^(settings|errors)\.usage\./u.test(key));
   const memoryKeys = Object.keys(en).filter(key => /^(settings|errors)\.memory\./u.test(key));
   assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length - usageKeys.length - memoryKeys.length,19);
-  assert.equal(memoryKeys.length,28);
+  assert.equal(memoryKeys.length,30);
+  assert.match(en['settings.memory.archivePrevious'],/archive/i);
+  assert.match(zh['settings.memory.archivePrevious'],/归档/u);
+  assert.match(en['settings.memory.replace'],/Replace/u);
+  assert.match(zh['settings.memory.replace'],/替换/u);
   assert.equal(usageKeys.length,23);
   assert.equal(chatKeys.length,61);
   assert.match(en['onboarding.chat.projectTruncated'],/truncated at 4 KiB/u);
