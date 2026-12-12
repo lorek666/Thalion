@@ -41,6 +41,7 @@ pub struct TaskRequest {
     pub model: String,
     pub system: String,
     pub user_message: String,
+    pub project_memory: String,
     pub dynamic_environment: String,
     pub max_output: u32,
     pub limits: TaskLimits,
@@ -62,6 +63,7 @@ impl TaskRequest {
                 "You are Thalion, a helpful desktop assistant. Use tools for requested changes."
                     .into(),
             user_message,
+            project_memory: String::new(),
             dynamic_environment: format!("Reply in the user's UI language: {tag}"),
             max_output: 4_000,
             limits: TaskLimits {

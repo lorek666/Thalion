@@ -1,0 +1,125 @@
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use thalion_core::store::{ExplicitMemory, MemoryEntry, MemoryError, MemoryScope};
+
+use super::{FolderConversation, TaskError};
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum MemoryChange {
+    Add { scope: MemoryScope, content: String },
+    Edit { id: String, content: String },
+    Delete { id: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MemoryCommandError {
+    Changed,
+    Busy,
+    InvalidContent,
+    Sensitive,
+    ScopeFull,
+    Missing,
+    Unavailable,
+}
+
+impl From<TaskError> for MemoryCommandError {
+    fn from(error: TaskError) -> Self {
+        match error {
+            TaskError::Changed => Self::Changed,
+            TaskError::Busy => Self::Busy,
+            TaskError::InvalidMessage | TaskError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl From<MemoryError> for MemoryCommandError {
+    fn from(error: MemoryError) -> Self {
+        match error {
+            MemoryError::InvalidContent => Self::InvalidContent,
+            MemoryError::InvalidWorkspace => Self::Changed,
+            MemoryError::Sensitive => Self::Sensitive,
+            MemoryError::ScopeFull => Self::ScopeFull,
+            MemoryError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl FolderConversation {
+    pub(crate) async fn read_memories(
+        self: &Arc<Self>,
+    ) -> Result<Vec<MemoryEntry>, MemoryCommandError> {
+        self.with_memory(|store| Ok(store.list_active()?)).await
+    }
+
+    pub(crate) async fn change_memory(
+        self: &Arc<Self>,
+        change: MemoryChange,
+    ) -> Result<(), MemoryCommandError> {
+        self.with_memory(move |store| {
+            let changed = match change {
+                MemoryChange::Add { scope, content } => {
+                    store.remember(scope, &content, SystemTime::now().into())?;
+                    true
+                }
+                MemoryChange::Edit { id, content } => store.edit(
+                    id.parse().map_err(|_| MemoryCommandError::Missing)?,
+                    &content,
+                    SystemTime::now().into(),
+                )?,
+                MemoryChange::Delete { id } => {
+                    store.delete(id.parse().map_err(|_| MemoryCommandError::Missing)?)?
+                }
+            };
+            changed.then_some(()).ok_or(MemoryCommandError::Missing)
+        })
+        .await
+    }
+
+    async fn with_memory<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&mut ExplicitMemory) -> Result<T, MemoryCommandError> + Send + 'static,
+    ) -> Result<T, MemoryCommandError> {
+        let exclusive = self
+            .history
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| MemoryCommandError::Busy)?;
+        let chat = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _exclusive = exclusive;
+            if chat
+                .state
+                .lock()
+                .map_err(|_| MemoryCommandError::Unavailable)?
+                .closed
+            {
+                return Err(MemoryCommandError::Changed);
+            }
+            chat.workspace
+                .verify_location()
+                .map_err(|_| MemoryCommandError::Changed)?;
+            let mut store =
+                ExplicitMemory::open_at(chat.workspace.application_home(), chat.workspace.path())?;
+            chat.workspace
+                .verify_location()
+                .map_err(|_| MemoryCommandError::Changed)?;
+            let state = chat
+                .state
+                .lock()
+                .map_err(|_| MemoryCommandError::Unavailable)?;
+            if state.closed {
+                return Err(MemoryCommandError::Changed);
+            }
+            if state.picking || state.live.is_some() {
+                return Err(MemoryCommandError::Busy);
+            }
+            operation(&mut store)
+        })
+        .await
+        .map_err(|_| MemoryCommandError::Unavailable)?
+    }
+}

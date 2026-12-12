@@ -113,6 +113,11 @@ fn verify_checkpoint(folder: &Path, name: &str, partial: bool) -> std::io::Resul
 }
 
 pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<(), String> {
+    let project = folder.join("THALION.md");
+    let reference = format!("{}outside-the-prefix", "项目".repeat(683));
+    if phase == "organizer-advice" {
+        fs::write(&project, &reference).map_err(|_| "organizer-notes")?;
+    }
     let port = std::env::var("THALION_SMOKE_PORT")
         .ok()
         .and_then(|raw| raw.parse::<u16>().ok())
@@ -147,6 +152,12 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
         let status = value.trim_matches('"');
         match status {
             "passed" if checks.peek().is_none() || phase == "organizer-advice" => {
+                if phase == "organizer-advice" {
+                    if fs::read_to_string(&project).ok().as_ref() != Some(&reference) {
+                        return Err("organizer-notes-changed".into());
+                    }
+                    fs::remove_file(&project).map_err(|_| "organizer-notes-cleanup")?;
+                }
                 return if verify_checkpoint(folder, "finished", partial).unwrap_or(false) {
                     Ok(())
                 } else {

@@ -55,7 +55,8 @@
     "z03-parallel-read-missing",
     "z04-read-two-pages",
     "z05-read-after-edit",
-    "z06-usage-dashboard"
+    "z06-usage-dashboard",
+    "z07-confirmed-memory"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

@@ -1,0 +1,76 @@
+import {record} from './conversation-wire.ts';
+import type {MessageKey} from './locale-display.ts';
+import type {ModelInvoke} from './model-wire.ts';
+
+export type MemoryScope = 'workspace' | 'global';
+export type MemoryRow = {id: string; scope: MemoryScope; content: string};
+export type MemoryChange = {action: 'add'; scope: MemoryScope; content: string}
+  | {action: 'edit'; id: string; content: string} | {action: 'delete'; id: string};
+type Selection = {session: number; folderId: number};
+type MemoryView = {busy: boolean; rows: MemoryRow[] | null; error: MessageKey | null; updated: boolean};
+
+export const initialMemory: MemoryView = {busy: false, rows: null, error: null, updated: false};
+const errors = new Map<unknown, MessageKey>([
+  ['changed', 'errors.memory.changed'], ['busy', 'errors.memory.busy'],
+  ['invalid_content', 'errors.memory.content'], ['sensitive', 'errors.memory.sensitive'],
+  ['scope_full', 'errors.memory.full'], ['missing', 'errors.memory.missing'],
+]);
+
+export function validMemory(content: string): boolean {
+  const trimmed = content.trim();
+  return trimmed.length > 0 && Array.from(trimmed).length <= 500;
+}
+
+export function parseMemories(value: unknown): MemoryRow[] {
+  if (!Array.isArray(value) || value.length > 1000) throw Error('invalid memory list');
+  const rows = value.map((item: unknown): MemoryRow => {
+    if (!record(item) || typeof item.id !== 'string' || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(item.id)
+      || (item.scope !== 'workspace' && item.scope !== 'global')
+      || typeof item.content !== 'string' || !validMemory(item.content)) throw Error('invalid memory');
+    return {id: item.id, scope: item.scope, content: item.content};
+  });
+  if (new Set(rows.map(row => row.id)).size !== rows.length) throw Error('duplicate memory');
+  return rows;
+}
+
+export function createMemoryPanel(selection: Selection, invoke: ModelInvoke, notify: (view: MemoryView) => void) {
+  let live = true;
+  let view = initialMemory;
+  function update(next: Partial<MemoryView>) {
+    if (!live) return;
+    view = {...view, ...next};
+    notify(view);
+  }
+  async function read(updated: boolean) {
+    try {
+      const rows = parseMemories(await invoke('read_confirmed_memories', selection));
+      update({rows, updated});
+    } catch (error) {
+      update({rows: null, updated, error: errors.get(error) ?? 'errors.memory.unavailable'});
+    } finally {
+      update({busy: false});
+    }
+  }
+  return {
+    async load() {
+      if (!live || view.busy) return;
+      update({busy: true, error: null, updated: false});
+      await read(false);
+    },
+    async change(change: MemoryChange): Promise<boolean> {
+      if (!live || view.busy) return false;
+      update({busy: true, error: null, updated: false});
+      try {
+        if (await invoke('change_confirmed_memory', {...selection, change}) !== null) {
+          throw Error('invalid memory receipt');
+        }
+      } catch (error) {
+        update({busy: false, error: errors.get(error) ?? 'errors.memory.unavailable'});
+        return false;
+      }
+      if (live) await read(true);
+      return live;
+    },
+    dispose() { live = false; },
+  };
+}

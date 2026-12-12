@@ -1,0 +1,119 @@
+import {useLayoutEffect, useRef, useState} from 'react';
+import {invoke} from '@tauri-apps/api/core';
+import {display} from './desktop-runtime.ts';
+import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
+import type {MessageKey} from './locale-display.ts';
+import {createMemoryPanel, initialMemory, validMemory, type MemoryRow, type MemoryScope} from './memory-controller.ts';
+
+type MemoryProps = {locale: UiLocale; session: number; folderId: number};
+type DialogProps = MemoryProps & {close: () => void; opener: HTMLButtonElement | null};
+
+function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const panel = useRef<ReturnType<typeof createMemoryPanel> | null>(null);
+  const [view, setView] = useState(initialMemory);
+  const [scope, setScope] = useState<MemoryScope>('workspace');
+  const [content, setContent] = useState('');
+  const [editing, setEditing] = useState<MemoryRow | null>(null);
+  const [removing, setRemoving] = useState<MemoryRow | null>(null);
+  const text = (key: MessageKey) => display.text(locale, key);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    heading.current?.focus();
+    const controller = createMemoryPanel({session, folderId}, invoke, setView);
+    panel.current = controller;
+    queueMicrotask(() => void controller.load());
+    return () => {
+      controller.dispose();
+      panel.current = null;
+      element?.close();
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [session, folderId, opener]);
+  useLayoutEffect(() => { if (editing) input.current?.focus(); }, [editing]);
+  useLayoutEffect(() => { if (removing) keep.current?.focus(); }, [removing]);
+
+  function resetForm() {
+    setEditing(null);
+    setContent('');
+    setScope('workspace');
+  }
+
+  return <dialog ref={dialog} className="task-dialog memory-dialog" aria-labelledby="memory-title"
+    onCancel={event => {event.preventDefault(); if (!view.busy) close();}}>
+    <header className="usage-heading">
+      <h2 id="memory-title" tabIndex={-1} ref={heading}>{text('settings.memory.title')}</h2>
+      <button id="memory-close" type="button" className="secondary" disabled={view.busy} onClick={close}>
+        {text('settings.memory.close')}
+      </button>
+    </header>
+    <p>{text('settings.memory.intro')}</p>
+    {view.error && <p role="alert">{text(view.error)}</p>}
+    <div role="status">{view.busy ? text('settings.memory.working') : view.updated ? text('settings.memory.updated') : null}</div>
+    {view.rows === null && !view.busy && view.error && <button type="button" className="secondary"
+      onClick={() => void panel.current?.load()}>{text('settings.memory.refresh')}</button>}
+    {view.rows && <>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (view.busy || removing || !validMemory(content)) return;
+        void panel.current?.change(editing ? {action: 'edit', id: editing.id, content} : {action: 'add', scope, content})
+          .then(changed => { if (changed) {resetForm(); heading.current?.focus();} });
+      }}>
+        <fieldset disabled={view.busy || removing !== null}>
+          <legend>{text(editing ? 'settings.memory.edit' : 'settings.memory.add')}</legend>
+          <label htmlFor="memory-scope">{text('settings.memory.scope')}</label>
+          <select id="memory-scope" value={editing?.scope ?? scope} disabled={editing !== null}
+            onChange={event => setScope(event.currentTarget.value === 'global' ? 'global' : 'workspace')}>
+            <option value="workspace">{text('settings.memory.workspace')}</option>
+            <option value="global">{text('settings.memory.global')}</option>
+          </select>
+          <label htmlFor="memory-content">{text('settings.memory.content')}</label>
+          <textarea id="memory-content" ref={input} rows={3} dir="auto" value={content}
+            onChange={event => setContent(event.currentTarget.value)}/>
+          <div className="actions">
+            {editing && <button type="button" className="secondary" onClick={resetForm}>{text('settings.memory.cancel')}</button>}
+            <button id="memory-save" type="submit" disabled={!validMemory(content)}>{text('settings.memory.save')}</button>
+          </div>
+        </fieldset>
+      </form>
+      {view.rows.length === 0 && <p id="memory-empty">{text('settings.memory.empty')}</p>}
+      <ul className="memory-list">{view.rows.map(row => <li key={row.id} className="memory-row">
+        <small>{text(row.scope === 'global' ? 'settings.memory.global' : 'settings.memory.workspace')}</small>
+        <p className="chat-text" dir="auto">{row.content}</p>
+        {removing?.id === row.id ? <div>
+          <p>{text('settings.memory.confirmDelete')}</p>
+          <div className="actions">
+            <button type="button" className="secondary" ref={keep} disabled={view.busy} onClick={() => {
+              setRemoving(null);
+              heading.current?.focus();
+            }}>{text('settings.memory.keep')}</button>
+            <button type="button" data-memory-confirm disabled={view.busy} onClick={() => {
+              void panel.current?.change({action: 'delete', id: row.id}).then(changed => {
+                if (changed) {setRemoving(null); heading.current?.focus();}
+              });
+            }}>{text('settings.memory.delete')}</button>
+          </div>
+        </div> : <div className="actions">
+          <button type="button" data-memory-edit className="secondary" disabled={view.busy || removing !== null}
+            onClick={() => {setEditing(row); setContent(row.content);}}>{text('settings.memory.edit')}</button>
+          <button type="button" data-memory-delete className="secondary" disabled={view.busy || removing !== null}
+            onClick={() => {resetForm(); setRemoving(row);}}>{text('settings.memory.delete')}</button>
+        </div>}
+      </li>)}</ul>
+    </>}
+  </dialog>;
+}
+
+export function MemoryButton({disabled, ...props}: MemoryProps & {disabled: boolean}) {
+  const opener = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return <>
+    <button id="memory-open" type="button" className="secondary" ref={opener} disabled={disabled}
+      aria-haspopup="dialog" onClick={() => setOpen(true)}>{display.text(props.locale, 'settings.memory.open')}</button>
+    {open && <MemoryDialog {...props} opener={opener.current} close={() => setOpen(false)}/>}
+  </>;
+}
