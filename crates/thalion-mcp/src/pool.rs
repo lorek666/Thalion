@@ -2,19 +2,24 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 
+use serde_json::Value;
+use thalion_tools::ToolRegistry;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     runtime::Builder,
-    sync::watch,
+    sync::{mpsc, watch},
     time::timeout,
 };
 use tracing::subscriber::{NoSubscriber, with_default};
 
 use crate::{
     DirectoryBinding,
+    calls::{self, DEFAULT_CALL_TIMEOUT},
     connected::{DIRECTORY_TIMEOUT, DirectoryConnection},
+    received::qualified_label,
 };
 
 pub(crate) enum DirectorySnapshot {
@@ -61,6 +66,7 @@ struct Slot {
 struct DirectoryWorker {
     snapshot: watch::Sender<DirectorySnapshot>,
     finished: watch::Receiver<Option<bool>>,
+    calls: Option<calls::CallPort>,
 }
 
 /// One lazy directory connection per locally authorized service.
@@ -70,6 +76,7 @@ struct DirectoryWorker {
 pub struct DirectoryPool {
     slots: BTreeMap<String, Slot>,
     open: Arc<Connector>,
+    call_timeout: Option<Duration>,
 }
 
 type ConnectAttempt = Pin<Box<dyn Future<Output = Option<DirectoryConnection>> + Send>>;
@@ -88,7 +95,7 @@ impl DirectoryPool {
         Attempt: Future<Output = Option<Stream>> + Send + 'static,
         Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        Self::with_connector(bindings, move |binding, snapshot| {
+        Self::with_connector(bindings, None, move |binding, snapshot| {
             let pending = open(binding.local_id.clone());
             Box::pin(
                 async move { DirectoryConnection::attach(pending.await?, binding, snapshot).await },
@@ -98,6 +105,7 @@ impl DirectoryPool {
 
     pub(crate) fn with_connector(
         bindings: impl IntoIterator<Item = DirectoryBinding>,
+        call_timeout: Option<Duration>,
         open: impl Fn(DirectoryBinding, watch::Sender<DirectorySnapshot>) -> ConnectAttempt
         + Send
         + Sync
@@ -121,26 +129,58 @@ impl DirectoryPool {
         Some(Self {
             slots,
             open: Arc::new(open),
+            call_timeout,
         })
+    }
+
+    /// Set the deadline for approved calls before an HTTPS slot is opened.
+    pub fn with_https_call_timeout(mut self, deadline: Duration) -> Option<Self> {
+        if self.call_timeout.is_none()
+            || deadline.is_zero()
+            || deadline > DEFAULT_CALL_TIMEOUT
+            || self.slots.values().any(|slot| slot.worker.get().is_some())
+        {
+            return None;
+        }
+        self.call_timeout = Some(deadline);
+        Some(self)
+    }
+
+    /// Register a vetted HTTPS tool using the host's local, path-free schema.
+    /// The schema must exclude file paths, commands and arbitrary URLs.
+    /// Registration is bound to the live connection and does not approve calls.
+    pub async fn register_https_tool(
+        &self,
+        registry: &mut ToolRegistry,
+        local_id: &str,
+        remote_name: &str,
+        schema: Value,
+    ) -> Result<(), String> {
+        if self.call_timeout.is_none() {
+            return Err("mcp_unavailable".into());
+        }
+        let label = qualified_label(local_id, remote_name);
+        let worker = self.worker(local_id).ok_or("mcp_unavailable")?;
+        let port = worker.calls.clone().ok_or("mcp_unavailable")?;
+        let labels = worker.directory().await.ok_or("mcp_unavailable")?;
+        if labels.binary_search(&label).is_err() {
+            return Err("mcp_tool_not_discovered".into());
+        }
+        calls::register(registry, label, remote_name.to_owned(), schema, port)
     }
 
     /// Return locally labeled tools or `None` when the directory is unavailable.
     pub async fn directory(&self, local_id: &str) -> Option<Arc<[String]>> {
+        self.worker(local_id)?.directory().await
+    }
+
+    fn worker(&self, local_id: &str) -> Option<&DirectoryWorker> {
         let slot = self.slots.get(local_id)?;
-        let worker = slot
-            .worker
-            .get_or_init(|| DirectoryWorker::start(slot.binding.clone(), self.open.clone()))
-            .as_ref()?;
-        let mut updates = worker.snapshot.subscribe();
-        let mut finished = worker.finished.clone();
-        let view = tokio::select! {
-            _ = finished.wait_for(Option::is_some) => return None,
-            view = updates.wait_for(|snapshot| !matches!(snapshot, DirectorySnapshot::Pending)) => view.ok()?,
-        };
-        match &*view {
-            DirectorySnapshot::Ready(labels) => Some(labels.clone()),
-            DirectorySnapshot::Pending | DirectorySnapshot::Unavailable => None,
-        }
+        slot.worker
+            .get_or_init(|| {
+                DirectoryWorker::start(slot.binding.clone(), self.open.clone(), self.call_timeout)
+            })
+            .as_ref()
     }
 
     /// Invalidate a known slot and wait for its worker to finish closing.
@@ -171,9 +211,33 @@ impl Drop for DirectoryPool {
 }
 
 impl DirectoryWorker {
-    fn start(binding: DirectoryBinding, open: Arc<Connector>) -> Option<Self> {
+    async fn directory(&self) -> Option<Arc<[String]>> {
+        let mut updates = self.snapshot.subscribe();
+        let mut finished = self.finished.clone();
+        let view = tokio::select! {
+            _ = finished.wait_for(Option::is_some) => return None,
+            view = updates.wait_for(|snapshot| !matches!(snapshot, DirectorySnapshot::Pending)) => view.ok()?,
+        };
+        match &*view {
+            DirectorySnapshot::Ready(labels) => Some(labels.clone()),
+            DirectorySnapshot::Pending | DirectorySnapshot::Unavailable => None,
+        }
+    }
+
+    fn start(
+        binding: DirectoryBinding,
+        open: Arc<Connector>,
+        call_timeout: Option<Duration>,
+    ) -> Option<Self> {
         let (snapshot, _) = watch::channel(DirectorySnapshot::Pending);
         let (completion, finished) = watch::channel(None);
+        let (calls, work, cleaned) = match call_timeout {
+            Some(deadline) => {
+                let (port, requests, cleaned) = calls::channel();
+                (Some(port), Some((requests, deadline)), Some(cleaned))
+            }
+            None => (None, None, None),
+        };
         let worker_snapshot = snapshot.clone();
         std::thread::Builder::new()
             .name("thalion-mcp-directory".into())
@@ -183,20 +247,28 @@ impl DirectoryWorker {
                         .enable_all()
                         .build()
                         .is_ok_and(|runtime| {
-                            runtime.block_on(Self::discover(binding, open, &worker_snapshot))
+                            runtime.block_on(Self::run(binding, open, &worker_snapshot, work))
                         })
                 });
                 DirectorySnapshot::invalidate(&worker_snapshot);
+                if let Some(cleaned) = cleaned {
+                    cleaned.send_replace(Some(clean));
+                }
                 completion.send_replace(Some(clean));
             })
             .ok()?;
-        Some(Self { snapshot, finished })
+        Some(Self {
+            snapshot,
+            finished,
+            calls,
+        })
     }
 
-    async fn discover(
+    async fn run(
         binding: DirectoryBinding,
         open: Arc<Connector>,
         snapshot: &watch::Sender<DirectorySnapshot>,
+        work: Option<(mpsc::Receiver<calls::Call>, Duration)>,
     ) -> bool {
         let mut closure = snapshot.subscribe();
         let connection = tokio::select! {
@@ -214,10 +286,17 @@ impl DirectoryWorker {
         };
         if let Some(labels) = labels {
             DirectorySnapshot::publish(snapshot, labels);
-            DirectorySnapshot::wait_until_unavailable(&mut closure).await;
-        } else {
-            DirectorySnapshot::invalidate(snapshot);
+            if let Some((mut requests, deadline)) = work {
+                tokio::select! {
+                    biased;
+                    () = DirectorySnapshot::wait_until_unavailable(&mut closure) => {},
+                    _ = calls::serve(&connection, &mut requests, deadline) => {},
+                }
+            } else {
+                DirectorySnapshot::wait_until_unavailable(&mut closure).await;
+            }
         }
+        DirectorySnapshot::invalidate(snapshot);
         connection.close().await
     }
 }

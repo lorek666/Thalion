@@ -9,13 +9,15 @@ use reqwest::{
     },
 };
 use rmcp::{
-    model::ClientJsonRpcMessage,
+    model::{ClientJsonRpcMessage, ClientRequest},
     transport::streamable_http_client::{
         HttpStatusError, SseError, StreamableHttpClient, StreamableHttpError,
         StreamableHttpPostResponse,
     },
 };
 use sse_stream::{Sse, SseStream};
+
+use crate::calls::DEFAULT_CALL_TIMEOUT;
 
 const SESSION: &str = "mcp-session-id";
 const JSON: &str = "application/json";
@@ -95,14 +97,21 @@ impl StreamableHttpClient for DirectoryHttpClient {
         authorization: Option<String>,
         headers: Headers,
     ) -> Result<StreamableHttpPostResponse, Failure> {
-        let response = self
-            .request(
-                Method::POST,
-                &uri,
-                session.as_deref(),
-                authorization.as_deref(),
-                headers,
-            )?
+        let request = self.request(
+            Method::POST,
+            &uri,
+            session.as_deref(),
+            authorization.as_deref(),
+            headers,
+        )?;
+        let request = if matches!(&message,
+            ClientJsonRpcMessage::Request(request) if matches!(request.request, ClientRequest::CallToolRequest(_)))
+        {
+            request.timeout(DEFAULT_CALL_TIMEOUT)
+        } else {
+            request
+        };
+        let response = request
             .header(ACCEPT, "application/json, text/event-stream")
             .json(&message)
             .send()

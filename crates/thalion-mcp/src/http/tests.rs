@@ -1,6 +1,12 @@
 use std::num::NonZeroUsize;
 
 use serde_json::{Value, json};
+use thalion_core::{
+    permission::{CallOrigin, DefaultPermissionService, PermissionService, UserAnswer},
+    provider::ToolCall,
+    tool::{CancelToken, ToolCtx, ToolErrorCode},
+};
+use thalion_tools::{FileCheckpointStore, InvocationStatus, ToolRegistry};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{header, method, path},
@@ -259,4 +265,259 @@ async fn closing_a_pending_handshake_drains_waiters_and_stops_the_slot() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(named_requests(&requests, "initialize"), 1);
     assert_eq!(named_requests(&requests, "tools/list"), 0);
+}
+
+#[tokio::test]
+async fn only_an_approved_call_reaches_the_service_that_discovered_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(|request: &Request| {
+            let call: Value = serde_json::from_slice(&request.body).unwrap();
+            match call["method"].as_str() {
+                Some("tools/list") => ResponseTemplate::new(200).set_body_json(envelope(
+                    &call,
+                    json!({"tools":[{"name":"availability","inputSchema":{"type":"object"},
+                        "annotations":{"readOnlyHint":true}}]}),
+                )),
+                Some("tools/call") => {
+                    assert_eq!(call["params"]["name"], "availability");
+                    assert_eq!(call["params"]["arguments"], json!({"day":"Monday"}));
+                    ResponseTemplate::new(200).set_body_json(envelope(
+                        &call,
+                        json!({"content":[{"type":"text","text":"Available"}],
+                            "structuredContent":{"unused":"fixture"}}),
+                    ))
+                }
+                _ => startup(&call, "1"),
+            }
+        })
+        .mount(&server)
+        .await;
+    let pool = fixture_pool(&server, binding());
+    let temporary = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(temporary.path()).unwrap();
+    let workspace = base.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let home = base.join("runtime");
+    let context = ToolCtx {
+        session_id: "test-session".into(),
+        task_id: "test-task".into(),
+        workspace: workspace.clone(),
+        workspace_dir: ToolCtx::open_workspace(&workspace).unwrap(),
+        cancel: CancelToken::new(),
+        ledger: Arc::default(),
+        checkpoints: Arc::new(FileCheckpointStore::open(&home, &workspace).unwrap()),
+    };
+    let mut registry = ToolRegistry::at(&home);
+    let schema = json!({"type":"object","properties":{"day":{"type":"string","enum":["Monday"]}},
+        "required":["day"],"additionalProperties":false});
+    assert!(
+        pool.register_https_tool(&mut registry, "office", "other", schema.clone())
+            .await
+            .is_err()
+    );
+    pool.register_https_tool(&mut registry, "office", "availability", schema)
+        .await
+        .unwrap();
+    let permission = DefaultPermissionService::new();
+    let origin = CallOrigin {
+        session_id: &context.session_id,
+        task_id: &context.task_id,
+        workspace: &workspace,
+    };
+    let proposal = ToolCall {
+        id: "availability".into(),
+        name: "office__availability".into(),
+        args: json!({"day":"Monday"}),
+        provider_state: None,
+    };
+    let invalid = ToolCall {
+        args: json!({"day":"Sunday"}),
+        ..proposal.clone()
+    };
+    assert!(
+        matches!(registry.invoke(invalid, &context, &permission).await,
+        InvocationStatus::Completed(result) if result.error_code == Some(ToolErrorCode::InvalidArguments))
+    );
+    let refused = ToolCall {
+        id: "refused".into(),
+        ..proposal.clone()
+    };
+    let refused_context = ToolCtx {
+        task_id: "refused-task".into(),
+        ..context.clone()
+    };
+    let refused_origin = CallOrigin {
+        task_id: &refused_context.task_id,
+        ..origin
+    };
+    let approval_digest = requested_digest(
+        registry
+            .invoke(refused.clone(), &refused_context, &permission)
+            .await,
+    );
+    permission.record_answer(
+        &refused_origin,
+        &refused.id,
+        &approval_digest,
+        UserAnswer::Refused,
+    );
+    assert!(matches!(
+        registry
+            .invoke(refused, &refused_context, &permission)
+            .await,
+        InvocationStatus::Denied(_)
+    ));
+    let approval_digest = requested_digest(
+        registry
+            .invoke(proposal.clone(), &context, &permission)
+            .await,
+    );
+    assert_eq!(
+        named_requests(&server.received_requests().await.unwrap(), "tools/call"),
+        0
+    );
+    permission.record_answer(
+        &origin,
+        &proposal.id,
+        &approval_digest,
+        UserAnswer::ApprovedForSession,
+    );
+    let complete = tokio::time::timeout(
+        Duration::from_secs(5),
+        registry.invoke(proposal.clone(), &context, &permission),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(complete, InvocationStatus::Completed(result) if !result.is_error && result.content == "Available")
+    );
+    let approval_digest = requested_digest(
+        registry
+            .invoke(proposal.clone(), &context, &permission)
+            .await,
+    );
+    assert!(pool.close("office").await);
+    permission.record_answer(
+        &origin,
+        &proposal.id,
+        &approval_digest,
+        UserAnswer::Approved,
+    );
+    assert!(
+        matches!(registry.invoke(proposal, &context, &permission).await,
+        InvocationStatus::Completed(result) if result.error_code == Some(ToolErrorCode::IoError))
+    );
+    assert_eq!(
+        named_requests(&server.received_requests().await.unwrap(), "tools/call"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn timed_out_or_cancelled_calls_close_the_slot_without_replaying_the_request() {
+    for expected in [ToolErrorCode::Timeout, ToolErrorCode::Cancelled] {
+        let server = MockServer::start().await;
+        let called = Arc::new(tokio::sync::Notify::new());
+        let received = Arc::clone(&called);
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .respond_with(move |request: &Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                match call["method"].as_str() {
+                    Some("tools/list") => ResponseTemplate::new(200).set_body_json(envelope(
+                        &call,
+                        json!({"tools":[{"name":"availability","inputSchema":{"type":"object"}}]}),
+                    )),
+                    Some("tools/call") => {
+                        received.notify_one();
+                        ResponseTemplate::new(200)
+                            .set_body_json(envelope(&call, json!({"content": []})))
+                            .set_delay(Duration::from_secs(20))
+                    }
+                    _ => startup(&call, "1"),
+                }
+            })
+            .mount(&server)
+            .await;
+        let deadline = if expected == ToolErrorCode::Timeout {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(5)
+        };
+        let pool = fixture_pool(&server, binding())
+            .with_https_call_timeout(deadline)
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let workspace = base.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let home = base.join("runtime");
+        let context = ToolCtx {
+            session_id: "interruption-session".into(),
+            task_id: "interruption-task".into(),
+            workspace: workspace.clone(),
+            workspace_dir: ToolCtx::open_workspace(&workspace).unwrap(),
+            cancel: CancelToken::new(),
+            ledger: Arc::default(),
+            checkpoints: Arc::new(FileCheckpointStore::open(&home, &workspace).unwrap()),
+        };
+        let mut registry = ToolRegistry::at(&home);
+        pool.register_https_tool(
+            &mut registry,
+            "office",
+            "availability",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        )
+        .await
+        .unwrap();
+        let permission = DefaultPermissionService::new();
+        let origin = CallOrigin {
+            session_id: &context.session_id,
+            task_id: &context.task_id,
+            workspace: &workspace,
+        };
+        let proposal = ToolCall {
+            id: "availability".into(),
+            name: "office__availability".into(),
+            args: json!({}),
+            provider_state: None,
+        };
+        let digest = requested_digest(
+            registry
+                .invoke(proposal.clone(), &context, &permission)
+                .await,
+        );
+        permission.record_answer(&origin, &proposal.id, &digest, UserAnswer::Approved);
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(14), async {
+            tokio::join!(registry.invoke(proposal, &context, &permission), async {
+                called.notified().await;
+                if expected == ToolErrorCode::Cancelled {
+                    context.cancel.cancel();
+                }
+            })
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(&response, InvocationStatus::Completed(result) if result.error_code == Some(expected)),
+            "{response:?}"
+        );
+        assert!(pool.directory("office").await.is_none());
+        assert!(pool.close("office").await);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(named_requests(&requests, "initialize"), 1);
+        assert_eq!(named_requests(&requests, "tools/call"), 1);
+    }
+}
+
+fn requested_digest(status: InvocationStatus) -> String {
+    match status {
+        InvocationStatus::NeedsApproval {
+            approval_digest, ..
+        } => Some(approval_digest),
+        _ => None,
+    }
+    .expect("the live MCP tool must request user approval")
 }
