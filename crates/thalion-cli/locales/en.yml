@@ -26,6 +26,12 @@ cli:
     undo_failed: "The task could not be undone. Review the task ID and any reported conflicts."
     interrupt_unavailable: "Emergency stop could not be installed on this system."
   chat:
+    memory_saved: "Saved for this workspace without sending it to the model. Related chats may include this memory."
+    memory_separate: "Nothing was saved or sent. Send the preference and the task in separate messages."
+    memory_sensitive: "This may contain sensitive information. Nothing was saved or sent."
+    memory_invalid: "Not saved. Use 1–500 characters without control characters."
+    memory_full: "Not saved. This workspace already has 500 memories. Delete unused memories first."
+    memory_unavailable: "Could not save the memory. Check the workspace and local storage, then try again."
     not_reported: "not reported"
     usage: "Model turn %{turn} tokens: input %{input}, output %{output}, total %{total}, estimated input %{estimate}; cache hit %{cache}."
     controls: "Enter a new message. Use /compact to shorten older context, or launch with --resume to continue a saved chat."

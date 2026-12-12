@@ -162,6 +162,20 @@ async function runOrganizer(port, phase) {
     get('folder-pick').click();
     await wait('organizer-fresh', () => get('chat-title')?.textContent === title && all('.chat-examples button').length === 3 &&
       !document.querySelector('.task-report,.undo-moves'));
+    if (verifyMemory) {
+      edit('chat-message', zh ? '记住：password: synthetic-example' : 'Remember: password: synthetic-example');
+      get('chat-send').click();
+      await wait('local-memory-blocked', () => !!document.querySelector('.conversation-panel [role="alert"]') && !get('chat-send').disabled);
+      const preference = zh ? '行程使用蓝色标题' : 'Use blue calendar headings';
+      edit('chat-message',(zh ? '记住：' : 'Remember: ') + preference);
+      get('chat-send').click();
+      await wait('local-memory-saved', () => get('memory-receipt')?.textContent === (zh ?
+        '已记在此文件夹下。这条消息没有发送给模型。' : 'Saved for this folder. This message was not sent to the model.') && !get('chat-message').value);
+      if (document.querySelector('.task-report,.pending-task')) throw Error();
+      await openMemory();
+      if (all('.memory-row').length !== 1 || memoryRow()?.textContent !== preference) throw Error();
+      await closeMemory();
+    }
     window.organizerStatus = 'passed';
   } catch { window.organizerStatus = stage === 'organizer-model' && get('language-panel') ? 'organizer-still-on-language' : stage; }
 }

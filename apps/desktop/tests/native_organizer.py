@@ -129,6 +129,7 @@ def check(binary, phases=("organizer-en", "organizer-zh", "organizer-advice", "o
             print(f"Native usage dashboard: {phase} empty profile and persisted session, task and model totals verified.")
             if server.memory is not None:
                 print(f"Native confirmed memory: {phase} add, blocked sensitive text, edit, recall, and deletion verified.")
+                print(f"Native direct memory: {phase} saved locally, sensitive input refused, zero extra model calls.")
             if phase == "organizer-advice":
                 print("Native project memory: bounded UTF-8 prefix, unchanged file and truncation notice verified.")
 

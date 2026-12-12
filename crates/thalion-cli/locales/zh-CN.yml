@@ -26,6 +26,12 @@ cli:
     undo_failed: "无法撤销此任务，请检查任务编号和冲突项。"
     interrupt_unavailable: "当前系统无法安装紧急停止监听。"
   chat:
+    memory_saved: "已保存到当前工作区，未发送给模型。以后相关的对话可能会引用这条记忆。"
+    memory_separate: "未保存，也未发送给模型。请把要记住的内容和其他请求分开发送。"
+    memory_sensitive: "可能含有敏感信息，未保存，也未发送给模型。"
+    memory_invalid: "未保存。请输入 1 到 500 个字符，不要包含控制字符。"
+    memory_full: "未保存。当前工作区已有 500 条记忆，请先删除不需要的记忆。"
+    memory_unavailable: "无法保存记忆，请检查工作区和本机存储后重试。"
     not_reported: "未报告"
     usage: "模型第 %{turn} 轮 token：输入 %{input}，输出 %{output}，总计 %{total}，估算输入 %{estimate}；缓存命中 %{cache}。"
     controls: "请输入新消息。输入 /compact 可压缩较早的上下文；启动时加 --resume 可继续已保存的对话。"

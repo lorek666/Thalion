@@ -775,6 +775,43 @@ fn t18_restart_resumes_only_verified_scoped_text_with_no_replayed_tools()
 }
 
 #[test]
+fn memory_commands_need_no_provider_and_do_not_start_a_session() -> Result<(), Box<dyn Error>> {
+    use thalion_core::store::{ExplicitMemory, MemoryScope, Store};
+    let workspace = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    let home = profile.path().join("home");
+    for (locale, input, notice) in [
+        ("zh-CN", "记住：我的密码是 synthetic-example？", "敏感"),
+        ("en", "Remember: password: synthetic-example?", "sensitive"),
+        ("en", "Remember blue and then sort files", "separate"),
+        ("zh-CN", "记住：日程用蓝色", "当前工作区"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+            .args(["chat", "--workspace"])
+            .arg(workspace.path())
+            .args(["--locale", locale, "--message", input])
+            .env_clear()
+            .env("THALION_HOME", &home)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains(notice), "{stdout}");
+        assert!(!stdout.contains("synthetic-example"));
+        assert!(!String::from_utf8(output.stderr)?.contains("synthetic-example"));
+    }
+    let entries = ExplicitMemory::open_at(&home, workspace.path())?.list_active()?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].scope, MemoryScope::Workspace);
+    assert_eq!(entries[0].content, "日程用蓝色");
+    assert!(Store::open_at(&home)?.list_sessions()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn t18_empty_start_refused_resume_and_empty_compaction_stay_local() -> Result<(), Box<dyn Error>> {
     let temp = tempfile::tempdir()?;
     let valid_workspace = temp.path();
@@ -809,6 +846,20 @@ fn t18_empty_start_refused_resume_and_empty_compaction_stay_local() -> Result<()
         .output()?;
     assert!(!missing.status.success());
     assert!(String::from_utf8(missing.stderr)?.contains("没有与此工作区"));
+    assert!(!unopened.exists());
+    let memory = build()
+        .args([
+            "--provider",
+            "gemini",
+            "--resume",
+            "--model",
+            "fixture",
+            "--message",
+            "记住：行程用蓝色",
+        ])
+        .output()?;
+    assert!(!memory.status.success());
+    assert!(String::from_utf8(memory.stderr)?.contains("没有与此工作区"));
     assert!(!unopened.exists());
     let no_model = build()
         .args([

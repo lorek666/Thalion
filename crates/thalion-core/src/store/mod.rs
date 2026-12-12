@@ -44,7 +44,8 @@ pub use dashboard::{
 };
 pub use events::{event_json_line, events_to_jsonl, redact_args};
 pub use explicit_memory::{
-    ExplicitMemory, MemoryEntry, MemoryError, MemoryScope, sensitive_memory,
+    ExplicitMemory, MemoryEntry, MemoryError, MemoryIntent, MemoryScope, memory_intent,
+    sensitive_memory,
 };
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use mcp_directory::{PublicMcpDirectoryCache, PublicMcpDirectoryError};

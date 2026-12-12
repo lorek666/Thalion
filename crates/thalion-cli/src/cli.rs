@@ -170,8 +170,19 @@ async fn chat(args: ChatArgs, locale: &str) -> anyhow::Result<()> {
     // An empty/EOF launch has not requested a model operation. Wait before
     // credentials, tool initialization, database migration, or model listing.
     let one_shot = requested_first.is_some();
-    let Some(first) = interactive::first_input(requested_first, locale).await? else {
-        return Ok(());
+    let mut next = interactive::first_input(requested_first, locale).await?;
+    let first = loop {
+        let Some(message) = next else { return Ok(()) };
+        if !message.trim().is_empty()
+            && (args.resume
+                || !interactive::handle_memory(&message, &home, &workspace, locale).await?)
+        {
+            break message;
+        }
+        if one_shot {
+            return Ok(());
+        }
+        next = interactive::read_message(locale).await?;
     };
     if first.trim() == "/compact" && !args.resume {
         return interactive::print_manual_compaction(

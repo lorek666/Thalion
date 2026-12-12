@@ -17,7 +17,9 @@ use thalion_core::event::{Event, TaskFinished, UsageRecorded};
 use thalion_core::permission::{DefaultPermissionService, Risk, UserAnswer};
 use thalion_core::provider::{CacheInputAccounting, Provider, ProviderErrorKind};
 use thalion_core::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
-use thalion_core::store::AsyncStore;
+use thalion_core::store::{
+    AsyncStore, ExplicitMemory, MemoryError, MemoryIntent, MemoryScope, memory_intent,
+};
 use thalion_core::tool::{CheckpointStore, EffectState};
 use thalion_tools::ToolRegistry;
 
@@ -112,6 +114,12 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
         if message.trim().is_empty() {
             continue;
         }
+        if handle_memory(&message, &home, &workspace, locale).await? {
+            if one_shot {
+                break;
+            }
+            continue;
+        }
 
         let task_id = app::new_task_id();
         let ctx = app::create_context(
@@ -143,6 +151,9 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
                 })?;
             print_manual_compaction(outcome, locale)?;
         } else {
+            let dynamic_reference = recall(&home, &workspace, &message)
+                .await
+                .unwrap_or_default();
             let task_start = history.messages().len();
             let can_undo_files = Arc::new(AtomicBool::new(false));
             let observed_undo = Arc::clone(&can_undo_files);
@@ -158,7 +169,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
                     ctx: &ctx,
                     model: &model,
                     user_message: message,
-                    dynamic_reference: String::new(),
+                    dynamic_reference,
                     max_steps: 20,
                     include_eval_args: false,
                     locale,
@@ -209,6 +220,68 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) async fn handle_memory(
+    message: &str,
+    home: &Path,
+    workspace: &Path,
+    locale: &str,
+) -> anyhow::Result<bool> {
+    let Some(intent) = memory_intent(message, workspace) else {
+        return Ok(false);
+    };
+    let result = match intent {
+        MemoryIntent::Sensitive => Err(MemoryError::Sensitive),
+        MemoryIntent::Clarify => {
+            writeln!(
+                io::stdout().lock(),
+                "{}",
+                t!("cli.chat.memory_separate", locale = locale)
+            )?;
+            return Ok(true);
+        }
+        MemoryIntent::Save(text) => {
+            let content = text.to_owned();
+            let home = home.to_owned();
+            let workspace = workspace.to_owned();
+            tokio::task::spawn_blocking(move || {
+                ExplicitMemory::open_at(&home, &workspace)?.remember(
+                    MemoryScope::Workspace,
+                    &content,
+                    std::time::SystemTime::now().into(),
+                )
+            })
+            .await
+            .unwrap_or(Err(MemoryError::Unavailable))
+        }
+    };
+    let notice = match result {
+        Ok(_) => t!("cli.chat.memory_saved", locale = locale),
+        Err(MemoryError::InvalidContent) => t!("cli.chat.memory_invalid", locale = locale),
+        Err(MemoryError::Sensitive) => t!("cli.chat.memory_sensitive", locale = locale),
+        Err(MemoryError::ScopeFull) => t!("cli.chat.memory_full", locale = locale),
+        Err(MemoryError::Unavailable | MemoryError::InvalidWorkspace) => {
+            t!("cli.chat.memory_unavailable", locale = locale)
+        }
+    };
+    writeln!(io::stdout().lock(), "{notice}")?;
+    Ok(true)
+}
+
+pub(crate) async fn recall(
+    home: &Path,
+    workspace: &Path,
+    message: &str,
+) -> Result<String, MemoryError> {
+    let home = home.to_owned();
+    let workspace = workspace.to_owned();
+    let message = message.to_owned();
+    tokio::task::spawn_blocking(move || {
+        ExplicitMemory::open_at(&home, &workspace)?.recall_tail(&message)
+    })
+    .await
+    .map_err(|_| MemoryError::Unavailable)?
 }
 
 fn usage_observer(
@@ -337,7 +410,7 @@ async fn read_input_line() -> io::Result<Option<String>> {
     }
 }
 
-async fn read_message(locale: &str) -> anyhow::Result<Option<String>> {
+pub(crate) async fn read_message(locale: &str) -> anyhow::Result<Option<String>> {
     {
         let mut stdout = io::stdout().lock();
         write!(stdout, "{}", t!("cli.chat.prompt", locale = locale))?;
@@ -585,6 +658,47 @@ mod t18_console_path {
             Ok(StreamEvent::TextDelta(answer.to_owned())),
             Ok(StreamEvent::Done(StopReason::EndTurn)),
         ])
+    }
+
+    #[tokio::test]
+    async fn explicit_memory_is_local_and_recalled_on_the_next_matching_cli_task()
+    -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let workspace = crate::cli::canonicalize_path(&workspace)?;
+        let home = temp.path().join("home");
+        let provider = MockProvider::new([reply("OK"), reply("OK")]);
+        for (index, message) in [
+            "记住：password: synthetic-example",
+            "Remember: use blue calendar headings",
+            "piano",
+            "calendar",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            chat(ChatLaunch {
+                provider: &provider,
+                workspace: workspace.clone(),
+                home: home.clone(),
+                model: "mock".into(),
+                first: message.into(),
+                one_shot: true,
+                mode: ChatMode::OfflineMock,
+                locale: "zh-CN",
+                scope: resume::Scope::new(&workspace, "fake-only", "mock")?,
+                proof: None,
+            })
+            .await?;
+            assert_eq!(provider.requests().len(), index.saturating_sub(1));
+        }
+        let requests = provider.requests();
+        assert!(!requests[0].dynamic_environment.contains("blue calendar"));
+        assert!(requests[1].dynamic_environment.contains("blue calendar"));
+        assert!(!serde_json::to_string(&requests)?.contains("synthetic-example"));
+        assert!(!serde_json::to_string(&requests[1].messages)?.contains("blue calendar"));
+        Ok(())
     }
 
     #[tokio::test]

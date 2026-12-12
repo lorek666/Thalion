@@ -1,5 +1,7 @@
 {
   "settings.memory.title": "Saved memories",
+  "settings.memory.savedHere": "Saved for this folder. This message was not sent to the model.",
+  "errors.memory.separate": "Nothing was saved or sent. Send just the preference you want to remember.",
   "settings.memory.open": "Manage memories",
   "settings.memory.close": "Back",
   "settings.memory.intro": "Relevant memories may be included in requests sent to your model provider. Keep passwords, keys, and personal identifiers out of memories.",

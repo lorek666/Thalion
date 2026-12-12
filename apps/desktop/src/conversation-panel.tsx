@@ -60,6 +60,7 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
         onClick={() => void controller.current?.stop()}>{text('onboarding.chat.stop')}</button>
     </article>}
     {issue && <p role="alert">{text(issue)}</p>}
+    {view.notice && !issue && <p id="memory-receipt" role="status">{text(view.notice)}</p>}
     <form onSubmit={event => {event.preventDefault(); if (!busy) void controller.current?.send(draft).then(ok => {if (ok) setDraft('');});}}>
       <label htmlFor="chat-message">{text('onboarding.chat.message')}</label>
       <textarea id="chat-message" rows={3} disabled={busy} value={draft} onChange={event => setDraft(event.currentTarget.value)}/>

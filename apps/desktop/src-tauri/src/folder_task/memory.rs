@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use thalion_core::store::{ExplicitMemory, MemoryEntry, MemoryError, MemoryScope};
+use thalion_core::store::{
+    ExplicitMemory, MemoryEntry, MemoryError, MemoryIntent, MemoryScope, memory_intent,
+};
 
 use super::{FolderConversation, TaskError};
 
@@ -49,6 +51,10 @@ impl From<MemoryError> for MemoryCommandError {
 }
 
 impl FolderConversation {
+    pub(crate) fn memory_intent<'a>(&self, message: &'a str) -> Option<MemoryIntent<'a>> {
+        memory_intent(message, self.workspace.path())
+    }
+
     pub(crate) async fn read_memories(
         self: &Arc<Self>,
     ) -> Result<Vec<MemoryEntry>, MemoryCommandError> {

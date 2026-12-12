@@ -16,6 +16,10 @@ const errors = new Map<unknown, MessageKey>([
   ['scope_full', 'errors.memory.full'], ['missing', 'errors.memory.missing'],
 ]);
 
+export function memoryProblem(reason: unknown): MessageKey {
+  return errors.get(reason) ?? 'errors.memory.unavailable';
+}
+
 export function validMemory(content: string): boolean {
   const trimmed = content.trim();
   return trimmed.length > 0 && Array.from(trimmed).length <= 500;
@@ -46,7 +50,7 @@ export function createMemoryPanel(selection: Selection, invoke: ModelInvoke, not
       const rows = parseMemories(await invoke('read_confirmed_memories', selection));
       update({rows, updated});
     } catch (error) {
-      update({rows: null, updated, error: errors.get(error) ?? 'errors.memory.unavailable'});
+      update({rows: null, updated, error: memoryProblem(error)});
     } finally {
       update({busy: false});
     }
@@ -65,7 +69,7 @@ export function createMemoryPanel(selection: Selection, invoke: ModelInvoke, not
           throw Error('invalid memory receipt');
         }
       } catch (error) {
-        update({busy: false, error: errors.get(error) ?? 'errors.memory.unavailable'});
+        update({busy: false, error: memoryProblem(error)});
         return false;
       }
       if (live) await read(true);

@@ -1,0 +1,6 @@
+id = "z08-direct-memory"
+category = "conversation"
+prompt = "Which calendar headings should I use?"
+max_steps = 6
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
