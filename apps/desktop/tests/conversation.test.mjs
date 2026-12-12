@@ -20,6 +20,42 @@ function setup(reply = () => true) {
   return {chat,calls,get view() {return view;},emit:notice => channel(notice),finish:value => settle(value)};
 }
 
+test('local memory receipts never put the saved or rejected text into model turns', async () => {
+  const fixture = setup();
+  const rejected = fixture.chat.send('记住 password: synthetic-example');
+  fixture.finish({memory:'rejected',reason:'sensitive'});
+  assert.equal(await rejected,false);
+  assert.equal(fixture.view.error,'errors.memory.sensitive');
+  assert.equal(fixture.view.pending,null);
+  assert.deepEqual(fixture.view.turns,[]);
+  const saved = fixture.chat.send('记住：报表采用蓝色');
+  fixture.finish({memory:'saved'});
+  assert.equal(await saved,true);
+  assert.equal(fixture.view.notice,'settings.memory.savedHere');
+  assert.deepEqual(fixture.view.turns,[]);
+  const next = fixture.chat.send('普通消息');
+  assert.equal(fixture.view.notice,null);
+  fixture.finish(receipt());
+  await next;
+  assert.equal(fixture.view.turns.length,1);
+});
+
+test('clarification and a late memory reply cannot create a turn or update a closed folder', async () => {
+  const fixture = setup();
+  const mixed = fixture.chat.send('记住蓝色，然后整理文件');
+  fixture.finish({memory:'clarify'});
+  assert.equal(await mixed,false);
+  assert.equal(fixture.view.error,'errors.memory.separate');
+  assert.deepEqual(fixture.view.turns,[]);
+  const pending = fixture.chat.send('记住蓝色');
+  fixture.chat.dispose();
+  const closed = fixture.view;
+  fixture.finish({memory:'saved'});
+  assert.equal(await pending,false);
+  assert.equal(fixture.view,closed);
+  assert.equal(fixture.view.notice,null);
+});
+
 test('one explicit send binds the folder, keeps raw input and prefers the terminal answers and meter', async () => {
   const fixture = setup();
   assert.equal(fixture.calls.length,0);

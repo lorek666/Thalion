@@ -1,5 +1,7 @@
 {
   "settings.memory.title": "已保存的记忆",
+  "settings.memory.savedHere": "已记在此文件夹下。这条消息没有发送给模型。",
+  "errors.memory.separate": "未保存，也没有发送给模型。请把要记住的内容单独发一条。",
   "settings.memory.open": "管理记忆",
   "settings.memory.close": "返回",
   "settings.memory.intro": "相关记忆可能随请求发送给模型服务商。请勿保存密码、密钥或证件号码。",

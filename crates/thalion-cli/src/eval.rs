@@ -325,10 +325,12 @@ async fn run_one(
     } else {
         MockProvider::new(replies)
     };
-    let dynamic_reference = if task.id == memory::ID {
-        memory::prepare(runtime.clone(), workspace.clone(), task.prompt.clone()).await?
-    } else {
-        String::new()
+    let dynamic_reference = match task.id.as_str() {
+        memory::ID => {
+            memory::prepare(runtime.clone(), workspace.clone(), task.prompt.clone()).await?
+        }
+        memory::DIRECT => memory::direct(&runtime, &workspace, &task.prompt, locale).await?,
+        _ => String::new(),
     };
     trace_buffer.clear();
     let measured_start = history.messages().len();
@@ -369,6 +371,9 @@ async fn run_one(
         compression::verify(&requests, &events, &durable)?;
     }
     write_request_log(&output, &requests)?;
+    if task.id == memory::DIRECT {
+        memory::verify_scope(&runtime, &workspace, &output, &task.prompt).await?;
+    }
     if task.id == usage_summary::ID {
         usage_summary::capture(runtime.clone(), output.clone()).await?;
     }
@@ -682,7 +687,7 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
-    if task_id == memory::ID {
+    if matches!(task_id, memory::ID | memory::DIRECT) {
         return Ok(vec![text_reply("Use the confirmed preference.")]);
     }
     if task_id == usage_summary::ID {

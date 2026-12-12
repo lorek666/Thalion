@@ -33,6 +33,88 @@ impl Fixture {
 }
 
 #[test]
+fn recognize_only_direct_standalone_memory_requests() {
+    let fixture = Fixture::new();
+    for (input, expected) in [
+        ("  请记住：报告使用蓝色标题。", "报告使用蓝色标题。"),
+        ("记住我的项目使用 pnpm", "我的项目使用 pnpm"),
+        ("以后都用简体中文回复", "以后都用简体中文回复"),
+        (
+            "Please remember that I prefer short reports.",
+            "I prefer short reports.",
+        ),
+        ("REMEMBER: use short titles", "use short titles"),
+        (
+            "From now on, use violet headings.",
+            "From now on, use violet headings.",
+        ),
+    ] {
+        assert_eq!(
+            memory_intent(input, &fixture.first),
+            Some(MemoryIntent::Save(expected)),
+            "{input}"
+        );
+    }
+    for text in [
+        "不要记住我的昵称",
+        "请别记住这件事",
+        "你还记住了吗？",
+        "‘记住’英语怎么说？",
+        "“记住我的昵称”",
+        "记住是什么意思",
+        "记住这个词怎么用？",
+        "记住了吗",
+        "Remember when we met?",
+        "Don't remember this",
+        "Remembering a task",
+        "Remember to check tomorrow?",
+        "How do I say remember in Chinese?",
+        "记住了没有",
+        "记住了吗。",
+        "记住是什么意思？",
+        "Remember when we met",
+        "记住了",
+        "记住的内容有哪些",
+        "记住这个词的英文",
+        "Remember means to recall",
+        "记住: 你知道吗？",
+    ] {
+        assert_eq!(memory_intent(text, &fixture.first), None, "{text}");
+    }
+    for text in [
+        "记住：",
+        "记住蓝色，然后整理文件",
+        "记住偏好\n打开文件",
+        "remember:",
+        "Remember my color and then list files",
+        "记住蓝色。请列出文件",
+        "Remember blue. Please sort files",
+        "Remember that",
+        "记住红色并帮我修改报告",
+        "记住蓝色，然后帮我查日程？",
+        "Remember: use teal. Then show my calendar?",
+        "Remember my color and list the files",
+        "记住：蓝色，帮我整理文件",
+    ] {
+        assert_eq!(
+            memory_intent(text, &fixture.first),
+            Some(MemoryIntent::Clarify),
+            "{text}"
+        );
+    }
+    for text in [
+        "记住：我的密码是 synthetic-example？",
+        "Remember my password is synthetic-example?",
+        "REMEMBER: API key: synthetic-example?",
+    ] {
+        assert_eq!(
+            memory_intent(text, &fixture.first),
+            Some(MemoryIntent::Sensitive)
+        );
+    }
+}
+
+#[test]
 fn mixed_language_questions_keep_the_latin_search_term() {
     let fixture = Fixture::new();
     let mut store = fixture.open(&fixture.first);

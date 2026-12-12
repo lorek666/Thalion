@@ -23,6 +23,107 @@ const MEMORY_TOKEN_BUDGET: u64 = 800;
 static SENSITIVE_FIELDS: OnceLock<Option<Regex>> = OnceLock::new();
 static IDENTITY_NUMBERS: OnceLock<Option<Regex>> = OnceLock::new();
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum MemoryIntent<'a> {
+    Save(&'a str),
+    Clarify,
+    Sensitive,
+}
+
+pub fn memory_intent<'a>(message: &'a str, workspace: &Path) -> Option<MemoryIntent<'a>> {
+    let input = message.trim();
+    let lower = input.to_ascii_lowercase();
+    let (payload, keep_prefix) = if let Some(rest) = input
+        .strip_prefix("请记住")
+        .or_else(|| input.strip_prefix("记住"))
+    {
+        (rest, false)
+    } else if let Some(rest) = input.strip_prefix("以后都") {
+        (rest, true)
+    } else {
+        let prefix = ["please remember", "remember", "from now on"]
+            .into_iter()
+            .find(|prefix| {
+                lower.strip_prefix(prefix).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest.starts_with(char::is_whitespace)
+                        || rest.starts_with([':', ',', '：'])
+                })
+            })?;
+        let rest = input[prefix.len()..].trim_start();
+        let payload = if rest.eq_ignore_ascii_case("that") {
+            ""
+        } else if rest.to_ascii_lowercase().starts_with("that ") {
+            &rest[5..]
+        } else {
+            rest
+        };
+        (payload, prefix == "from now on")
+    };
+    let content = payload
+        .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '：' | ',' | '，'));
+    if sensitive_memory(content, workspace) {
+        return Some(MemoryIntent::Sensitive);
+    }
+    let phrase = content.trim_end_matches(['。', '.', '!', '！']);
+    if matches!(phrase, "了" | "了没" | "没" | "了没有")
+        || [
+            "了吗",
+            "了没有",
+            "了没",
+            "是什么意思",
+            "怎么用",
+            "这个词",
+            "这个词语",
+            "的内容",
+            "的东西",
+            "的是什么",
+        ]
+        .iter()
+        .any(|prefix| content.starts_with(prefix))
+        || ["when ", "means ", "is a "]
+            .iter()
+            .any(|prefix| content.to_ascii_lowercase().starts_with(prefix))
+    {
+        return None;
+    }
+    if content.is_empty()
+        || input.contains(['\r', '\n', ';', '；'])
+        || [
+            "然后",
+            "接着帮",
+            "顺便",
+            "再帮我",
+            "并帮我",
+            "。请",
+            "，请",
+            "，帮我",
+            "。帮我",
+            " and list ",
+            " and show ",
+            " and sort ",
+            " and send ",
+            " and then ",
+            ", then ",
+            ". then ",
+            ". please ",
+            " and please ",
+        ]
+        .iter()
+        .any(|part| lower.contains(part))
+    {
+        return Some(MemoryIntent::Clarify);
+    }
+    if phrase.ends_with(['?', '？', '吗', '么']) {
+        return None;
+    }
+    Some(MemoryIntent::Save(if keep_prefix {
+        input
+    } else {
+        content
+    }))
+}
+
 /// What portion of the local profile can recall a memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -316,7 +417,11 @@ fn validate<'a>(content: &'a str, workspace: &Path) -> Result<&'a str, MemoryErr
 }
 
 pub fn sensitive_memory(content: &str, workspace: &Path) -> bool {
-    let credentials = SENSITIVE_FIELDS.get_or_init(|| Regex::new(r"(?i)(?:^|[^\p{L}\p{N}_])(?:password|passwd|passphrase|pwd|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|secret[_ -]?key|session[_ -]?token|密码|密钥|令牌)\s*[：:=]\s*\S|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/-=]{8,}").ok());
+    let credentials = SENSITIVE_FIELDS.get_or_init(|| Regex::new(r"(?ix)
+        (?:^|[^\p{L}\p{N}_])(?:password|passwd|passphrase|pwd|api[_\x20-]?key|access[_\x20-]?token|refresh[_\x20-]?token|secret[_\x20-]?key|session[_\x20-]?token)\s*(?:[：:=]|\bis\s+)\s*\S
+        |(?:密码|密钥|令牌)\s*(?:[：:=]|是|为)\s*\S
+        |-----BEGIN\x20[A-Z\x20]*PRIVATE\x20KEY-----|\bBearer\s+[A-Za-z0-9._~+/-=]{8,}
+    ").ok());
     let identifiers = IDENTITY_NUMBERS.get_or_init(|| Regex::new(r"(?i)(?:^|[^0-9])(?:[0-9]{17}[0-9X]|[0-9]{3}-[0-9]{2}-[0-9]{4})(?:[^0-9]|$)|(?:身份证(?:号)?|护照(?:号)?|证件号|passport(?: number)?)\s*[：:=]?\s*[A-Z0-9]{6,}").ok());
     redact(content, workspace) != content
         || credentials
