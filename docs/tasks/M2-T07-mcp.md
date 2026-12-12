@@ -95,3 +95,11 @@
 [#74](https://github.com/lorek666/Thalion/pull/74) 头 `8a387c4` 只移植已验证的调用增量，唯一父提交为 `6cb9297`。任务补丁与 `f5618de` 一致。[冻结检查](../../../evidence/m2-t07f-http-call/public-merged-base-exits.txt) 17/17，Rust 673/673、前端 61/61，普通及强制压缩各 53/53、安全各 3/3。[候选首轮](https://github.com/lorek666/Thalion/actions/runs/48920921637/attempts/1)为 8/9，[Windows Rust 作业](https://github.com/lorek666/Thalion/actions/runs/48920921637/job/150459647106)在模型引导回环步骤失败。同一提交重跑通过，首轮失败根因未确认。回环验证不等于真实 Provider 或远端服务验收。
 
 [主线专项回执](../../../evidence/m2-t07f-http-call/receipt.md) 覆盖三平台各八项 HTTP 测试及两条 stdio 调用。专属副本已移至本机 `work/tmp/solo-prd-archive-20261213/pr74-8a387c4`。桌面调用、后台目录刷新、OAuth 和账号分区单独验收。
+
+## M2-T07g 工具目录预算与本地搜索
+
+依据 [PRD §5.1、§5.4](../../PRD.md)、[上下文预算](../spec/context.md)、[工具规格](../spec/tools.md)、[MCP 规格](../spec/mcp.md)、调研 §3.13 和 ADR 0003/0005。用 Agent 已有的请求投影和工具注册表，复用 PermissionService，不改 Tool、ToolDispatcher、事件或持久化接口。调研中的一次性服务授权只用于连接，不能替代外部调用审批。
+
+- [ ] 4,000 恰好与超出边界、UTF-8 描述上限、稳定排序、预算内保留常用工具与真实参数约束。
+- [ ] 本地搜索无外部请求，依次验证按需提供工具、另一任务重置、未显示的工具不可执行、命中也须走原有审批。
+- [ ] 普通和强制压缩 Eval 检查真实请求中的工具集合、审批与结果。候选和主线分别按三平台证据签收。
