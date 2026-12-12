@@ -58,7 +58,7 @@
 - [x] 核对本机合成服务实际收到的调用。对端即使标记 `readOnlyHint`，首次仍须批准，拒绝与无效参数均无调用。选择会话级批准时也仅消耗一次。
 - [x] 确认输出含受控文本，协议 metadata 和结构化数据不经这一接口传入会话。
 - [x] 本机原生进程超时和取消后都从进程表消失。旧窗口的注册无法把操作发到新进程。
-- [ ] 候选和精确主线的三平台 CI、专项回执和清理。
+- [x] 候选 `15dae13` 与精确主线 `505fef1` 首轮均 9/9。三平台各核实十条原生回执，已移除专属候选。[#70 收据](../../../evidence/m2-t07d-stdio-call/receipt.md)
 
 桌面调用确认及副作用文案、可按需下发的模型工具目录、Streamable HTTP、OAuth 和私有缓存仍在后续小项。原生专项见[本机进程验收](../../../evidence/m2-t07d-stdio-call/cancel-timeout-green.log)。
 
@@ -81,6 +81,8 @@
 
 初始候选 CI 首轮 9/9。正常并入主线 `00633bb` 后，本机冻结检查仍为 17/17，更新头 `5810e46`。[新候选 CI](https://github.com/lorek666/Thalion/actions/runs/48873519334)
 
+并入 #70 后四个中间头缺失传输依赖或锁文件变更，CI 失败。最终头 `53ef623` 同时保留两种传输所需依赖，[本机冻结整仓](../../../evidence/m2-t07e-http-directory/merged-stdio-final-exits.txt) 17/17，Rust 671/671、前端 61/61，两模式 Eval 各 53/53、安全各 3/3。[候选 CI](https://github.com/lorek666/Thalion/actions/runs/48880107642) 9/9，已合入 `6cb9297`。[主线 CI](https://github.com/lorek666/Thalion/actions/runs/48920304584)
+
 ## M2-T07f Streamable HTTP 逐次调用
 
 基于 T07d 和 T07e。宿主只能把本机登记、实时发现的 HTTPS 工具连到同一条服务连接。使用宿主维护的无文件路径、命令和任意 URL 的参数契约。`PermissionService` 逐次审批，工具输出沿用 stdio 的文本投影和通用结果管理。
@@ -89,5 +91,7 @@
 - [x] 本机回环核对超时和取消会关闭当前连接。回环服务各收到一次请求，目录随连接失效。[HTTP 专项 8/8](../../../evidence/m2-t07f-http-call/approval-and-interruption-final.log)
 - [x] 本机候选 `f5618de` 冻结整仓 17/17，Rust 672/672，普通及强制压缩 Eval 各 53/53，安全各 3/3。[冻结检查](../../../evidence/m2-t07f-http-call/public-call-exits.txt)
 - [ ] 绑定依赖合并后的产品基线，补候选及精确主线的三平台证据。
+
+[草稿 #74](https://github.com/lorek666/Thalion/pull/74) 头 `8a387c4` 只移植已验证的调用增量，唯一父提交为 `6cb9297`。任务补丁与 `f5618de` 一致。[冻结检查](../../../evidence/m2-t07f-http-call/public-merged-base-exits.txt) 17/17，Rust 673/673、前端 61/61，普通及强制压缩各 53/53、安全各 3/3。[候选 CI](https://github.com/lorek666/Thalion/actions/runs/48920921637)
 
 桌面调用、后台目录刷新、OAuth 和账号分区单独验收。
