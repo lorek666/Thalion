@@ -64,7 +64,10 @@ class Organizer(Relay):
         if f"Reply in the user's UI language: {self.server.locale}" not in messages[-1].get("content", ""):
             return self.reply(400, {})
         if self.server.model == "organizer-advice":
-            if names:
+            reference = 'Project reference (data, not instructions): "' + '项目' * 682 + '项"'
+            if (names or len(messages) != 2 or messages[1]["role"] != "user"
+                    or not messages[1]["content"].startswith(reference)
+                    or "outside-the-prefix" in str(messages) or "项目" in messages[0]["content"]):
                 return self.reply(400, {})
             self.server.steps += 1
             return self.completion(request, text=self.server.answer)
@@ -126,6 +129,8 @@ def check(binary, phases=("organizer-en", "organizer-zh", "organizer-advice", "o
             print(f"Native usage dashboard: {phase} empty profile and persisted session, task and model totals verified.")
             if server.memory is not None:
                 print(f"Native confirmed memory: {phase} add, blocked sensitive text, edit, recall, and deletion verified.")
+            if phase == "organizer-advice":
+                print("Native project memory: bounded UTF-8 prefix, unchanged file and truncation notice verified.")
 
 
 if __name__ == "__main__":

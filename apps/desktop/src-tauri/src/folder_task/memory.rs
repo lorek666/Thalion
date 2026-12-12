@@ -83,8 +83,30 @@ impl FolderConversation {
         self: &Arc<Self>,
         operation: impl FnOnce(&mut ExplicitMemory) -> Result<T, MemoryCommandError> + Send + 'static,
     ) -> Result<T, MemoryCommandError> {
+        let exclusive = self
+            .history
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| MemoryCommandError::Busy)?;
         let chat = self.clone();
         tokio::task::spawn_blocking(move || {
+            let _exclusive = exclusive;
+            if chat
+                .state
+                .lock()
+                .map_err(|_| MemoryCommandError::Unavailable)?
+                .closed
+            {
+                return Err(MemoryCommandError::Changed);
+            }
+            chat.workspace
+                .verify_location()
+                .map_err(|_| MemoryCommandError::Changed)?;
+            let mut store =
+                ExplicitMemory::open_at(chat.workspace.application_home(), chat.workspace.path())?;
+            chat.workspace
+                .verify_location()
+                .map_err(|_| MemoryCommandError::Changed)?;
             let state = chat
                 .state
                 .lock()
@@ -95,11 +117,6 @@ impl FolderConversation {
             if state.picking || state.live.is_some() {
                 return Err(MemoryCommandError::Busy);
             }
-            chat.workspace
-                .verify_location()
-                .map_err(|_| MemoryCommandError::Changed)?;
-            let mut store =
-                ExplicitMemory::open_at(chat.workspace.application_home(), chat.workspace.path())?;
             operation(&mut store)
         })
         .await

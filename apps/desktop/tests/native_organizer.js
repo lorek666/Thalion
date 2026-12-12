@@ -97,6 +97,7 @@ async function runOrganizer(port, phase) {
     await wait('organizer-enter', () => get('chat-title')?.textContent === title &&
       document.activeElement === get('chat-title') && all('.chat-examples button').length === 3);
     if (document.querySelector('.pending-task,.task-report')) throw Error();
+    if (!document.querySelector('.boundary')?.textContent.includes('THALION.md')) throw Error();
     if (verifyMemory) await addAndEditMemory();
     const examples = all('.chat-examples button');
     if (examples[0].textContent !== (advice ? 'How do I sort files myself?' : zh ? '按类型整理文件' : 'Sort files by type')) throw Error();
@@ -152,6 +153,7 @@ async function runOrganizer(port, phase) {
       await checkpoint('stopped');
     } else {
       await wait('organizer-advice', () => !!document.querySelector('.task-outcome'));
+      if (!document.querySelector('.task-report')?.textContent.includes('Project notes were truncated at 4 KiB.')) throw Error();
       if (document.querySelector('dialog,.undo-moves,.task-report .move-list') || !document.body.textContent.includes('Reviewed.')) throw Error();
       await inspectDashboard(wait,zh,[1]);
     }

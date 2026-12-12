@@ -59,6 +59,7 @@ pub(super) async fn prime(
                     system: "Synthetic fixture setup.".into(),
                     user_message: prompt,
                     dynamic_environment: String::new(),
+                    project_memory: String::new(),
                     max_output: 400,
                     limits: TaskLimits {
                         max_steps: 1,

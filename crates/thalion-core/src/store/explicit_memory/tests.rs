@@ -33,6 +33,20 @@ impl Fixture {
 }
 
 #[test]
+fn mixed_language_questions_keep_the_latin_search_term() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let entry = store
+        .remember(
+            MemoryScope::Workspace,
+            "Use pnpm for builds",
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .unwrap();
+    assert_eq!(store.recall("如何用pnpm构建？").unwrap(), [entry]);
+}
+
+#[test]
 fn explicit_memories_persist_and_are_only_visible_in_their_scope() {
     let fixture = Fixture::new();
     let now = OffsetDateTime::UNIX_EPOCH;
@@ -111,6 +125,35 @@ fn rejects_sensitive_or_oversized_content_before_writing() {
         Err(MemoryError::Sensitive)
     ));
     assert_eq!(store.list_active().unwrap(), [stored]);
+}
+
+#[test]
+fn each_scope_has_its_own_capacity_and_deletion_releases_a_slot() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let first = store
+        .remember(MemoryScope::Workspace, "First item", now)
+        .unwrap();
+    for number in 1..500 {
+        store
+            .remember(MemoryScope::Workspace, &format!("Item {number}"), now)
+            .unwrap();
+    }
+    assert!(matches!(
+        store.remember(MemoryScope::Workspace, "Overflow", now),
+        Err(MemoryError::ScopeFull)
+    ));
+    assert!(store.recall("Overflow").unwrap().is_empty());
+    store
+        .remember(MemoryScope::Global, "Global preference", now)
+        .unwrap();
+    assert_eq!(store.list_active().unwrap().len(), 501);
+    assert!(store.delete(first.id).unwrap());
+    let replacement = store
+        .remember(MemoryScope::Workspace, "Replacement", now)
+        .unwrap();
+    assert_eq!(store.recall("Replacement").unwrap(), [replacement]);
 }
 
 #[test]

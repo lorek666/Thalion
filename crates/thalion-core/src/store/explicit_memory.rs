@@ -88,8 +88,10 @@ impl ExplicitMemory {
             .filter(|_| workspace.is_dir())
             .ok_or(MemoryError::InvalidWorkspace)?;
         let workspace_scope = format!("workspace:{workspace_name}");
+        let conn = ProfileConnection::open(home)?;
+        conn.busy_timeout(std::time::Duration::ZERO)?;
         Ok(Self {
-            conn: ProfileConnection::open(home)?,
+            conn,
             workspace,
             workspace_scope,
         })
@@ -307,9 +309,16 @@ fn validate<'a>(content: &'a str, workspace: &Path) -> Result<&'a str, MemoryErr
     {
         return Err(MemoryError::InvalidContent);
     }
+    if sensitive_memory(content, workspace) {
+        return Err(MemoryError::Sensitive);
+    }
+    Ok(content)
+}
+
+pub fn sensitive_memory(content: &str, workspace: &Path) -> bool {
     let credentials = SENSITIVE_FIELDS.get_or_init(|| Regex::new(r"(?i)(?:^|[^\p{L}\p{N}_])(?:password|passwd|passphrase|pwd|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|secret[_ -]?key|session[_ -]?token|密码|密钥|令牌)\s*[：:=]\s*\S|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/-=]{8,}").ok());
     let identifiers = IDENTITY_NUMBERS.get_or_init(|| Regex::new(r"(?i)(?:^|[^0-9])(?:[0-9]{17}[0-9X]|[0-9]{3}-[0-9]{2}-[0-9]{4})(?:[^0-9]|$)|(?:身份证(?:号)?|护照(?:号)?|证件号|passport(?: number)?)\s*[：:=]?\s*[A-Z0-9]{6,}").ok());
-    if redact(content, workspace) != content
+    redact(content, workspace) != content
         || credentials
             .as_ref()
             .is_none_or(|pattern| pattern.is_match(content))
@@ -317,10 +326,6 @@ fn validate<'a>(content: &'a str, workspace: &Path) -> Result<&'a str, MemoryErr
             .as_ref()
             .is_none_or(|pattern| pattern.is_match(content))
         || contains_card_number(content)
-    {
-        return Err(MemoryError::Sensitive);
-    }
-    Ok(content)
 }
 
 fn contains_card_number(content: &str) -> bool {
@@ -360,10 +365,8 @@ fn recall_terms(input: &str) -> BTreeSet<String> {
         .filter(|word| !word.is_empty())
     {
         let characters: Vec<_> = word.chars().collect();
-        if characters.len() >= 3 && characters.iter().all(|character| !cjk(*character)) {
-            terms.insert(word.to_lowercase());
-        } else {
-            for run in characters.split(|character| !cjk(*character)) {
+        for run in characters.chunk_by(|left, right| cjk(*left) == cjk(*right)) {
+            if cjk(run[0]) {
                 if run.len() == 2 {
                     terms.insert(run.iter().collect());
                     if terms.len() == MAX_TERMS {
@@ -376,10 +379,12 @@ fn recall_terms(input: &str) -> BTreeSet<String> {
                         return terms;
                     }
                 }
+            } else if run.len() >= 3 {
+                terms.insert(run.iter().collect::<String>().to_lowercase());
+                if terms.len() == MAX_TERMS {
+                    return terms;
+                }
             }
-        }
-        if terms.len() >= MAX_TERMS {
-            break;
         }
     }
     terms

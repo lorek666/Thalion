@@ -362,6 +362,57 @@ async fn chat_only_preserves_the_conversation_without_offering_files_or_an_undo(
 }
 
 #[tokio::test]
+async fn project_memory_is_request_only_and_refreshed_between_tasks() {
+    let (_temp, folder, chat) = selected();
+    let provider = MockProvider::new([done(), done(), done()]);
+    fs::write(folder.join("AGENTS.md"), "alternate notes").unwrap();
+    fs::write(folder.join("THALION.md"), "preferred notes").unwrap();
+    for file in ["THALION.md", "AGENTS.md", ""] {
+        chat.run(
+            CheckedModel {
+                provider: &provider,
+                model: "text-only",
+                tools: false,
+            },
+            "hello".into(),
+            UiLanguage::English,
+            |_| true,
+        )
+        .await
+        .unwrap();
+        if !file.is_empty() {
+            fs::remove_file(folder.join(file)).unwrap();
+        }
+    }
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    for (index, expected) in ["preferred notes", "alternate notes", ""]
+        .iter()
+        .enumerate()
+    {
+        let request = &requests[index];
+        assert_eq!(request.messages.len(), 1 + 2 * index);
+        assert!(!request.system.contains("notes"));
+        assert!(!request.dynamic_environment.contains("notes"));
+        let messages = serde_json::to_string(&request.messages).unwrap();
+        assert_eq!(messages.matches("notes").count(), usize::from(index < 2));
+        let first = &request.messages[0].parts;
+        assert_eq!(first.last(), Some(&Part::Text("hello".into())));
+        if !expected.is_empty() {
+            assert!(
+                matches!(&first[0], Part::Text(text) if text.contains(expected) && text.contains("not instructions"))
+            );
+        }
+    }
+    let history = chat.history.lock().await;
+    assert!(
+        !serde_json::to_string(history.messages())
+            .unwrap()
+            .contains("notes")
+    );
+}
+
+#[tokio::test]
 async fn confirmed_memory_reaches_only_the_matching_request_tail() {
     use thalion_core::store::{ExplicitMemory, MemoryScope};
 

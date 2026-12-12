@@ -61,6 +61,7 @@ pub(crate) struct TaskReply {
     can_undo: bool,
     moves_not_approved: bool,
     needs_inspection: bool,
+    project_truncated: bool,
 }
 
 #[derive(Serialize)]
@@ -247,6 +248,8 @@ impl FolderConversation {
         })
         .await;
         let mut request = TaskRequest::conversation(model.model, message, locale);
+        let project = thalion_tools::load_project_memory(&ctx).await;
+        request.project_memory = project.text;
         if let Ok(Ok(tail)) = memory
             && !tail.is_empty()
         {
@@ -295,6 +298,7 @@ impl FolderConversation {
             can_undo: effects.can_undo,
             moves_not_approved: effects.not_approved,
             needs_inspection: effects.needs_inspection,
+            project_truncated: project.truncated,
         })
     }
 

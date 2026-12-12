@@ -5,29 +5,12 @@
 //! helpers here keep the stable prefix honest without adding fields to it.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 use crate::provider::{ChatRequest, ToolSpec};
 use crate::session::Message;
 
 /// THALION.md / AGENTS.md project memory is capped at this many bytes.
 pub const MAX_PROJECT_MEMORY_BYTES: usize = 4 * 1024;
-
-/// Read the workspace instruction file that participates in the stable prompt prefix.
-/// `THALION.md` takes precedence over `AGENTS.md`, and malformed or missing files are ignored.
-pub fn load_project_memory(workspace: &Path) -> String {
-    for name in ["THALION.md", "AGENTS.md"] {
-        let path = workspace.join(name);
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        return truncate_utf8(text, MAX_PROJECT_MEMORY_BYTES);
-    }
-    String::new()
-}
 
 /// Anthropic accepts at most four cache breakpoints.
 pub const MAX_CACHE_BREAKPOINTS: usize = 4;

@@ -5,7 +5,6 @@ use serde_json::json;
 use super::{MAX_PROJECT_MEMORY_BYTES, PromptLayout, SectionKind, cache_prefix_mismatch};
 use crate::provider::{ChatRequest, ToolSpec};
 use crate::session::{Message, Part, Role};
-use std::fs;
 
 fn message(text: &str) -> Message {
     Message {
@@ -155,30 +154,6 @@ fn project_memory_is_capped_at_four_kib_and_char_boundaries() {
             .project_memory
             .is_char_boundary(unicode.project_memory.len())
     );
-}
-
-#[test]
-fn project_memory_prefers_thalion_and_ignores_invalid_utf8() {
-    let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("AGENTS.md"), "fallback").unwrap();
-    assert_eq!(super::load_project_memory(root.path()), "fallback");
-    fs::write(root.path().join("THALION.md"), "preferred").unwrap();
-    assert_eq!(super::load_project_memory(root.path()), "preferred");
-    fs::write(root.path().join("THALION.md"), [0xff, 0xfe]).unwrap();
-    assert_eq!(super::load_project_memory(root.path()), "fallback");
-}
-
-#[test]
-fn project_memory_is_bounded_before_it_enters_the_prefix() {
-    let root = tempfile::tempdir().unwrap();
-    fs::write(
-        root.path().join("THALION.md"),
-        "字".repeat(MAX_PROJECT_MEMORY_BYTES),
-    )
-    .unwrap();
-    let loaded = super::load_project_memory(root.path());
-    assert!(loaded.len() <= MAX_PROJECT_MEMORY_BYTES);
-    assert!(loaded.is_char_boundary(loaded.len()));
 }
 
 #[test]

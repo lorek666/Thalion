@@ -93,6 +93,7 @@ pub async fn run_task(
         task.include_eval_args,
         task.locale,
     );
+    request.project_memory = thalion_tools::load_project_memory(task.ctx).await.text;
     if !task.dynamic_reference.is_empty() {
         request.dynamic_environment.push_str("\n\n");
         request

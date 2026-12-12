@@ -17,6 +17,8 @@ use thalion_core::tool::{
 
 use crate::registry::ToolRegistry;
 
+pub(crate) mod project;
+
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 500;
 const MAX_MOVES: usize = 200;

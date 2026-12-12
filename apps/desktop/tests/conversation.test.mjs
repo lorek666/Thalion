@@ -7,7 +7,7 @@ const key = {task:'t1',call:'move',digest:'a'.repeat(64),ticket:'once'};
 const meter = {step:1,usage:{input:12,output:0},estimated_input:19};
 const receipt = (changes = {}) => ({task:'t1',answers:['final'],meter:[meter],steps:1,
   telemetry_saved:true,moves:[],outcome:'completed',detail:null,can_undo:false,
-  moves_not_approved:false,needs_inspection:false,...changes});
+  moves_not_approved:false,needs_inspection:false,project_truncated:false,...changes});
 
 function setup(reply = () => true) {
   let settle, channel, view;
