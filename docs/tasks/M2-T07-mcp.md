@@ -90,8 +90,8 @@
 - [x] 本机回环核对未批准、拒绝、无效参数、已关闭连接均没有发出工具请求。成功调用只发一次，响应只留下文本。
 - [x] 本机回环核对超时和取消会关闭当前连接。回环服务各收到一次请求，目录随连接失效。[HTTP 专项 8/8](../../../evidence/m2-t07f-http-call/approval-and-interruption-final.log)
 - [x] 本机候选 `f5618de` 冻结整仓 17/17，Rust 672/672，普通及强制压缩 Eval 各 53/53，安全各 3/3。[冻结检查](../../../evidence/m2-t07f-http-call/public-call-exits.txt)
-- [ ] 绑定依赖合并后的产品基线，补候选及精确主线的三平台证据。
+- [x] 以 `6cb9297` 为基线，候选 `8a387c4` 与合并提交 `728ba1fc` 的代码树一致。macOS、Ubuntu 和 Windows 的[候选 CI 第二轮](https://github.com/lorek666/Thalion/actions/runs/48920921637/attempts/2)与[主线 CI 首轮](https://github.com/lorek666/Thalion/actions/runs/48964294305/attempts/1)均为 9/9。
 
-[草稿 #74](https://github.com/lorek666/Thalion/pull/74) 头 `8a387c4` 只移植已验证的调用增量，唯一父提交为 `6cb9297`。任务补丁与 `f5618de` 一致。[冻结检查](../../../evidence/m2-t07f-http-call/public-merged-base-exits.txt) 17/17，Rust 673/673、前端 61/61，普通及强制压缩各 53/53、安全各 3/3。[候选 CI](https://github.com/lorek666/Thalion/actions/runs/48920921637)
+[#74](https://github.com/lorek666/Thalion/pull/74) 头 `8a387c4` 只移植已验证的调用增量，唯一父提交为 `6cb9297`。任务补丁与 `f5618de` 一致。[冻结检查](../../../evidence/m2-t07f-http-call/public-merged-base-exits.txt) 17/17，Rust 673/673、前端 61/61，普通及强制压缩各 53/53、安全各 3/3。[候选首轮](https://github.com/lorek666/Thalion/actions/runs/48920921637/attempts/1)为 8/9，[Windows Rust 作业](https://github.com/lorek666/Thalion/actions/runs/48920921637/job/150459647106)在模型引导回环步骤失败。同一提交重跑通过，首轮失败根因未确认。回环验证不等于真实 Provider 或远端服务验收。
 
 桌面调用、后台目录刷新、OAuth 和账号分区单独验收。

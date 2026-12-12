@@ -1,6 +1,6 @@
 # 进度
 
-**当前交接（2026-12-12，按本段接续）。** [#71 双语看板](../../../evidence/m2-t05-usage-window/receipt.md) 与 [#70 stdio 逐次审批](../../../evidence/m2-t07d-stdio-call/receipt.md) 已签收并清理；[#72 HTTP 公开目录](M2-T07-mcp.md) 合并 `6cb9297`，主线在验。[#74 HTTP 调用](https://github.com/lorek666/Thalion/pull/74) 候选 `8a387c4` 在该主线上本机冻结检查 17/17，托管验收在途。#73 原候选虽 CI 成功，复审发现项目记忆没有送进请求且读取不受限；修正后已验证请求、压缩隔离和混合语言召回，继续原生及三平台复验。#67 系统保存与 Windows 卷判定、D25、真人引导和公开发布等仍待实证。更早记录为历史快照。
+**当前交接（2026-12-12，按本段接续）。** [#71 双语看板](../../../evidence/m2-t05-usage-window/receipt.md) 与 [#70 stdio 逐次审批](../../../evidence/m2-t07d-stdio-call/receipt.md) 已签收并清理；[#72 HTTP 公开目录](M2-T07-mcp.md) 合并 `6cb9297`，主线在验。[#74 HTTP 调用](https://github.com/lorek666/Thalion/pull/74) 已合入 `728ba1fc`，候选第二轮与[合并后主线首轮 CI](https://github.com/lorek666/Thalion/actions/runs/48964294305/attempts/1) 均为 9/9。仅覆盖 MCP 客户端，桌面调用与真实服务另验。#73 原候选虽 CI 成功，复审发现项目记忆没有送进请求且读取不受限；修正后已验证请求、压缩隔离和混合语言召回，继续原生及三平台复验。#67 系统保存与 Windows 卷判定、D25、真人引导和公开发布等仍待实证。更早记录为历史快照。
 
 **当前交接（2026-12-10，优先于后面的历史快照）：** M1-T17 的离线组合项已由 [#44](https://github.com/lorek666/Thalion/pull/44) 合入 `ef35584`；PR 首轮 9/9，主线因 macOS 容量只补跑一个作业后 9/9。D25 手动入口已由 [#45](https://github.com/lorek666/Thalion/pull/45) 合入 `7bcc3bf`；PR 第二轮 9/9，[主线首轮 9/9](https://github.com/lorek666/Thalion/actions/runs/48438726578)。两棵专属工作树均已清理。三个仅限 main、需所有者批准的环境没有测试账户 Secrets；真实 Provider 运行未验。[#44 收据](../../../evidence/m1-t17/solo-pr44/receipt.md) · [D25 收据](../../../evidence/m1-t17/solo-d25-delivery/receipt.md)。
 
