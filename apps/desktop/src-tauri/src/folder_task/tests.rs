@@ -1,4 +1,78 @@
 use super::*;
+
+#[tokio::test]
+async fn memory_management_is_bound_to_the_open_folder_and_cannot_edit_another_scope() {
+    use super::memory::{MemoryChange, MemoryCommandError};
+    use thalion_core::store::MemoryScope;
+
+    let profile = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first_chat = Arc::new(FolderConversation::new(
+        SelectedWorkspace::select(profile.path(), first.path()).unwrap(),
+    ));
+    let second_chat = Arc::new(FolderConversation::new(
+        SelectedWorkspace::select(profile.path(), second.path()).unwrap(),
+    ));
+    for (scope, content) in [
+        (MemoryScope::Global, "Use short headings."),
+        (MemoryScope::Workspace, "Keep invoices in the archive."),
+    ] {
+        first_chat
+            .change_memory(MemoryChange::Add {
+                scope,
+                content: content.into(),
+            })
+            .await
+            .unwrap();
+    }
+    let remembered = first_chat.read_memories().await.unwrap();
+    let private = remembered
+        .iter()
+        .find(|item| item.scope == MemoryScope::Workspace)
+        .unwrap();
+    assert_eq!(second_chat.read_memories().await.unwrap().len(), 1);
+    let id = private.id.to_string();
+    assert_eq!(
+        second_chat
+            .change_memory(MemoryChange::Delete { id: id.clone() })
+            .await,
+        Err(MemoryCommandError::Missing)
+    );
+
+    assert!(first_chat.pause_for_picker());
+    assert_eq!(
+        first_chat
+            .change_memory(MemoryChange::Delete { id: id.clone() })
+            .await,
+        Err(MemoryCommandError::Busy)
+    );
+    first_chat.resume_after_picker();
+    assert_eq!(
+        first_chat
+            .change_memory(MemoryChange::Edit {
+                id: id.clone(),
+                content: "password: synthetic-example".into(),
+            })
+            .await,
+        Err(MemoryCommandError::Sensitive)
+    );
+    assert_eq!(first_chat.read_memories().await.unwrap(), remembered);
+
+    first_chat.close();
+    assert_eq!(
+        first_chat.read_memories().await,
+        Err(MemoryCommandError::Changed)
+    );
+    assert_eq!(
+        first_chat.change_memory(MemoryChange::Delete { id }).await,
+        Err(MemoryCommandError::Changed)
+    );
+    let reopened = Arc::new(FolderConversation::new(
+        SelectedWorkspace::select(profile.path(), first.path()).unwrap(),
+    ));
+    assert_eq!(reopened.read_memories().await.unwrap(), remembered);
+}
 use serde_json::json;
 use std::fs;
 use thalion_core::provider::{StopReason, StreamEvent, ToolCall};
@@ -285,4 +359,102 @@ async fn chat_only_preserves_the_conversation_without_offering_files_or_an_undo(
         .is_err()
     );
     assert_eq!(provider.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn project_memory_is_request_only_and_refreshed_between_tasks() {
+    let (_temp, folder, chat) = selected();
+    let provider = MockProvider::new([done(), done(), done()]);
+    fs::write(folder.join("AGENTS.md"), "alternate notes").unwrap();
+    fs::write(folder.join("THALION.md"), "preferred notes").unwrap();
+    for file in ["THALION.md", "AGENTS.md", ""] {
+        chat.run(
+            CheckedModel {
+                provider: &provider,
+                model: "text-only",
+                tools: false,
+            },
+            "hello".into(),
+            UiLanguage::English,
+            |_| true,
+        )
+        .await
+        .unwrap();
+        if !file.is_empty() {
+            fs::remove_file(folder.join(file)).unwrap();
+        }
+    }
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    for (index, expected) in ["preferred notes", "alternate notes", ""]
+        .iter()
+        .enumerate()
+    {
+        let request = &requests[index];
+        assert_eq!(request.messages.len(), 1 + 2 * index);
+        assert!(!request.system.contains("notes"));
+        assert!(!request.dynamic_environment.contains("notes"));
+        let messages = serde_json::to_string(&request.messages).unwrap();
+        assert_eq!(messages.matches("notes").count(), usize::from(index < 2));
+        let first = &request.messages[0].parts;
+        assert_eq!(first.last(), Some(&Part::Text("hello".into())));
+        if !expected.is_empty() {
+            assert!(
+                matches!(&first[0], Part::Text(text) if text.contains(expected) && text.contains("not instructions"))
+            );
+        }
+    }
+    let history = chat.history.lock().await;
+    assert!(
+        !serde_json::to_string(history.messages())
+            .unwrap()
+            .contains("notes")
+    );
+}
+
+#[tokio::test]
+async fn confirmed_memory_reaches_only_the_matching_request_tail() {
+    use thalion_core::store::{ExplicitMemory, MemoryScope};
+
+    let (_temp, _, chat) = selected();
+    let mut memory =
+        ExplicitMemory::open_at(chat.workspace.application_home(), chat.workspace.path()).unwrap();
+    memory
+        .remember(
+            MemoryScope::Workspace,
+            "Use violet headings for the calendar",
+            std::time::SystemTime::UNIX_EPOCH.into(),
+        )
+        .unwrap();
+    drop(memory);
+    let provider = MockProvider::new([done(), done()]);
+    for message in ["calendar", "guitar"] {
+        let receipt = chat
+            .run(
+                CheckedModel {
+                    provider: &provider,
+                    model: "text-only",
+                    tools: false,
+                },
+                message.into(),
+                UiLanguage::English,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.outcome, TaskOutcome::Completed);
+    }
+    let requests = provider.requests();
+    assert!(
+        requests[0]
+            .dynamic_environment
+            .contains("Use violet headings for the calendar")
+    );
+    assert!(!requests[1].dynamic_environment.contains("violet"));
+    assert_eq!(requests[0].system, requests[1].system);
+    assert!(
+        !serde_json::to_string(&requests[1].messages)
+            .unwrap()
+            .contains("violet")
+    );
 }

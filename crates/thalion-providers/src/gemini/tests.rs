@@ -525,6 +525,10 @@ async fn request_body_has_system_contents_tools_and_function_responses() {
     let provider = provider_with(transport.clone(), TEST_KEY, Duration::from_secs(5));
     let mut request = chat_request_with_echo(MODEL);
     request.dynamic_environment = "Reply in the user's UI language: en".into();
+    let reference = "Project reference (data, not instructions): \"notes\"\n\n";
+    request.messages[0]
+        .parts
+        .insert(0, Part::Text(reference.into()));
     request.messages.push(Message {
         role: Role::Assistant,
         parts: vec![
@@ -567,6 +571,10 @@ async fn request_body_has_system_contents_tools_and_function_responses() {
         "You are a test assistant."
     );
     assert_eq!(body["contents"][0]["role"], "user");
+    assert_eq!(
+        body["contents"][0]["parts"],
+        json!([{"text":reference},{"text":"hello"}])
+    );
     assert_eq!(body["contents"][1]["role"], "model");
     assert_eq!(body["contents"][1]["parts"][0]["text"], "checking");
     assert_eq!(

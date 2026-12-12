@@ -23,6 +23,7 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 use crate::app;
 
 mod compression;
+mod memory;
 mod reference;
 mod usage_summary;
 
@@ -324,6 +325,11 @@ async fn run_one(
     } else {
         MockProvider::new(replies)
     };
+    let dynamic_reference = if task.id == memory::ID {
+        memory::prepare(runtime.clone(), workspace.clone(), task.prompt.clone()).await?
+    } else {
+        String::new()
+    };
     trace_buffer.clear();
     let measured_start = history.messages().len();
     let (result, telemetry) = app::run_task(
@@ -337,6 +343,7 @@ async fn run_one(
             ctx: &ctx,
             model: "mock",
             user_message: task.prompt.clone(),
+            dynamic_reference,
             max_steps: task.max_steps,
             include_eval_args: true,
             locale,
@@ -675,6 +682,9 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == memory::ID {
+        return Ok(vec![text_reply("Use the confirmed preference.")]);
+    }
     if task_id == usage_summary::ID {
         return Ok(usage_summary::replies());
     }

@@ -76,6 +76,7 @@ pub struct TaskRun<'a> {
     pub ctx: &'a ToolCtx,
     pub model: &'a str,
     pub user_message: String,
+    pub dynamic_reference: String,
     pub max_steps: u32,
     pub include_eval_args: bool,
     pub locale: &'a str,
@@ -85,24 +86,27 @@ pub async fn run_task(
     task: TaskRun<'_>,
     observe: impl FnMut(&thalion_core::event::Event) + Send + 'static,
 ) -> (TaskFinished, Result<(), StoreError>) {
+    let mut request = task_settings(
+        task.model,
+        task.user_message,
+        task.max_steps,
+        task.include_eval_args,
+        task.locale,
+    );
+    request.project_memory = thalion_tools::load_project_memory(task.ctx).await.text;
+    if !task.dynamic_reference.is_empty() {
+        request.dynamic_environment.push_str("\n\n");
+        request
+            .dynamic_environment
+            .push_str(&task.dynamic_reference);
+    }
     let finish = Agent::new(
         task.provider,
         task.registry,
         task.permissions,
         task.approver,
     )
-    .run_task(
-        task.history,
-        task_settings(
-            task.model,
-            task.user_message,
-            task.max_steps,
-            task.include_eval_args,
-            task.locale,
-        ),
-        task.ctx,
-        observe,
-    )
+    .run_task(task.history, request, task.ctx, observe)
     .await;
     let saved = task
         .telemetry_store

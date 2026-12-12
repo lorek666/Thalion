@@ -147,6 +147,11 @@ button.secondary { background: var(--surface); color: var(--accent); }
 
 .language-actions, .usage-heading { display: flex; gap: .65rem; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 .usage-dialog { width: min(38rem, 94vw); }
+.memory-dialog label { display: block; font-weight: 700; margin-top: .5rem; }
+.memory-dialog select, .memory-dialog textarea { width: 100%; padding: .4rem; font: inherit; }
+.memory-dialog textarea { resize: vertical; }
+.memory-list { list-style: none; padding: 0; margin: .5rem 0 0; }
+.memory-row { border-top: 1px solid var(--line); padding-top: .6rem; }
 .usage-dialog h2:focus-visible, .usage-dialog summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .usage-dialog fieldset { margin: 1rem 0; }
 .usage-axes { display: flex; flex-wrap: wrap; gap: .4rem; }

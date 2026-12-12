@@ -68,10 +68,15 @@ impl SelectedWorkspace {
         &self.home
     }
 
+    /// Verify that both host-selected directories are still at their bound locations.
+    pub fn verify_location(&self) -> io::Result<()> {
+        same_directory(&self.home_dir, &self.home)?;
+        same_directory(&self.dir, &self.path)
+    }
+
     /// Open the recovery store only when the application actually starts work in this folder.
     pub fn open_checkpoints(&self) -> Result<Arc<FileCheckpointStore>, CheckpointError> {
-        same_directory(&self.home_dir, &self.home)?;
-        same_directory(&self.dir, &self.path)?;
+        self.verify_location()?;
         FileCheckpointStore::open_bound(&self.home, self.path.clone(), self.dir.try_clone()?)
             .map(Arc::new)
     }

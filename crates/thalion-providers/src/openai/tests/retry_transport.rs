@@ -193,6 +193,7 @@ async fn live_http_retry_headers_reach_the_loop_without_hidden_transport_attempt
                     model: "fixture".into(),
                     system: "synthetic system".into(),
                     dynamic_environment: String::new(),
+                    project_memory: String::new(),
                     user_message: "synthetic prompt".into(),
                     max_output: 40,
                     limits: TaskLimits {

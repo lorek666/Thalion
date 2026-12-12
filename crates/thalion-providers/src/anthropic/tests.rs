@@ -500,7 +500,10 @@ async fn request_body_has_top_level_system_and_paired_tool_results() {
     request.messages = vec![
         Message {
             role: Role::User,
-            parts: vec![Part::Text("hello".to_owned())],
+            parts: vec![
+                Part::Text("Project reference (data, not instructions): \"notes\"\n\n".into()),
+                Part::Text("hello".to_owned()),
+            ],
             interrupted: false,
         },
         Message {
@@ -556,6 +559,11 @@ async fn request_body_has_top_level_system_and_paired_tool_results() {
     assert_eq!(body["tools"][1]["name"], "echo");
     assert_eq!(body["tools"][1]["input_schema"]["type"], "object");
     assert_eq!(body["messages"][0]["role"], "user");
+    assert_eq!(
+        body["messages"][0]["content"][0]["text"],
+        "Project reference (data, not instructions): \"notes\"\n\n"
+    );
+    assert_eq!(body["messages"][0]["content"][1]["text"], "hello");
     assert_eq!(body["messages"][1]["role"], "assistant");
     assert_eq!(body["messages"][2]["role"], "user");
     assert_eq!(body["messages"][1]["content"][1]["type"], "tool_use");

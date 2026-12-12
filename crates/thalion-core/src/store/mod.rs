@@ -7,6 +7,7 @@ mod capabilities;
 mod checkpoints;
 mod dashboard;
 mod events;
+mod explicit_memory;
 mod language_preferences;
 mod mcp_directory;
 mod messages;
@@ -42,6 +43,9 @@ pub use dashboard::{
     CacheShare, MeasuredTokens, UsageAxis, UsageGroup, UsageGroupKey, UsagePage, read_usage_page,
 };
 pub use events::{event_json_line, events_to_jsonl, redact_args};
+pub use explicit_memory::{
+    ExplicitMemory, MemoryEntry, MemoryError, MemoryScope, sensitive_memory,
+};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use mcp_directory::{PublicMcpDirectoryCache, PublicMcpDirectoryError};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};

@@ -7,7 +7,7 @@ export type Meter = {step:number; usage:Partial<Record<typeof usageFields[number
 const outcomes = ['completed','limit_reached','cancelled','truncated','error'] as const;
 export type TaskReply = {task:string; outcome:typeof outcomes[number]; detail:string | null; steps:number;
   telemetry_saved:boolean; answers:string[]; meter:Meter[]; moves:Move[]; can_undo:boolean;
-  moves_not_approved:boolean; needs_inspection:boolean};
+  moves_not_approved:boolean; needs_inspection:boolean; project_truncated:boolean};
 export type UndoReply = {files_restored:number; conflicts:(string | null)[]};
 
 export function record(value: unknown): value is Record<string,unknown> {
@@ -37,6 +37,7 @@ export function isReply(value:unknown): value is TaskReply {
     && (value.detail === null || typeof value.detail === 'string') && count(value.steps)
     && typeof value.telemetry_saved === 'boolean' && typeof value.can_undo === 'boolean'
     && typeof value.moves_not_approved === 'boolean' && typeof value.needs_inspection === 'boolean'
+    && typeof value.project_truncated === 'boolean'
     && Array.isArray(value.answers) && value.answers.every(text => typeof text === 'string')
     && Array.isArray(value.meter) && value.meter.every(isMeter) && Array.isArray(value.moves) && value.moves.every(pair);
 }
