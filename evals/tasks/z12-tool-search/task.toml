@@ -1,0 +1,6 @@
+id = "z12-tool-search"
+category = "conversation"
+prompt = "Look up planner slot 042. Ask before sending anything."
+max_steps = 8
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

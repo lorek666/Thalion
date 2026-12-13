@@ -25,6 +25,7 @@ use crate::app;
 mod compression;
 mod memory;
 mod reference;
+mod search;
 mod usage_summary;
 
 #[derive(Debug, Deserialize)]
@@ -314,6 +315,9 @@ async fn run_one(
         .await
         .map_err(|_| anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
     let mut registry = app::create_eval_registry(&runtime)?;
+    if task.id == search::ID {
+        search::configure(&mut registry)?;
+    }
     let probe = reference::configure(&task.id, &mut registry, &runtime, &ctx)?;
     let permissions = DefaultPermissionService::new();
     let approver = EvalApprover(parse_answer(&task.auto_confirm)?);
@@ -701,6 +705,9 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == search::ID {
+        return Ok(search::replies());
+    }
     if matches!(
         task_id,
         memory::ID | memory::DIRECT | memory::REPLACEMENT | memory::INBOX | memory::BUDGET
