@@ -1,5 +1,18 @@
 # M2-T06：本机一次性导出诊断包
 
+## 2026-12-13 本次范围
+
+用户确认本批仅在 macOS 提供导出，Linux 和 Windows 显示不可用并停用导出。三平台保持打包构建和现有测试要求。原先的全平台计划及候选记录保留在下方。
+
+2026-12-13 [#67](https://github.com/lorek666/Thalion/pull/67) 已按本批范围合入 `d6cd45d`，候选及主线首轮均为 9/9，代码树相同。当前聊天自审，未另派独立审查。详见[本批签收记录](../../../evidence/m2-t06-archive/pr67-receipt.md)。下方历史条目按原全平台口径保留。
+
+- [x] [macOS 双语系统保存窗口](../../../evidence/m2-t06-archive/mac-panel-current/receipt.md) 共六项。应用只在当前已授权目录新建，取消不写，同名文件不替换。
+- [x] [回环诊断专项](../../../evidence/m2-t06-archive/mac-only-diagnostics.log) 覆盖并发拒绝、旧页面失效和暂存清理。另有 [17 项本机检查](../../../evidence/m2-t06-archive/mac-only-exits.txt)。
+- [ ] **Linux 单独待办**。实证系统保存窗口归属当前窗口且不允许新建目录，保留本机卷校验，再进行原生双语取消、占用和实际保存验收。当前停用，旧 Ubuntu 卷专项仅证明目录判定。
+- [ ] **Windows 单独待办**。实现对已持有目录的本机可写卷校验，拒绝网络、重定向及无法确认的目标，核对系统保存窗口限制，再验证双语取消、占用和真实写入。当前停用。
+
+## 历史记录
+
 > **已在本地 `docs` 分支登记；下列六项产品验收全部待证。** 独立于 T05 Token 看板（PR #58），不改看板查询或权限。建议任务分支 `m2/t06-diagnostics-export`，专属工作树 `work/m2-t06-diagnostics-export/`。本轮核对的本机产品基线：`317509b44a772bd89f11c2039b78175c02212e00`（#57）；本地文档基线 `a5e162eb13dd1ef35ebf9127ba6486548e8dad52`。派工前复核最新基线，不重写在途分支。
 
 **2026-12-12 候选与复审。** [草稿 #67](https://github.com/lorek666/Thalion/pull/67) 基线 `9b747b9`、头 `8bdac21`。本机冻结整仓 17/17，Rust 672/672、前端 61/61、双模式 Eval 52/52、安全各 3/3。真实 macOS WebView 使用固定测试选择器和回环模型，先复现离页请求错误返回旧对话框占用状态，修复后中英均通过同页并发拒绝、离页拒绝、重开后的旧选择失效、取消、占用与一次成品保存，ZIP 字节与校验清单均由独立读取器核对。[原始失败](../../../evidence/m2-t06-archive/late-picker-red.log) · [双语本机回执](../../../evidence/m2-t06-archive/late-picker-final-diagnostics.log)。编译和专项没有驱动真实系统保存器。macOS 实体选取器、Linux/Windows 的原生保存能力及独立外部验收仍待核实，整项暂不勾选。
