@@ -11,12 +11,13 @@
 - [x] 缓存读取按 10% 向上取整计入任务预算，未报用量本地补算，保留原始用量缺失状态。按同一服务商与型号的上次有效比值校正估算。目录余量内复用查找结果，Anthropic 断点在动态信息前。
 - [x] 只读批次最多四路并发，结果按原顺序送回。写入、命令、服务及混合调用顺序执行。输出截断不派发工具，短周期循环停止，上限通知进入环境信息。循环分开处理请求、记录和工具派发。
 - [x] 12 项真实模型手动入口和离线判定器。拒绝猜测、漏读和额外写入。D03 在普通和强制压缩下逐次核对先读后改。未改其他判定阈值、CI、依赖或白名单。
-- [ ] 真实服务商成绩。未发起付费请求，不以模拟成绩代替。
-- [ ] 远端三平台验证与合并。当前交付为本机任务分支。
+- [ ] 真实服务商成绩。未发起付费请求，不以离线判定结果代替真实模型表现。
+- [x] PR #79 已于 2026-12-13 squash 合并为 `7a87c29acdc13e1325827193dbbeef8b52bbcbce`。PR CI 9/9；本机 `main` 已快进到该提交。
+- [x] 合并提交的 GitHub `push` CI [49122325425](https://github.com/lorek666/Thalion/actions/runs/49122325425) 精确提交 `7a87c29acdc13e1325827193dbbeef8b52bbcbce` 为 9/9 全部通过。
 
 ## 证据与交接
 
-基线 `d6cd45d`，本机分支 `m2/t09-agent-quality-hardening` 的头为 `3e2e131c39ab6ee397efe9b9c48e50fa45248012`。本机 macOS 工作区 756 项、前端 78 项、评测判定器 33 项通过。普通及强制各 60/60，安全各 3/3，五项固定回放一致，问候输入估算 931。格式、Clippy、依赖审查、构建、类型检查、双语键和三个提交的秘密扫描通过。依赖审查仍有原有重复版本等提示。
+基线 `d6cd45d`，PR #79 源码头为 `3e2e131c39ab6ee397efe9b9c48e50fa45248012`，合并提交为 `7a87c29acdc13e1325827193dbbeef8b52bbcbce`。本机 macOS 工作区 756 项、前端 78 项、评测判定器 33 项通过。普通及强制各 60/60，安全各 3/3，五项固定回放一致，问候输入估算 931。格式、Clippy、依赖审查、构建、类型检查、双语键和三个提交的秘密扫描通过。依赖审查仍有原有重复版本等提示。[PR CI](https://github.com/lorek666/Thalion/actions/runs/49120867466) 与合并提交的主线 [push CI](https://github.com/lorek666/Thalion/actions/runs/49122325425) 均 9/9。12 项真实模型评测只验证离线判定逻辑，未发起真实或付费 Provider 请求。
 
 [退出状态](../../../evidence/m2-t09-agent-quality-hardening/verified/exit.txt) · [工作区](../../../evidence/m2-t09-agent-quality-hardening/verified/workspace.log) · [对照评测](../../../evidence/m2-t09-agent-quality-hardening/verified/comparison/comparison.json) · [本地 PR 草稿](../../../evidence/m2-t09-agent-quality-hardening/pr-draft.md)
 

@@ -1,6 +1,6 @@
 # 进度
 
-**当前交接（2026-12-13，M2-T09）。** [工具结果与长任务质量](M2-T09-agent-quality.md) 在本机任务分支 `m2/t09-agent-quality-hardening` 提交到 `3e2e131`。Rust 756 项，前端 78 项，判定器 33 项通过，普通和强制压缩各 60/60，安全各 3/3。已按用户确认加强 D03。12 项真实模型评测仅验证离线判定逻辑。尚未推送、跑三平台 CI 或合并。
+**当前交接（2026-12-13，M2-T09 已合并）。** [工具结果与长任务质量](M2-T09-agent-quality.md) 的源码头 `3e2e131c39ab6ee397efe9b9c48e50fa45248012` 经 PR [#79](https://github.com/lorek666/Thalion/pull/79) squash 合并为 `7a87c29acdc13e1325827193dbbeef8b52bbcbce`。PR CI 和精确合并提交的主线 push CI [49122325425](https://github.com/lorek666/Thalion/actions/runs/49122325425) 均 9/9，本机 `main` 与 GitHub 一致。本机 Rust 756 项、前端 78 项、判定器 33 项通过；普通和强制压缩各 60/60，安全各 3/3。已按用户确认加强 D03。12 项真实模型评测仅验证离线判定逻辑，未发起真实付费 Provider 请求。
 
 **当前交接（2026-12-13）。** 用户指定的两个分支已收尾。[旧日志分支](../../../evidence/m0-t08-archive-20261213/receipt.md) 经恢复校验后清理，保留 #17 的修复。[诊断导出 #67](../../../evidence/m2-t06-archive/pr67-receipt.md) 合入 `d6cd45d`，本机与 GitHub 同步，候选及主线首轮各 9/9。macOS 已验证双语系统保存面板，Linux 与 Windows 明确停用，分别列入[平台待办](M2-T06-diagnostics.md)。#76–78 均已签收。按用户要求到此停止，等待下一步指令。后文保留历史快照。
 
