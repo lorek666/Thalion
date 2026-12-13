@@ -67,14 +67,15 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
     let store = app::open_checkpoints(&workspace, &home)
         .context(t!("cli.errors.checkpoint_unavailable", locale = locale).to_string())?;
     let checkpoint_store: Arc<dyn CheckpointStore> = store.clone();
-    let (identity, mut history) = if let Some(expected) = proof {
+    let mut current_proof = proof;
+    let (identity, mut history) = if let Some(expected) = current_proof.as_ref() {
         // The pointer was checked before selecting a real provider. Recheck it
         // under the application's exclusive checkpoint-owner lock before use.
         let (actual, history) = scope
             .load(&home, &workspace, provider.id(), &model)
             .await
             .map_err(|_| anyhow::anyhow!(t!("cli.errors.resume_not_proven", locale = locale)))?;
-        if actual != expected {
+        if &actual != expected {
             return Err(anyhow::anyhow!(t!(
                 "cli.errors.resume_not_proven",
                 locale = locale
@@ -85,6 +86,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
             "{}",
             t!("cli.chat.resumed", locale = locale)
         )?;
+        current_proof = Some(actual.clone());
         (actual.identity(), history)
     } else {
         (
@@ -103,6 +105,9 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
     let approver = ConsoleApprover {
         locale: locale.to_owned(),
     };
+    let mut restored_limit_notice = current_proof
+        .as_ref()
+        .and_then(|pointer| pointer.pending_limit);
     let mut next_message = Some(first);
 
     loop {
@@ -151,9 +156,16 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
                 })?;
             print_manual_compaction(outcome, locale)?;
         } else {
-            let dynamic_reference = recall(&home, &workspace, &message)
+            let mut dynamic_reference = recall(&home, &workspace, &message)
                 .await
                 .unwrap_or_default();
+            if let Some(limit) = restored_limit_notice.take() {
+                let notice = serde_json::json!({"thalion.limit_reached":limit}).to_string();
+                if !dynamic_reference.is_empty() {
+                    dynamic_reference.push_str("\n\n");
+                }
+                dynamic_reference.push_str(&notice);
+            }
             let task_start = history.messages().len();
             let can_undo_files = Arc::new(AtomicBool::new(false));
             let observed_undo = Arc::clone(&can_undo_files);
@@ -170,7 +182,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
                     model: &model,
                     user_message: message,
                     dynamic_reference,
-                    max_steps: 20,
+                    max_steps: 40,
                     include_eval_args: false,
                     locale,
                 },
@@ -203,16 +215,41 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
             telemetry.map_err(|_| {
                 anyhow::anyhow!(t!("cli.errors.telemetry_not_saved", locale = locale))
             })?;
-            if let Some(pair) = history.resumable_text(task_start, &finish, &workspace) {
-                let rows = telemetry_store
-                    .append_messages(session_id.clone(), pair.into())
-                    .await
-                    .map_err(|_| {
-                        anyhow::anyhow!(t!("cli.errors.resume_not_saved", locale = locale))
-                    })?;
-                scope.save(&home, &identity, &rows).await.map_err(|_| {
-                    anyhow::anyhow!(t!("cli.errors.resume_not_saved", locale = locale))
-                })?;
+            if let Some(TaskEndKind::Limit(limit)) = finish.kind {
+                if let Some(pointer) = current_proof.as_ref() {
+                    current_proof = Some(
+                        scope
+                            .set_limit_notice(&home, pointer, Some(limit))
+                            .await
+                            .map_err(|_| {
+                                anyhow::anyhow!(t!("cli.errors.resume_not_saved", locale = locale))
+                            })?,
+                    );
+                }
+            } else if finish.outcome == TaskOutcome::Completed {
+                if let Some(pair) = history.resumable_text(task_start, &finish, &workspace) {
+                    let rows = telemetry_store
+                        .append_messages(session_id.clone(), pair.into())
+                        .await
+                        .map_err(|_| {
+                            anyhow::anyhow!(t!("cli.errors.resume_not_saved", locale = locale))
+                        })?;
+                    current_proof =
+                        Some(scope.save(&home, &identity, &rows).await.map_err(|_| {
+                            anyhow::anyhow!(t!("cli.errors.resume_not_saved", locale = locale))
+                        })?);
+                } else if let Some(pointer) = current_proof.as_ref()
+                    && pointer.pending_limit.is_some()
+                {
+                    current_proof = Some(
+                        scope
+                            .set_limit_notice(&home, pointer, None)
+                            .await
+                            .map_err(|_| {
+                                anyhow::anyhow!(t!("cli.errors.resume_not_saved", locale = locale))
+                            })?,
+                    );
+                }
             }
         }
         if one_shot {

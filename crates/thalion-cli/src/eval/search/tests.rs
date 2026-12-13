@@ -26,6 +26,8 @@ impl PermissionService for BlockSearch {
         Decision::Deny(DenyReason::OutsideWorkspace)
     }
     fn record_answer(&self, _: &CallOrigin<'_>, _: &str, _: &str, _: UserAnswer) {}
+    fn mark_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
+    fn clear_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use time::OffsetDateTime;
@@ -23,6 +23,7 @@ pub struct SessionHistory {
     restored: bool,
     pub(super) active_window: Option<ActiveWindow>,
     artifact_refs: HashMap<usize, String>,
+    read_result_refs: HashMap<usize, String>,
     pub(super) omit_before: usize,
     pub(super) calibration: Option<(String, String, u64)>,
     pending_limit_notice: Option<String>,
@@ -40,6 +41,7 @@ pub(super) struct ActiveWindow {
 pub(super) struct RequestProjection {
     pub(super) messages: Vec<Message>,
     pub(super) current_turn_at: usize,
+    pub(super) visible_read_results: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -195,10 +197,14 @@ impl SessionHistory {
         message: Message,
         artifact_id: Option<String>,
         public_data: bool,
+        read_result_id: Option<String>,
     ) {
         let index = self.messages.len();
         if let Some(artifact_id) = artifact_id {
             self.artifact_refs.insert(index, artifact_id);
+        }
+        if let Some(result_id) = read_result_id {
+            self.read_result_refs.insert(index, result_id);
         }
         self.push_observation(message, public_data);
     }
@@ -297,6 +303,7 @@ impl SessionHistory {
             }
         }
         let mut tool_names = HashMap::new();
+        let mut visible_read_results = HashSet::new();
         let mut omit_service = false;
         for (offset, message) in messages.iter_mut().enumerate() {
             let index = start + offset;
@@ -329,6 +336,13 @@ impl SessionHistory {
                             tool_names.remove(tool_call_id).unwrap_or_default();
                         let artifact = self.artifact_refs.get(&index);
                         let omitted = index < self.omit_before && !*is_error && content.len() > 256;
+                        if source == "read_file"
+                            && !*is_error
+                            && !omitted
+                            && self.read_result_refs.get(&index) == Some(tool_call_id)
+                        {
+                            visible_read_results.insert(tool_call_id.clone());
+                        }
                         if omitted {
                             if artifact.is_some() {
                                 *content = "Earlier output omitted. Use read_artifact with artifact_id and byte offsets to recover the data.".into();
@@ -367,6 +381,7 @@ impl SessionHistory {
         RequestProjection {
             messages,
             current_turn_at: current_turn_at + usize::from(window.is_some()),
+            visible_read_results,
         }
     }
 

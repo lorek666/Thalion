@@ -272,7 +272,7 @@ impl ToolRegistry {
                 let tool_call_id = call.id.clone();
                 let staging = (call.name == "read_file"
                     && registered.execution == Execution::BlockingFile)
-                    .then(|| Arc::new(thalion_core::tool::ReadLedger::default()));
+                    .then(|| Arc::new(ctx.ledger.staging()));
                 let organizer = !self.tools.contains_key("read_artifact")
                     && matches!(call.name.as_str(), "list_dir" | "move_files");
 
@@ -367,7 +367,7 @@ impl ToolRegistry {
                 if let Some(read) = staging
                     && !graded.result.is_error
                 {
-                    read.publish_to(&ctx.ledger);
+                    read.publish_result_to(&ctx.ledger, &tool_call_id);
                 }
                 (
                     InvocationStatus::Completed(graded.result),

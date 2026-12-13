@@ -1,9 +1,10 @@
 //! The execution-facing contract: what a tool may touch and what it returns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -275,18 +276,48 @@ impl FileSnapshot {
 }
 
 /// Per-task snapshots of files that have been read.
-#[derive(Default)]
 pub struct ReadLedger {
-    entries: Mutex<std::collections::HashMap<(String, PathBuf), ReadEntry>>,
+    state: Mutex<ReadLedgerState>,
+    revision: Arc<AtomicU64>,
+    staging: bool,
 }
 
+impl Default for ReadLedger {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            revision: Arc::new(AtomicU64::new(0)),
+            staging: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ReadLedgerState {
+    current: HashMap<(String, PathBuf), ReadEntry>,
+    direct: HashMap<(String, PathBuf), ReadEntry>,
+    receipts: HashMap<String, HashMap<(String, PathBuf), ReadEntry>>,
+    staged: HashMap<(String, PathBuf), ReadEntry>,
+}
+
+#[derive(Clone)]
 struct ReadEntry {
     snapshot: FileSnapshot,
     visible: Vec<Range<usize>>,
     text_len: usize,
+    revision: u64,
 }
 
 impl ReadLedger {
+    /// Create an isolated read staging area that shares this ledger's version order.
+    pub fn staging(&self) -> Self {
+        Self {
+            state: Mutex::default(),
+            revision: Arc::clone(&self.revision),
+            staging: true,
+        }
+    }
+
     /// Merge contiguous byte ranges of the same normalized UTF-8 document only.
     pub fn record_page(
         &self,
@@ -296,11 +327,20 @@ impl ReadLedger {
         text_len: usize,
         range: Range<usize>,
     ) {
-        let mut entries = self
-            .entries
+        let key = (task_id.to_owned(), path.to_path_buf());
+        let revision = self
+            .revision
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (task_id.to_owned(), path.to_path_buf());
+        let entries = if self.staging {
+            &mut state.staged
+        } else {
+            &mut state.direct
+        };
         let mut visible = entries
             .remove(&key)
             .filter(|old| old.snapshot == snapshot && old.text_len == text_len)
@@ -308,49 +348,194 @@ impl ReadLedger {
             .unwrap_or_default();
         if range.start <= range.end && range.end <= text_len {
             visible.push(range);
-            visible.sort_by_key(|part| part.start);
-            visible.dedup_by(|next, prev| {
-                if next.start > prev.end {
-                    return false;
-                }
-                prev.end = prev.end.max(next.end);
-                true
-            });
+            Self::merge_ranges(&mut visible);
         }
         entries.insert(
-            key,
+            key.clone(),
             ReadEntry {
                 snapshot,
                 visible,
                 text_len,
+                revision,
             },
         );
+        Self::rebuild_current(&mut state, &key, self.staging);
     }
 
-    /// Publish pages after they have been successfully delivered, never on failure.
-    pub fn publish_to(&self, target: &Self) {
+    /// Publish a successful read under the identity of the result that exposed it.
+    pub fn publish_result_to(&self, target: &Self, result_id: &str) {
         let pages = std::mem::take(
-            &mut *self
-                .entries
+            &mut self
+                .state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .staged,
         );
-        for ((task, path), entry) in pages {
-            if entry.visible.is_empty() {
-                target.record_snapshot(&task, &path, entry.snapshot);
-                continue;
-            }
-            for range in entry.visible {
-                target.record_page(&task, &path, entry.snapshot.clone(), entry.text_len, range);
+        for (key, entry) in pages {
+            target.merge_receipt(result_id, key, entry);
+        }
+    }
+
+    /// Publish successful results while preserving their individual identities.
+    pub fn publish_to(&self, target: &Self) {
+        let (direct, receipts, staged) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                std::mem::take(&mut state.direct),
+                std::mem::take(&mut state.receipts),
+                std::mem::take(&mut state.staged),
+            )
+        };
+        for (key, entry) in direct.into_iter().chain(staged) {
+            target.merge_direct(key, entry);
+        }
+        for (result_id, entries) in receipts {
+            for (key, entry) in entries {
+                target.merge_receipt(&result_id, key, entry);
             }
         }
     }
 
+    /// Discard read authority when its result is absent from the model's request.
+    pub fn retain_visible_results(&self, task_id: &str, visible_results: &HashSet<String>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut affected = HashSet::new();
+        state.receipts.retain(|result_id, entries| {
+            if visible_results.contains(result_id) {
+                return true;
+            }
+            entries.retain(|key, _| {
+                if key.0 == task_id {
+                    affected.insert(key.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            !entries.is_empty()
+        });
+        for key in affected {
+            Self::rebuild_current(&mut state, &key, self.staging);
+        }
+    }
+
+    fn merge_receipt(&self, result_id: &str, key: (String, PathBuf), entry: ReadEntry) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let records = state.receipts.entry(result_id.to_owned()).or_default();
+        let merged = match records.remove(&key) {
+            Some(old) if old.snapshot == entry.snapshot && old.text_len == entry.text_len => {
+                let mut visible = old.visible;
+                visible.extend(entry.visible);
+                Self::merge_ranges(&mut visible);
+                ReadEntry {
+                    snapshot: entry.snapshot,
+                    visible,
+                    text_len: entry.text_len,
+                    revision: old.revision.max(entry.revision),
+                }
+            }
+            Some(old) if old.revision > entry.revision => old,
+            _ => entry,
+        };
+        records.insert(key.clone(), merged);
+        Self::rebuild_current(&mut state, &key, self.staging);
+    }
+
+    fn merge_direct(&self, key: (String, PathBuf), entry: ReadEntry) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match state.direct.get(&key) {
+            Some(old) if old.revision > entry.revision => {}
+            Some(old) if old.snapshot == entry.snapshot && old.text_len == entry.text_len => {
+                let mut merged = old.clone();
+                merged.visible.extend(entry.visible);
+                Self::merge_ranges(&mut merged.visible);
+                merged.revision = merged.revision.max(entry.revision);
+                state.direct.insert(key.clone(), merged);
+            }
+            _ => {
+                state.direct.insert(key.clone(), entry);
+            }
+        }
+        Self::rebuild_current(&mut state, &key, self.staging);
+    }
+
+    fn rebuild_current(state: &mut ReadLedgerState, key: &(String, PathBuf), include_staged: bool) {
+        let latest = state
+            .direct
+            .get(key)
+            .into_iter()
+            .chain(include_staged.then(|| state.staged.get(key)).flatten())
+            .chain(
+                state
+                    .receipts
+                    .values()
+                    .filter_map(|entries| entries.get(key)),
+            )
+            .max_by_key(|entry| entry.revision)
+            .cloned();
+        let Some(latest) = latest else {
+            state.current.remove(key);
+            return;
+        };
+
+        let mut visible = Vec::new();
+        let mut include = |entry: &ReadEntry| {
+            if entry.snapshot == latest.snapshot && entry.text_len == latest.text_len {
+                visible.extend(entry.visible.iter().cloned());
+            }
+        };
+        if let Some(entry) = state.direct.get(key) {
+            include(entry);
+        }
+        if include_staged && let Some(entry) = state.staged.get(key) {
+            include(entry);
+        }
+        for entries in state.receipts.values() {
+            if let Some(entry) = entries.get(key) {
+                include(entry);
+            }
+        }
+        Self::merge_ranges(&mut visible);
+        state.current.insert(
+            key.clone(),
+            ReadEntry {
+                snapshot: latest.snapshot,
+                visible,
+                text_len: latest.text_len,
+                revision: latest.revision,
+            },
+        );
+    }
+
+    fn merge_ranges(ranges: &mut Vec<Range<usize>>) {
+        ranges.sort_by_key(|range| range.start);
+        ranges.dedup_by(|next, prev| {
+            if next.start > prev.end {
+                return false;
+            }
+            prev.end = prev.end.max(next.end);
+            true
+        });
+    }
+
     /// Whether a single contiguous read covers this normalized edit target.
     pub fn covers(&self, task_id: &str, path: &Path, range: Range<usize>) -> bool {
-        self.entries
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current
             .get(&(task_id.to_owned(), path.to_path_buf()))
             .is_some_and(|entry| {
                 entry
@@ -362,9 +547,10 @@ impl ReadLedger {
 
     /// Whether the union of pages leaves no unread gap.
     pub fn is_fully_read(&self, task_id: &str, path: &Path) -> bool {
-        self.entries
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current
             .get(&(task_id.to_owned(), path.to_path_buf()))
             .is_some_and(|entry| entry.visible.first() == Some(&(0..entry.text_len)))
     }
@@ -406,34 +592,53 @@ impl ReadLedger {
     }
 
     fn insert_snapshot(&self, task_id: &str, path: &Path, snapshot: FileSnapshot) {
-        self.entries
+        let key = (task_id.to_owned(), path.to_path_buf());
+        let entry = ReadEntry {
+            snapshot,
+            visible: Vec::new(),
+            text_len: 0,
+            revision: self
+                .revision
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1),
+        };
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                (task_id.to_owned(), path.to_path_buf()),
-                ReadEntry {
-                    snapshot,
-                    visible: Vec::new(),
-                    text_len: 0,
-                },
-            );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entries = if self.staging {
+            &mut state.staged
+        } else {
+            &mut state.direct
+        };
+        entries.insert(key.clone(), entry);
+        Self::rebuild_current(&mut state, &key, self.staging);
     }
 
     /// Return the snapshot recorded for a task and normalized path.
     pub fn get(&self, task_id: &str, path: &Path) -> Option<FileSnapshot> {
-        self.entries
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current
             .get(&(task_id.to_owned(), path.to_path_buf()))
             .map(|entry| entry.snapshot.clone())
     }
 
     /// Remove the read snapshot for a path after it has been moved away.
     pub fn remove(&self, task_id: &str, path: &Path) {
-        self.entries
+        let key = (task_id.to_owned(), path.to_path_buf());
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&(task_id.to_owned(), path.to_path_buf()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.direct.remove(&key);
+        state.staged.remove(&key);
+        for entries in state.receipts.values_mut() {
+            entries.remove(&key);
+        }
+        state.receipts.retain(|_, entries| !entries.is_empty());
+        Self::rebuild_current(&mut state, &key, self.staging);
     }
 }
 
