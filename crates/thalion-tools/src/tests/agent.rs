@@ -2414,6 +2414,65 @@ async fn a_compacted_file_read_cannot_authorize_a_later_full_overwrite() {
 }
 
 #[tokio::test]
+async fn a_partial_file_read_cannot_authorize_a_full_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let original = "visible only through the archived result\n".repeat(700);
+    fs::write(ctx.workspace.join("large.txt"), &original).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "read-large",
+                "read_file",
+                json!({"path":"large.txt"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "blind-write",
+                "write_file",
+                json!({"path":"large.txt","content":"blind replacement"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+
+    let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    let requests = provider.requests();
+    let read_result = results(&requests[1].messages);
+    assert_eq!(read_result.len(), 1);
+    assert!(
+        read_result[0].1.contains("Displayed lines")
+            && read_result[0].1.contains("Continue with offset"),
+        "the read must explicitly show that more file content remains"
+    );
+    assert_eq!(
+        fs::read(ctx.workspace.join("large.txt")).unwrap(),
+        original.as_bytes(),
+        "an archive pointer does not prove the model saw the file body"
+    );
+    let write_result = results(history.messages())
+        .into_iter()
+        .find(|(id, _, _)| *id == "blind-write")
+        .expect("the blind overwrite proposal has a result");
+    assert!(write_result.2);
+    assert!(write_result.1.contains("Read the entire file again"));
+}
+
+#[tokio::test]
 async fn a_staged_old_read_does_not_replace_the_snapshot_after_an_edit() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(&dir, "session", "task");
