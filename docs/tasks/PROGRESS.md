@@ -1,6 +1,6 @@
 # 进度
 
-**当前交接（2026-12-13）。** [#76 显式替换](../../../evidence/m3-t01c-memory-replacement/receipt.md) 已签收。[#77 目录搜索](https://github.com/lorek666/Thalion/pull/77) 合入 `fcf0e1b`，核验主线。只收尾已开始的 [T02a 队列](M3-T02-jobs.md)，按用户要求结束后暂停，不启动后续事项。后文保留历史快照。
+**当前交接（2026-12-13）。** 已签收 [#76 记忆替换](../../../evidence/m3-t01c-memory-replacement/receipt.md)、[#77 工具目录搜索](../../../evidence/m2-t07g-tool-search/receipt.md)、[#78 队列与重开恢复](../../../evidence/m3-t02a-job-queue/receipt.md)，三项候选和主线检查均为 9/9。本机与 GitHub 主线同步到 `47b8e74`。按用户要求在本批收尾后停止，等待新指令。后台执行器、托盘及其余 PRD 验收仍未完成。后文保留历史快照。
 
 **当前交接（2026-12-10，优先于后面的历史快照）：** M1-T17 的离线组合项已由 [#44](https://github.com/lorek666/Thalion/pull/44) 合入 `ef35584`；PR 首轮 9/9，主线因 macOS 容量只补跑一个作业后 9/9。D25 手动入口已由 [#45](https://github.com/lorek666/Thalion/pull/45) 合入 `7bcc3bf`；PR 第二轮 9/9，[主线首轮 9/9](https://github.com/lorek666/Thalion/actions/runs/48438726578)。两棵专属工作树均已清理。三个仅限 main、需所有者批准的环境没有测试账户 Secrets；真实 Provider 运行未验。[#44 收据](../../../evidence/m1-t17/solo-pr44/receipt.md) · [D25 收据](../../../evidence/m1-t17/solo-d25-delivery/receipt.md)。
 
