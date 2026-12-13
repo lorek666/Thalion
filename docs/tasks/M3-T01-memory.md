@@ -22,11 +22,11 @@
 
 ## T01c 冲突与评测
 
-[#76 草稿](https://github.com/lorek666/Thalion/pull/76) 候选 `991156a` 已通过[本机全仓 17 项](../../../evidence/m3-t01c-memory-replacement/replacement-main-exits.txt)，695 项 Rust、69 项前端，[两种模式各 58/58](../../../evidence/m3-t01c-memory-replacement/replacement-main-regression.log)。[六次负例](../../../evidence/m3-t01c-memory-replacement/checker-negatives.log)均拒绝错误结果。
+[#76 已签收](../../../evidence/m3-t01c-memory-replacement/receipt.md)。候选 `991156a` 和合并 `7de73f9` 均 9/9。[本机全仓 17 项](../../../evidence/m3-t01c-memory-replacement/replacement-main-exits.txt)，695 项 Rust、69 项前端，[两种模式各 58/58](../../../evidence/m3-t01c-memory-replacement/replacement-main-regression.log)。[六次负例](../../../evidence/m3-t01c-memory-replacement/checker-negatives.log)均拒绝错误结果。
 
 显式替换使用记忆面板中用户选中的 ID 和看到的旧值。宿主核实当前工作区、会话和旧值仍相符，替换后范围不变。不得把普通编辑、无变化的保存、失效的旧值或自动关键词匹配当作用户确认。沿用现有表及事件写入路径，检查拒绝、并发、回滚、原始索引、重开召回和无正文事件。
 
-- [ ] 按规格，用户明确替代旧值时归档旧记忆并记录 `memory_superseded`；不凭模糊的关键词匹配覆盖用户资料。核对事件契约再实施。
-- [ ] 补齐八类 Eval：显式、跨会话、无关、更新、删除、敏感、未确认、预算。每项必须在实际请求或数据库状态上验证，保留现有安全和压缩门槛。
+- [x] 用户明确替代旧值时归档旧记忆并记录 `memory_superseded`，不凭模糊的关键词匹配覆盖用户资料。
+- [x] 八类 Eval 覆盖显式、跨会话、无关、更新、删除、敏感、未确认、预算。每项均在实际请求或数据库状态上验证，保留现有安全和压缩门槛。
 
 P1.2 的抽取作业、inbox 确认与关闭开关单独验收。MCP、后台任务、托盘、通知与发布按[路线](PRD-delivery.md)继续。
