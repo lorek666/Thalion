@@ -61,7 +61,8 @@
     "z09-memory-replacement",
     "z10-memory-inbox",
     "z11-memory-budget",
-    "z12-tool-search"
+    "z12-tool-search",
+    "z13-job-recovery"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

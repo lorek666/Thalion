@@ -8,6 +8,7 @@ mod checkpoints;
 mod dashboard;
 mod events;
 mod explicit_memory;
+mod jobs;
 mod language_preferences;
 mod mcp_directory;
 mod messages;
@@ -47,6 +48,7 @@ pub use explicit_memory::{
     ExplicitMemory, MemoryEntry, MemoryError, MemoryIntent, MemoryScope, memory_intent,
     sensitive_memory,
 };
+pub use jobs::{JobAttempt, JobError, JobKind, JobOutcome, JobQueue, JobRecord, JobStatus};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use mcp_directory::{PublicMcpDirectoryCache, PublicMcpDirectoryError};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
