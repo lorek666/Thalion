@@ -87,3 +87,24 @@ fn descriptions_are_bounded_at_utf8_boundaries_before_matching() {
     assert!(entry.schema["description"].as_str().unwrap().len() <= 1024);
     assert!(catalog.select(Some("unseen")).matches.is_empty());
 }
+
+#[test]
+fn narrowing_or_missing_queries_keep_the_same_cached_catalog_within_budget() {
+    let catalog = Catalog::new(vec![
+        item("alpha__read", 500),
+        item("alpha__list", 500),
+        item("other__large", 3650),
+    ]);
+    let first = catalog.select_recent(&["alpha".into()]);
+    assert_eq!(
+        first,
+        catalog.select_recent(&["alpha__read".into(), "alpha".into()])
+    );
+    assert_eq!(
+        first,
+        catalog.select_recent(&["absent".into(), "alpha".into()])
+    );
+    let changed = catalog.select_recent(&["other__large".into(), "alpha".into()]);
+    assert!(cost(&changed) <= 4000);
+    assert!(names(&changed).contains(&"other__large"));
+}

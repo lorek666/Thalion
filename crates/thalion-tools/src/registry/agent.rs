@@ -19,6 +19,10 @@ use super::{InvocationStatus, ToolRegistry};
 
 #[async_trait]
 impl ToolDispatcher for ToolRegistry {
+    fn parallel_read(&self, call: &ToolCall) -> bool {
+        self.parallel_read(call)
+    }
+
     fn specs(&self, session_id: &str) -> Vec<ToolSpec> {
         self.schemas(session_id)
             .into_iter()

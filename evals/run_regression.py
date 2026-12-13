@@ -132,11 +132,53 @@ def compare(baseline, inventory, applicable, normal, forced, evidences):
     }
 
 
+def captured_heading_edit(root, name, prompt, requests, expected_summary):
+    require(len(requests) == 3 and requests[0]["cache_key"]
+            and all(req["cache_key"] == requests[0]["cache_key"] for req in requests),
+            f"{name}: read, edit and confirmation must use three requests in one session")
+    opening, after_read, after_edit = (req["messages"] for req in requests)
+    require(opening and after_read[:len(opening)] == opening
+            and after_edit[:len(after_read)] == after_read, f"{name}: history prefix changed")
+    if expected_summary is not None:
+        first = opening[0]
+        summary = first["parts"][0].get("text", "") if len(first["parts"]) == 1 else ""
+        require(len(opening) > 1 and first["role"] == "user" and expected_summary
+                and (summary == expected_summary or summary.endswith("\n\n" + expected_summary)),
+                f"{name}: missing fixture summary")
+    goal = opening[-1]
+    require(goal == {"role": "user", "parts": [{"text": prompt}], "interrupted": False}
+            and opening.count(goal) == 1, f"{name}: missing or duplicated fixture prompt")
+    path = root / name
+    rows = [json.loads(line) for line in (path / "output" / "tool_results.jsonl")
+            .read_text(encoding="utf-8").splitlines()]
+    require([r["tool"] for r in rows] == ["read_file", "edit_file"],
+            f"{name}: expected a separate read and edit")
+    expected = [
+        ("d03-read", {"path": "bulletin.md"}, "     1\t# Draft bulletin\n     2\t\n     3\tHours posted.\n\n3 lines total"),
+        ("d03-edit", {"path": "bulletin.md", "old_string": "# Draft bulletin",
+                      "new_string": "# Reading room bulletin"}, f"Edited {path.resolve() / 'workspace' / 'bulletin.md'}."),
+    ]
+    trace = []
+    for row, tail, (call_id, args, content) in zip(
+            rows, [after_read[len(opening):], after_edit[len(after_read):]], expected, strict=True):
+        call = {"id": call_id, "name": row["tool"], "args": args}
+        result = {"tool_call_id": call_id, "content": content, "is_error": False}
+        require(row == {"tool": row["tool"], **result} and tail == [
+            {"role": "assistant", "parts": [{"tool_call": call}], "interrupted": False},
+            {"role": "tool", "parts": [{"tool_result": result}], "interrupted": False},
+        ], f"{name}: missing, reordered or changed {call_id} exchange")
+        result["content"] = content.replace(str((path / "workspace").resolve()) + os.sep, "<workspace>/")
+        trace.append((call, result))
+    return goal, trace
+
+
 def captured_turn(root, name, prompt, expected_summary=None):
     output = root / name / "output"
     requests = load(output / "requests.log")
     if expected_summary is not None:
         requests = requests[1:]
+    if name == "d03-heading-edit":
+        return captured_heading_edit(root, name, prompt, requests, expected_summary)
     require(len(requests) == 2 and requests[0]["cache_key"]
             and requests[0]["cache_key"] == requests[1]["cache_key"],
             f"{name}: expected a tool step and its continuation in one session")

@@ -81,7 +81,7 @@ enum Execution {
 pub struct ToolRegistry {
     tools: BTreeMap<String, RegisteredTool>,
     artifacts: Arc<ArtifactStore>,
-    run_lock: Arc<tokio::sync::Mutex<()>>,
+    run_lock: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl ToolRegistry {
@@ -97,7 +97,7 @@ impl ToolRegistry {
         Self {
             tools: BTreeMap::new(),
             artifacts: Arc::new(ArtifactStore::at(home)),
-            run_lock: Arc::new(tokio::sync::Mutex::new(())),
+            run_lock: Arc::new(tokio::sync::RwLock::new(())),
         }
     }
 
@@ -154,6 +154,18 @@ impl ToolRegistry {
             .collect()
     }
 
+    fn parallel_read(&self, call: &ToolCall) -> bool {
+        self.tools.get(&call.name).is_some_and(|registered| {
+            matches!(
+                registered.execution,
+                Execution::BlockingFile | Execution::ArtifactReader
+            ) && matches!(
+                call.name.as_str(),
+                "list_dir" | "read_file" | "read_artifact"
+            )
+        })
+    }
+
     /// Validate, authorize and execute a tool call through the shared permission service.
     pub async fn invoke(
         &self,
@@ -183,7 +195,13 @@ impl ToolRegistry {
         let run_guard = tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => return cancelled(),
-            guard = self.run_lock.clone().lock_owned() => guard,
+            guard = async {
+                if self.parallel_read(&call) {
+                    (Some(self.run_lock.clone().read_owned().await), None)
+                }else{
+                    (None, Some(self.run_lock.clone().write_owned().await))
+                }
+            } => guard,
         };
         let search = self.local_search(&call.name, &ctx.session_id);
         let Some(registered) = search.as_ref().or_else(|| self.tools.get(&call.name)) else {
@@ -252,18 +270,38 @@ impl ToolRegistry {
                     return cancelled();
                 }
                 let tool_call_id = call.id.clone();
+                let staging = (call.name == "read_file"
+                    && registered.execution == Execution::BlockingFile)
+                    .then(|| Arc::new(thalion_core::tool::ReadLedger::default()));
+                let organizer = !self.tools.contains_key("read_artifact")
+                    && matches!(call.name.as_str(), "list_dir" | "move_files");
+
+                let artifact_source_id = (registered.execution == Execution::ArtifactReader)
+                    .then(|| {
+                        call.args
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .flatten();
                 let invocation = ApprovedInvocation {
                     call_id: call.id,
                     digest,
                     paths: access.paths,
                     network_destination,
                 };
-                let (_guard, result) = if registered.execution == Execution::BlockingFile {
+                let (_guard, result) = if matches!(
+                    registered.execution,
+                    Execution::BlockingFile | Execution::ArtifactReader
+                ) {
                     // Keep the fixed approval and registry lock with the filesystem work.
                     // The agent can signal cancellation while the worker is in a syscall.
                     let runtime = tokio::runtime::Handle::current();
                     let tool = registered.tool.clone();
-                    let ctx = ctx.clone();
+                    let mut ctx = ctx.clone();
+                    if let Some(read) = &staging {
+                        ctx.ledger = Arc::clone(read);
+                    }
                     tokio::task::spawn_blocking(move || {
                         let result = runtime
                             .block_on(INVOCATION.scope(invocation, tool.run(call.args, &ctx)));
@@ -287,6 +325,16 @@ impl ToolRegistry {
                 };
                 let artifact_reader = registered.execution == Execution::ArtifactReader;
                 let graded = if artifact_reader {
+                    let mut result = result;
+                    if !result.is_error {
+                        result.artifact_id = artifact_source_id;
+                    }
+                    GradedToolResult {
+                        bytes: result.content.len() as u64,
+                        result,
+                        kind: ResultKind::Inline,
+                    }
+                } else if registered.execution == Execution::PublicHttps || organizer {
                     GradedToolResult {
                         bytes: result.content.len() as u64,
                         result,
@@ -316,6 +364,11 @@ impl ToolRegistry {
                         }
                     }
                 };
+                if let Some(read) = staging
+                    && !graded.result.is_error
+                {
+                    read.publish_to(&ctx.ledger);
+                }
                 (
                     InvocationStatus::Completed(graded.result),
                     graded.kind,

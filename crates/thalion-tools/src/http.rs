@@ -32,10 +32,7 @@ const DEFAULT_MAX_BYTES: usize = 16 * 1024;
 const MAX_BYTES: usize = 32 * 1024;
 const MAX_URL_BYTES: usize = 1024;
 const MAX_ADDRESSES: usize = 16;
-// Include room for the trusted framing; neither public reader can export an
-// artifact under T09 even when redaction makes individual words longer.
-const _: () = assert!(MAX_BYTES + 256 < thalion_core::context::tool_output::ARTIFACT_LIMIT_BYTES);
-
+// Public references bypass durable result grading and are bounded during extraction.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadArgs {

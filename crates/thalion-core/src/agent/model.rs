@@ -6,6 +6,7 @@ use tokio::time::Instant;
 use tracing::Span;
 use ulid::Ulid;
 
+use crate::context::budget::TokenEstimator;
 use crate::event::{AssistantDelta, Event, UsageRecorded};
 use crate::provider::{
     CacheInputAccounting, ChatRequest, Provider, ProviderError, StopReason, StreamEvent, ToolCall,
@@ -63,6 +64,20 @@ pub(super) struct Response {
 }
 
 impl Response {
+    pub(super) fn estimate_output(&self) -> u64 {
+        let estimator = TokenEstimator::new();
+        self.parts
+            .iter()
+            .map(|part| match part {
+                Part::Text(text) => estimator.count_text(text),
+                Part::ToolCall(call) => estimator
+                    .count_text(&call.name)
+                    .saturating_add(estimator.count_json(&call.args)),
+                _ => 0,
+            })
+            .fold(0, u64::saturating_add)
+    }
+
     fn push_text(&mut self, text: &str) {
         if let Some(Part::Text(run)) = self.parts.last_mut() {
             run.push_str(text);
@@ -168,6 +183,60 @@ pub(super) fn merge_usage(target: &mut Option<Usage>, update: Usage) {
     });
 }
 
+/// Provider counts remain unchanged in storage. This is a resource budget, not a price.
+fn charge(
+    u: &Usage,
+    basis: CacheInputAccounting,
+    estimated_input: u64,
+    estimated_output: u64,
+) -> u64 {
+    let read = u.cached_input.unwrap_or_default();
+    let write = u.cache_write_input.unwrap_or_default();
+    let output = u.output.unwrap_or(estimated_output);
+    let input = u.input.unwrap_or(estimated_input);
+    let total = u.total.unwrap_or_else(|| input.saturating_add(output));
+    match basis {
+        CacheInputAccounting::Inclusive
+            if read <= input
+                && write <= input - read
+                && total >= read.saturating_add(u.output.unwrap_or_default()) =>
+        {
+            total.saturating_sub(read).saturating_add(read.div_ceil(10))
+        }
+        CacheInputAccounting::Uncached if u.input.is_some() && u.total.is_none() => input
+            .saturating_add(write)
+            .saturating_add(read.div_ceil(10))
+            .saturating_add(output),
+        CacheInputAccounting::Uncached
+            if total
+                >= input
+                    .saturating_add(read)
+                    .saturating_add(write)
+                    .saturating_add(u.output.unwrap_or_default())
+                && total != u64::MAX =>
+        {
+            total.saturating_sub(read).saturating_add(read.div_ceil(10))
+        }
+        _ => total,
+    }
+}
+
+/// Reconstruct the context length only when the cache basis is meaningful.
+pub(super) fn actual_input(u: &Usage, basis: CacheInputAccounting) -> Option<u64> {
+    let input = u.input?;
+    match basis {
+        CacheInputAccounting::Uncached => input
+            .checked_add(u.cached_input?)?
+            .checked_add(u.cache_write_input?),
+        CacheInputAccounting::Unknown
+            if u.cached_input.is_some() || u.cache_write_input.is_some() =>
+        {
+            None
+        }
+        _ => Some(input),
+    }
+}
+
 pub(super) struct ModelMeter {
     pub(super) span: Span,
     started_at: OffsetDateTime,
@@ -241,6 +310,7 @@ impl ModelMeter {
         result: &Result<StopReason, Stop>,
         usage: Usage,
         ended: ModelEnd,
+        estimated_output: u64,
     ) -> ModelObservation {
         let ended_at = ended.wall.max(self.started_at);
         let (status, error_kind) = model_trace_status(result);
@@ -261,8 +331,12 @@ impl ModelMeter {
         if let Some(output) = usage.output {
             self.span.record("output_tokens", output);
         }
-        let tokens = budgeted_tokens(&usage);
-        if let Some(total) = tokens {
+        let tokens = if result.is_err() && usage == Usage::default() && estimated_output == 0 {
+            0
+        } else {
+            charge(&usage, self.cache_accounting, self.input, estimated_output)
+        };
+        if let Some(total) = budgeted_tokens(&usage) {
             self.span.record("total_tokens", total);
         }
         if let Some(cached) = usage.cached_input {
@@ -296,8 +370,34 @@ impl ModelMeter {
         });
         ModelObservation {
             id,
-            tokens: tokens.unwrap_or(0),
+            tokens,
             span: self.span,
         }
+    }
+}
+
+#[cfg(test)]
+mod metering_tests {
+    use super::*;
+    #[test]
+    fn cached_reads_are_discounted_once_and_writes_count_in_full() {
+        let mut u = Usage {
+            input: Some(1000),
+            cached_input: Some(800),
+            cache_write_input: Some(50),
+            output: Some(40),
+            total: Some(1040),
+            ..Usage::default()
+        };
+        assert_eq!(charge(&u, CacheInputAccounting::Inclusive, 900, 90), 320);
+        assert_eq!(charge(&u, CacheInputAccounting::Unknown, 900, 90), 1040);
+        u.input = Some(150);
+        assert_eq!(charge(&u, CacheInputAccounting::Uncached, 900, 90), 320);
+        u.total = None;
+        assert_eq!(charge(&u, CacheInputAccounting::Uncached, 900, 90), 320);
+        assert_eq!(
+            charge(&Usage::default(), CacheInputAccounting::Unknown, 900, 90),
+            990
+        );
     }
 }

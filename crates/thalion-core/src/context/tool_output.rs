@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use crate::telemetry::redact;
 use crate::tool::{ResultKind, ToolResult, new_tool_id, sha256_hex};
 
-/// Results below this many bytes are sent unchanged.
-pub const INLINE_LIMIT_BYTES: usize = 2_048;
-/// Results above this many bytes are stored as an artifact.
-pub const ARTIFACT_LIMIT_BYTES: usize = 65_536;
-/// The head and tail kept for a trimmed result.
-pub const EDGE_BYTES: usize = 1_024;
+/// Results up to this many bytes are sent unchanged.
+pub const INLINE_LIMIT_BYTES: usize = 16_384;
+/// Results larger than this are archived for later context recovery.
+pub const ARTIFACT_STORE_THRESHOLD_BYTES: usize = 2_048;
+/// Results above the inline limit are replaced by an artifact read instruction.
+pub const ARTIFACT_LIMIT_BYTES: usize = INLINE_LIMIT_BYTES;
 
 /// A graded result and the metadata that belongs in `tool_finished`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,50 +177,25 @@ pub fn grade_tool_result(
     workspace: &Path,
 ) -> io::Result<GradedToolResult> {
     let original_bytes = result.content.len();
-    if original_bytes < INLINE_LIMIT_BYTES {
+    if original_bytes <= ARTIFACT_STORE_THRESHOLD_BYTES {
         return Ok(GradedToolResult {
             result,
             kind: ResultKind::Inline,
             bytes: original_bytes as u64,
         });
     }
-    if original_bytes > ARTIFACT_LIMIT_BYTES {
-        let artifact_id = artifacts.store(session_id, tool_call_id, &result.content, workspace)?;
+    let artifact_id = artifacts.store(session_id, tool_call_id, &result.content, workspace)?;
+    if original_bytes > INLINE_LIMIT_BYTES {
         result.content = format!(
             "Result contained {original_bytes} bytes and was stored as artifact {artifact_id}. Use read_artifact with an offset and limit to read it."
         );
-        result.artifact_id = Some(artifact_id);
-        return Ok(GradedToolResult {
-            bytes: result.content.len() as u64,
-            result,
-            kind: ResultKind::Artifact,
-        });
     }
-
-    let (head, tail, omitted) = head_and_tail(&result.content, EDGE_BYTES);
-    result.content = format!("{head}\n\n{omitted} bytes omitted\n\n{tail}");
+    result.artifact_id = Some(artifact_id);
     Ok(GradedToolResult {
         bytes: result.content.len() as u64,
         result,
-        kind: ResultKind::Trimmed,
+        kind: ResultKind::Artifact,
     })
-}
-
-fn head_and_tail(content: &str, bytes_each: usize) -> (&str, &str, usize) {
-    let bytes = content.as_bytes();
-    let mut head_end = bytes_each.min(bytes.len());
-    while !content.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
-    let mut tail_start = bytes.len().saturating_sub(bytes_each);
-    while tail_start < bytes.len() && !content.is_char_boundary(tail_start) {
-        tail_start += 1;
-    }
-    (
-        &content[..head_end],
-        &content[tail_start..],
-        tail_start - head_end,
-    )
 }
 
 #[cfg(test)]
