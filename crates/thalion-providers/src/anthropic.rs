@@ -629,11 +629,11 @@ fn build_request(request: ChatRequest, mode: RequestMode) -> WireRequest {
         }]
     });
     let mut messages = wire_messages(&request.messages);
-    if messages.len() >= 2 {
-        let index = messages.len() - 2;
-        if let Some(block) = messages[index].content.last_mut() {
-            block.set_cache_breakpoint();
-        }
+    if let Some(block) = messages
+        .last_mut()
+        .and_then(|message| message.content.last_mut())
+    {
+        block.set_cache_breakpoint();
     }
     if !request.dynamic_environment.is_empty() {
         let block = WireContent::Text {
