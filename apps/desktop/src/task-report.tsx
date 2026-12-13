@@ -68,6 +68,7 @@ export function TaskReport({turn,locale,busy,undo}:{turn:Turn;locale:UiLocale;bu
       {hint && <p>{text(hint)}</p>}
       {reply.moves_not_approved && <p>{text('onboarding.chat.denied')}</p>}
       {reply.needs_inspection && <p role="alert">{text('onboarding.chat.inspect')}</p>}
+      {reply.project_truncated && <p role="status">{text('onboarding.chat.projectTruncated')}</p>}
       {reply.moves.length > 0 && <><h4>{text('onboarding.chat.changes')}</h4><Moves locale={locale} items={reply.moves}/></>}
       {turn.undo && <div role="status"><p>{display.text(locale,'onboarding.chat.restored',{amount:new Intl.NumberFormat(locale).format(turn.undo.files_restored)})}</p>
         {turn.undo.conflicts.length > 0 && <><p>{text('onboarding.chat.conflicts')}</p><ul>{turn.undo.conflicts.map((path,index) =>

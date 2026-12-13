@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use tauri::{State, ipc::Channel};
-use thalion_core::store::UiLanguage;
+use thalion_core::store::{MemoryEntry, MemoryIntent, MemoryScope, UiLanguage};
 use thalion_core::tool::CancelToken;
 
 use super::ModelHost;
+use crate::folder_task::memory::{MemoryChange, MemoryCommandError};
 use crate::folder_task::{
     FolderConversation, ReviewKey, TaskError, TaskNotice, TaskReply, UndoReply,
 };
@@ -52,6 +53,43 @@ async fn folder(
     state.folder.conversation(session, folder)
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum ChatReceipt {
+    Task(Box<TaskReply>),
+    Memory(MemoryReceipt),
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "memory", rename_all = "snake_case")]
+pub(crate) enum MemoryReceipt {
+    Saved,
+    Rejected { reason: MemoryCommandError },
+    Clarify,
+}
+
+async fn remember(chat: &Arc<FolderConversation>, message: &str) -> Option<MemoryReceipt> {
+    let content = match chat.memory_intent(message)? {
+        MemoryIntent::Save(content) => content,
+        MemoryIntent::Clarify => return Some(MemoryReceipt::Clarify),
+        MemoryIntent::Sensitive => {
+            return Some(MemoryReceipt::Rejected {
+                reason: MemoryCommandError::Sensitive,
+            });
+        }
+    };
+    let result = chat
+        .change_memory(MemoryChange::Add {
+            scope: MemoryScope::Workspace,
+            content: content.to_owned(),
+        })
+        .await;
+    Some(match result {
+        Ok(()) => MemoryReceipt::Saved,
+        Err(reason) => MemoryReceipt::Rejected { reason },
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn send_folder_message(
     host: State<'_, ModelHost>,
@@ -60,7 +98,10 @@ pub(crate) async fn send_folder_message(
     message: String,
     locale: UiLanguage,
     notices: Channel<TaskNotice>,
-) -> Result<TaskReply, TaskError> {
+) -> Result<ChatReceipt, TaskError> {
+    if message.len() > 64 * 1024 {
+        return Err(TaskError::InvalidMessage);
+    }
     let (model, chat) = {
         let state = host.state.lock().await;
         if state.document.is_cancelled() {
@@ -71,10 +112,14 @@ pub(crate) async fn send_folder_message(
             state.folder.conversation(session, folder_id)?,
         )
     };
+    if let Some(receipt) = remember(&chat, &message).await {
+        return Ok(ChatReceipt::Memory(receipt));
+    }
     chat.send(&model, message, locale, move |notice| {
         notices.send(notice).is_ok()
     })
     .await
+    .map(|reply| ChatReceipt::Task(Box::new(reply)))
 }
 
 #[tauri::command]
@@ -110,10 +155,70 @@ pub(crate) async fn undo_folder_task(
     folder(&host, session, folder_id).await?.undo(&task).await
 }
 
+#[tauri::command]
+pub(crate) async fn read_confirmed_memories(
+    host: State<'_, ModelHost>,
+    session: u32,
+    folder_id: u32,
+) -> Result<Vec<MemoryEntry>, MemoryCommandError> {
+    folder(&host, session, folder_id)
+        .await?
+        .read_memories()
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn change_confirmed_memory(
+    host: State<'_, ModelHost>,
+    session: u32,
+    folder_id: u32,
+    change: MemoryChange,
+) -> Result<(), MemoryCommandError> {
+    folder(&host, session, folder_id)
+        .await?
+        .change_memory(change)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use thalion_tools::SelectedWorkspace;
+
+    #[tokio::test]
+    async fn local_save_is_scoped_and_a_closed_page_cannot_save_again() {
+        let profile = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let open = |path: &std::path::Path| {
+            Arc::new(FolderConversation::new(
+                SelectedWorkspace::select(profile.path(), path).unwrap(),
+            ))
+        };
+        let chat = open(folder.path());
+        assert!(remember(&chat, "不要记住这句话").await.is_none());
+        assert!(matches!(
+            remember(&chat, "记住：password: synthetic-example").await,
+            Some(MemoryReceipt::Rejected {
+                reason: MemoryCommandError::Sensitive
+            })
+        ));
+        assert!(matches!(
+            remember(&chat, "记住：报告用蓝色").await,
+            Some(MemoryReceipt::Saved)
+        ));
+        chat.close();
+        assert!(matches!(
+            remember(&chat, "记住：报告用黄色").await,
+            Some(MemoryReceipt::Rejected {
+                reason: MemoryCommandError::Changed
+            })
+        ));
+        assert!(open(other.path()).read_memories().await.unwrap().is_empty());
+        let rows = open(folder.path()).read_memories().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].content, "报告用蓝色");
+    }
 
     #[test]
     fn navigation_closes_the_current_folder_and_late_binds_cannot_revive_it() {

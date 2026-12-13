@@ -189,6 +189,17 @@ fn one_of_each_event() -> Vec<(&'static str, Event)> {
             }),
         ),
         (
+            "memory_superseded",
+            Event::MemorySuperseded(crate::event::MemorySuperseded {
+                previous_id: ulid::Ulid::generate(),
+                replacement_id: ulid::Ulid::generate(),
+                meta: EventMeta {
+                    task_id: None,
+                    ..meta(SESSION, 17)
+                },
+            }),
+        ),
+        (
             "error",
             Event::Error(ErrorEvent {
                 kind: ProviderErrorKind::Network,
@@ -222,7 +233,7 @@ fn every_durable_event_round_trips_and_delta_is_skipped() {
             stored.push(event);
         }
     }
-    assert_eq!(stored.len(), 15);
+    assert_eq!(stored.len(), 16);
     let read = store.events(SESSION).expect("read events");
     assert_eq!(read, stored);
     for (index, event) in read.iter().enumerate() {

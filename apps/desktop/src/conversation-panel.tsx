@@ -6,7 +6,9 @@ import {DiagnosticsSettings} from './diagnostics-settings.tsx';
 import type {FolderView} from './folder-picker.ts';
 import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
 import type {MessageKey} from './locale-display.ts';
+import {MemoryButton} from './memory-panel.tsx';
 import {Decision,Moves,TaskReport,UsageReport} from './task-report.tsx';
+import {UsageButton} from './usage-panel.tsx';
 
 const toolsExamples = [
   ['onboarding.chat.sort','onboarding.chat.sortPrompt'],['onboarding.chat.overview','onboarding.chat.overviewPrompt'],
@@ -68,6 +70,7 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
         onClick={() => void controller.current?.stop()}>{text('onboarding.chat.stop')}</button>
     </article>}
     {issue && <p role="alert">{text(issue)}</p>}
+    {view.notice && !issue && <p id="memory-receipt" role="status">{text(view.notice)}</p>}
     <form onSubmit={event => {event.preventDefault(); if (!busy) void controller.current?.send(draft).then(ok => {if (ok) setDraft('');});}}>
       <label htmlFor="chat-message">{text('onboarding.chat.message')}</label>
       <textarea id="chat-message" rows={3} disabled={busy} value={draft} onChange={event => setDraft(event.currentTarget.value)}/>
@@ -75,7 +78,9 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
     </form>
     <footer className="actions"><button id="chat-back" type="button" className="secondary" disabled={busy}
       onClick={() => {if (view.turns.some(undoable)) setConfirmLeave(true); else back();}}>{text('onboarding.chat.back')}</button>
-      <button id="chat-diagnostics" type="button" className="secondary" disabled={busy} ref={diagnosticsButton}
+      <UsageButton locale={locale} disabled={busy || confirmLeave}/>
+      <MemoryButton locale={locale} session={session} folderId={folder.id} disabled={busy || confirmLeave}/>
+      <button id="chat-diagnostics" type="button" className="secondary" disabled={busy || confirmLeave} ref={diagnosticsButton}
         onClick={() => setShowDiagnostics(true)}>{text('settings.diagnostics.title')}</button>
       {leaveError && <button type="button" className="secondary" disabled={busy} onClick={settings}>{text('onboarding.chat.reconfigure')}</button>}
     </footer>
@@ -90,7 +95,7 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
         <button type="button" data-default className="secondary" onClick={() => setConfirmLeave(false)}>{text('onboarding.chat.stay')}</button>
         <button type="button" onClick={() => {setConfirmLeave(false);back();}}>{text('onboarding.chat.leave')}</button></div>
     </Decision>}
-  </section>{showDiagnostics && <DiagnosticsSettings locale={locale} back={() => {
+  </section>{showDiagnostics && <DiagnosticsSettings locale={locale} supported={folder.diagnosticsAvailable} back={() => {
     returnFromDiagnostics.current = true;
     setShowDiagnostics(false);
   }}/>}</>;

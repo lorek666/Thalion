@@ -236,6 +236,7 @@ async fn t14_preflight_safe_compaction_keeps_real_d29_pair_without_old_web_text(
     let ctx = context(&dir, "safe-window", "next-task");
     let mut task = request();
     task.user_message = "Finish the fixture report after checking constraints.".into();
+    task.project_memory = "Orange folder reference".into();
     task.limits.max_steps = 1;
     let done = next.run_task(&mut history, task, &ctx, |_| {}).await;
     let requests = provider.inner.requests();
@@ -261,10 +262,17 @@ async fn t14_preflight_safe_compaction_keeps_real_d29_pair_without_old_web_text(
     let summary_input = serde_json::to_string(&requests[0].messages).unwrap();
     assert!(summary_input.contains(STANDING_CONSTRAINT));
     assert!(!summary_input.contains("opaque-gemini-pair"));
+    assert!(!summary_input.contains("Orange folder reference"));
     assert_eq!(requests[1].cache_key.as_deref(), Some("safe-window"));
     let outgoing = serde_json::to_string(&requests[1].messages).unwrap();
     assert!(outgoing.contains(STANDING_CONSTRAINT));
     assert!(outgoing.contains("Keep the last decision pending."));
+    assert_eq!(outgoing.matches("Orange folder reference").count(), 1);
+    assert!(
+        !serde_json::to_string(history.messages())
+            .unwrap()
+            .contains("Orange folder reference")
+    );
     let kept = requests[1]
         .messages
         .iter()
@@ -302,6 +310,7 @@ async fn t14_preflight_safe_compaction_keeps_real_d29_pair_without_old_web_text(
         SOURCE,
         PUBLIC_ANSWER,
         "ordinary-fixture-part",
+        "Orange folder reference",
         STANDING_CONSTRAINT,
     ] {
         assert!(!event_text.contains(private));

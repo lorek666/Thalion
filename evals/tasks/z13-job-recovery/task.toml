@@ -1,0 +1,6 @@
+id = "z13-job-recovery"
+category = "conversation"
+prompt = "Check whether my interrupted work can continue."
+max_steps = 6
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

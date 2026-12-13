@@ -52,6 +52,54 @@ fn observed(
 }
 
 #[test]
+fn first_model_call_after_memory_replacement_keeps_the_session_and_sequence() {
+    use crate::store::{ExplicitMemory, MemoryScope};
+    let home = tempdir().unwrap();
+    let folder = tempdir().unwrap();
+    let ws = dunce::canonicalize(folder.path()).unwrap();
+    let session = crate::tool::new_tool_id();
+    let now = time::OffsetDateTime::UNIX_EPOCH;
+    let mut memory = ExplicitMemory::open_at(home.path(), &ws).unwrap();
+    let saved = memory
+        .remember(MemoryScope::Workspace, "Short updates", now)
+        .unwrap();
+    assert!(
+        memory
+            .supersede(&session, saved.id, &saved.content, "Longer updates", now)
+            .unwrap()
+    );
+    let mut store = Store::open_at(home.path()).unwrap();
+    assert!(store.session(&session).unwrap().unwrap().provider.is_none());
+    for (step, model) in [(1, "first"), (2, "next")] {
+        let batch = observed(
+            step,
+            &session,
+            TASK,
+            "fixture",
+            model,
+            Usage::default(),
+            CacheInputAccounting::Unknown,
+        );
+        store
+            .append_task_telemetry(&session, TASK, &ws, batch)
+            .unwrap();
+    }
+    let row = store.session(&session).unwrap().unwrap();
+    assert_eq!(row.provider.as_deref(), Some("fixture"));
+    assert_eq!(row.model.as_deref(), Some("first"));
+    let events = store.events(&session).unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Event::MemorySuperseded(_),
+            Event::UsageRecorded(_),
+            Event::UsageRecorded(_)
+        ]
+    ));
+    assert_eq!(events[2].meta().seq, 3);
+}
+
+#[test]
 fn t12_aggregates_token_weighted_known_accounting_without_treating_missing_as_zero() {
     use CacheInputAccounting::{Inclusive, Uncached, Unknown};
     let home = tempdir().unwrap();

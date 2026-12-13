@@ -256,3 +256,18 @@ fn observed_trace_distinguishes_unavailable_empty_and_bounded_commits() {
     assert_eq!(trace["signals"]["model_call"]["error"], "not_observed");
     assert_eq!(trace["signals"]["tool_call"]["success"], "many");
 }
+
+#[test]
+fn memory_replacement_does_not_change_the_diagnostic_archive() {
+    let mut session = DiagnosticObservations::new("test-current".into());
+    let before = session.build(None).unwrap();
+    let mut replacement = committed(
+        "memory_superseded",
+        json!({"previous_id": Ulid::from_parts(1, 1), "replacement_id": Ulid::from_parts(1, 2)}),
+        "current",
+        EVENT_VERSION,
+    );
+    replacement.meta_mut().task_id = None;
+    session.observe(&replacement);
+    assert_eq!(session.build(None).unwrap().0, before.0);
+}

@@ -23,7 +23,10 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 use crate::app;
 
 mod compression;
+mod jobs;
+mod memory;
 mod reference;
+mod search;
 mod usage_summary;
 
 #[derive(Debug, Deserialize)]
@@ -312,7 +315,13 @@ async fn run_one(
     let telemetry_store = AsyncStore::open_at(runtime.clone())
         .await
         .map_err(|_| anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
+    if task.id == jobs::ID {
+        jobs::recover(runtime.clone(), output.clone()).await?;
+    }
     let mut registry = app::create_eval_registry(&runtime)?;
+    if task.id == search::ID {
+        search::configure(&mut registry)?;
+    }
     let probe = reference::configure(&task.id, &mut registry, &runtime, &ctx)?;
     let permissions = DefaultPermissionService::new();
     let approver = EvalApprover(parse_answer(&task.auto_confirm)?);
@@ -323,6 +332,17 @@ async fn run_one(
         compression::provider(replies)
     } else {
         MockProvider::new(replies)
+    };
+    let dynamic_reference = match task.id.as_str() {
+        memory::ID => {
+            memory::prepare(runtime.clone(), workspace.clone(), task.prompt.clone()).await?
+        }
+        memory::DIRECT => memory::direct(&runtime, &workspace, &task.prompt, locale).await?,
+        case @ (memory::REPLACEMENT | memory::INBOX | memory::BUDGET) => {
+            memory::prepare_recall(case, &runtime, &workspace, &ctx.session_id, &task.prompt)
+                .await?
+        }
+        _ => String::new(),
     };
     trace_buffer.clear();
     let measured_start = history.messages().len();
@@ -337,6 +357,7 @@ async fn run_one(
             ctx: &ctx,
             model: "mock",
             user_message: task.prompt.clone(),
+            dynamic_reference,
             max_steps: task.max_steps,
             include_eval_args: true,
             locale,
@@ -362,6 +383,19 @@ async fn run_one(
         compression::verify(&requests, &events, &durable)?;
     }
     write_request_log(&output, &requests)?;
+    if task.id == memory::DIRECT {
+        memory::verify_scope(&runtime, &workspace, &output, &task.prompt).await?;
+    }
+    if task.id == memory::BUDGET {
+        memory::measure_budget(
+            runtime.clone(),
+            workspace.clone(),
+            task.prompt.clone(),
+            &output,
+            &requests,
+        )
+        .await?;
+    }
     if task.id == usage_summary::ID {
         usage_summary::capture(runtime.clone(), output.clone()).await?;
     }
@@ -675,6 +709,18 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == jobs::ID {
+        return Ok(vec![text_reply("Only resume the selected job.")]);
+    }
+    if task_id == search::ID {
+        return Ok(search::replies());
+    }
+    if matches!(
+        task_id,
+        memory::ID | memory::DIRECT | memory::REPLACEMENT | memory::INBOX | memory::BUDGET
+    ) {
+        return Ok(vec![text_reply("Use the confirmed preference.")]);
+    }
     if task_id == usage_summary::ID {
         return Ok(usage_summary::replies());
     }

@@ -88,9 +88,14 @@ fn matches_partial_restore(root: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+fn project_reference() -> String {
+    format!("{}outside-the-prefix", "项目".repeat(683))
+}
+
 fn matches_diagnostic_files(root: &Path, saved: bool, staged: bool) -> std::io::Result<bool> {
     let files = root.read_dir()?.collect::<Result<Vec<_>, _>>()?;
-    if files.len() != 6 + usize::from(saved) + usize::from(staged)
+    if files.len() != 7 + usize::from(saved) + usize::from(staged)
+        || fs::read_to_string(root.join("THALION.md"))? != project_reference()
         || fs::read(root.join("occupied.zip"))? != b"keep these bytes"
         || root.join("thalion-diagnostics.zip").is_file() != saved
         || root.join("revoked-stage.zip").exists()
@@ -149,15 +154,27 @@ fn verify_checkpoint(folder: &Path, name: &str, partial: bool) -> std::io::Resul
 }
 
 pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<(), String> {
+    let project = folder.join("THALION.md");
+    let reference = project_reference();
+    if phase == "organizer-advice" || phase.starts_with("organizer-diagnostics-") {
+        fs::write(&project, &reference).map_err(|_| "organizer-notes")?;
+    }
     let port = std::env::var("THALION_SMOKE_PORT")
         .ok()
         .and_then(|raw| raw.parse::<u16>().ok())
         .filter(|value| *value != 0)
         .ok_or("organizer-port")?;
-    let script = include_str!("native_organizer.js");
+    let script = concat!(
+        include_str!("native_usage.js"),
+        "\n",
+        include_str!("native_organizer.js")
+    );
     if super::evaluate(
         window,
-        &format!("{script}\nvoid runOrganizer({port}, '{phase}'); true"),
+        &format!(
+            "{script}\nvoid runOrganizer({port}, '{phase}', {}); true",
+            cfg!(target_os = "macos")
+        ),
     )
     .as_deref()
         != Some("true")
@@ -217,6 +234,12 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
         let status = value.trim_matches('"');
         match status {
             "passed" if checks.peek().is_none() || phase == "organizer-advice" => {
+                if phase == "organizer-advice" {
+                    if fs::read_to_string(&project).ok().as_ref() != Some(&reference) {
+                        return Err("organizer-notes-changed".into());
+                    }
+                    fs::remove_file(&project).map_err(|_| "organizer-notes-cleanup")?;
+                }
                 return if verify("finished").unwrap_or(false) {
                     Ok(())
                 } else {

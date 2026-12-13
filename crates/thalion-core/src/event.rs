@@ -61,6 +61,7 @@ pub enum Event {
     LimitReached(LimitReached),
     TaskFinished(TaskFinished),
     UndoApplied(UndoApplied),
+    MemorySuperseded(MemorySuperseded),
     Error(ErrorEvent),
 }
 
@@ -153,6 +154,7 @@ impl Event {
             Self::LimitReached(_) => "limit_reached",
             Self::TaskFinished(_) => "task_finished",
             Self::UndoApplied(_) => "undo_applied",
+            Self::MemorySuperseded(_) => "memory_superseded",
             Self::Error(_) => "error",
         }
     }
@@ -175,6 +177,7 @@ impl Event {
             Self::LimitReached(event) => &event.meta,
             Self::TaskFinished(event) => &event.meta,
             Self::UndoApplied(event) => &event.meta,
+            Self::MemorySuperseded(event) => &event.meta,
             Self::Error(event) => &event.meta,
         }
     }
@@ -205,6 +208,7 @@ impl Event {
             Self::LimitReached(event) => &mut event.meta,
             Self::TaskFinished(event) => &mut event.meta,
             Self::UndoApplied(event) => &mut event.meta,
+            Self::MemorySuperseded(event) => &mut event.meta,
             Self::Error(event) => &mut event.meta,
         }
     }
@@ -405,6 +409,15 @@ pub struct UndoApplied {
     pub files_restored: u32,
     /// Files left alone because they changed again; the user decides about them.
     pub conflicts: u32,
+    #[serde(flatten)]
+    pub meta: EventMeta,
+}
+
+/// A session-scoped replacement records only identities, never the remembered text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySuperseded {
+    pub previous_id: Ulid,
+    pub replacement_id: Ulid,
     #[serde(flatten)]
     pub meta: EventMeta,
 }

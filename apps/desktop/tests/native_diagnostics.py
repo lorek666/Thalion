@@ -52,7 +52,8 @@ def check_archive(filename):
     }}
     assert errors == {"coverage": "recent_observed_errors_only", "signals":
                       dict.fromkeys(("timeout", "connection", "permission", "other_known"), EMPTY)}
-    for private in (b"sk-test-model-window", b"organizer-advice", b"127.0.0.1", b"a.jpg", b"Synthetic answer"):
+    for private in (b"sk-test-model-window", b"organizer-advice", b"127.0.0.1", b"a.jpg", b"Synthetic answer",
+                    "项目".encode(), b"outside-the-prefix", b"THALION.md"):
         assert private not in raw
     return raw
 
@@ -80,7 +81,8 @@ def run(binary, language):
         finally:
             server.shutdown()
             serving.join()
-    print(f"Native diagnostics: {language}: concurrent export refused, late selection revoked, "
+    print("Diagnostics probe (synthetic picker, loopback model; not a system dialog): "
+          f"{language}: concurrent export refused, late selection revoked, "
           "cancel left no file, occupied bytes preserved, one validated ZIP.")
     return archive
 
@@ -93,4 +95,5 @@ if __name__ == "__main__":
         parser.error("this export probe requires macOS local-volume verification")
     executable = args.binary.resolve(strict=True)
     assert run(executable, "en") == run(executable, "zh")
-    print("Native diagnostics: changing the locale and private reply preserves every ZIP byte.")
+    print("Diagnostics probe (synthetic picker, loopback model; not a system dialog): "
+          "changing the locale and private reply preserves every ZIP byte.")

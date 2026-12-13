@@ -13,6 +13,7 @@ use thalion_core::tool::{ResultKind, Tool, ToolCtx, ToolErrorCode, ToolResult, s
 use crate::schema::{validate_arguments, validate_schema_definition};
 
 mod agent;
+mod search;
 
 struct ApprovedInvocation {
     call_id: String,
@@ -131,7 +132,7 @@ impl ToolRegistry {
             return Err(format!("tool name {name:?} must use snake_case"));
         }
         validate_schema_definition(&tool.schema())?;
-        if self.tools.contains_key(&name) {
+        if name == thalion_core::context::catalog::SEARCH || self.tools.contains_key(&name) {
             return Err(format!("tool {name} is already registered"));
         }
         self.tools.insert(name, RegisteredTool { tool, execution });
@@ -184,7 +185,8 @@ impl ToolRegistry {
             () = ctx.cancel.cancelled() => return cancelled(),
             guard = self.run_lock.clone().lock_owned() => guard,
         };
-        let Some(registered) = self.tools.get(&call.name) else {
+        let search = self.local_search(&call.name, &ctx.session_id);
+        let Some(registered) = search.as_ref().or_else(|| self.tools.get(&call.name)) else {
             return unstarted(InvocationStatus::Completed(error_result(
                 ToolErrorCode::InvalidArguments,
                 "unknown tool".into(),

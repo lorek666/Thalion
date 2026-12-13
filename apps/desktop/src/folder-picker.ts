@@ -3,7 +3,7 @@ import type {ModelInvoke} from './model-wire.ts';
 
 export type FolderView = {
   pending: boolean;
-  folder: {id: number; displayPath: string; toolsAvailable: boolean} | null;
+  folder: {id: number; displayPath: string; toolsAvailable: boolean; diagnosticsAvailable: boolean} | null;
   message: MessageKey | null;
   error: MessageKey | null;
 };
@@ -19,7 +19,10 @@ function readChoice(value: unknown): FolderView['folder'] {
       Number.isSafeInteger(value.id) && value.id > 0 && 'display_path' in value &&
       typeof value.display_path === 'string' && value.display_path &&
       'tools_available' in value && typeof value.tools_available === 'boolean') {
-    return {id:value.id, displayPath:value.display_path, toolsAvailable:value.tools_available};
+    return {
+      id:value.id, displayPath:value.display_path, toolsAvailable:value.tools_available,
+      diagnosticsAvailable:'diagnostics_available' in value && value.diagnostics_available === true,
+    };
   }
   throw Error();
 }

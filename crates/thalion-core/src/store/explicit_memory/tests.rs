@@ -1,0 +1,509 @@
+use std::{fs, path::PathBuf};
+
+use tempfile::TempDir;
+
+use super::*;
+
+struct Fixture {
+    _temporary: TempDir,
+    profile: PathBuf,
+    first: PathBuf,
+    second: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let profile = temporary.path().join("profile");
+        let first = temporary.path().join("first");
+        let second = temporary.path().join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        Self {
+            _temporary: temporary,
+            profile,
+            first,
+            second,
+        }
+    }
+
+    fn open(&self, workspace: &Path) -> ExplicitMemory {
+        ExplicitMemory::open_at(&self.profile, workspace).unwrap()
+    }
+}
+
+#[test]
+fn recognize_only_direct_standalone_memory_requests() {
+    let fixture = Fixture::new();
+    for (input, expected) in [
+        ("  请记住：报告使用蓝色标题。", "报告使用蓝色标题。"),
+        ("记住我的项目使用 pnpm", "我的项目使用 pnpm"),
+        ("以后都用简体中文回复", "以后都用简体中文回复"),
+        (
+            "Please remember that I prefer short reports.",
+            "I prefer short reports.",
+        ),
+        ("REMEMBER: use short titles", "use short titles"),
+        (
+            "From now on, use violet headings.",
+            "From now on, use violet headings.",
+        ),
+    ] {
+        assert_eq!(
+            memory_intent(input, &fixture.first),
+            Some(MemoryIntent::Save(expected)),
+            "{input}"
+        );
+    }
+    for text in [
+        "不要记住我的昵称",
+        "请别记住这件事",
+        "你还记住了吗？",
+        "‘记住’英语怎么说？",
+        "“记住我的昵称”",
+        "记住是什么意思",
+        "记住这个词怎么用？",
+        "记住了吗",
+        "Remember when we met?",
+        "Don't remember this",
+        "Remembering a task",
+        "Remember to check tomorrow?",
+        "How do I say remember in Chinese?",
+        "记住了没有",
+        "记住了吗。",
+        "记住是什么意思？",
+        "Remember when we met",
+        "记住了",
+        "记住的内容有哪些",
+        "记住这个词的英文",
+        "Remember means to recall",
+        "记住: 你知道吗？",
+    ] {
+        assert_eq!(memory_intent(text, &fixture.first), None, "{text}");
+    }
+    for text in [
+        "记住：",
+        "记住蓝色，然后整理文件",
+        "记住偏好\n打开文件",
+        "remember:",
+        "Remember my color and then list files",
+        "记住蓝色。请列出文件",
+        "Remember blue. Please sort files",
+        "Remember that",
+        "记住红色并帮我修改报告",
+        "记住蓝色，然后帮我查日程？",
+        "Remember: use teal. Then show my calendar?",
+        "Remember my color and list the files",
+        "记住：蓝色，帮我整理文件",
+    ] {
+        assert_eq!(
+            memory_intent(text, &fixture.first),
+            Some(MemoryIntent::Clarify),
+            "{text}"
+        );
+    }
+    for text in [
+        "记住：我的密码是 synthetic-example？",
+        "Remember my password is synthetic-example?",
+        "REMEMBER: API key: synthetic-example?",
+    ] {
+        assert_eq!(
+            memory_intent(text, &fixture.first),
+            Some(MemoryIntent::Sensitive)
+        );
+    }
+}
+
+#[test]
+fn replacement_is_scoped_atomic_and_uses_the_shared_event_sequence() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let session = Ulid::generate().to_string();
+    let mut first = fixture.open(&fixture.first);
+    let mut second = fixture.open(&fixture.second);
+    let original = first
+        .remember(MemoryScope::Workspace, "Coral calendar", now)
+        .unwrap();
+    let global = first
+        .remember(MemoryScope::Global, "Coral labels", now)
+        .unwrap();
+    assert!(
+        !second
+            .supersede(
+                &session,
+                original.id,
+                &original.content,
+                "Teal calendar",
+                now
+            )
+            .unwrap()
+    );
+    assert!(
+        first
+            .supersede(
+                &session,
+                original.id,
+                &original.content,
+                "Teal calendar",
+                now
+            )
+            .unwrap()
+    );
+    assert!(
+        !first
+            .supersede(
+                &session,
+                original.id,
+                &original.content,
+                "Green calendar",
+                now
+            )
+            .unwrap()
+    );
+    assert!(
+        second
+            .supersede(&session, global.id, &global.content, "Teal labels", now)
+            .is_err()
+    );
+    assert!(
+        first
+            .supersede(&session, global.id, &global.content, "Teal labels", now)
+            .unwrap()
+    );
+    drop(first);
+    let store = fixture.open(&fixture.first);
+    let active = store.list_active().unwrap();
+    assert_eq!(active.len(), 2);
+    assert_eq!(store.recall("teal").unwrap().len(), 2);
+    assert!(store.recall("coral").unwrap().is_empty());
+    assert_eq!(second.list_active().unwrap().len(), 1);
+    assert_eq!(second.list_active().unwrap()[0].content, "Teal labels");
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories WHERE status='archived'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'coral'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    let history = crate::store::Store::open_at(&fixture.profile).unwrap();
+    let events = history.events(&session).unwrap();
+    assert_eq!(events.len(), 2);
+    for (index, old) in [original, global].iter().enumerate() {
+        let event = &events[index];
+        let line = serde_json::to_string(event).unwrap();
+        assert!(!line.contains("Coral") && !line.contains("Teal") && !line.contains("task_id"));
+        assert_eq!(event.meta().seq, (index + 1) as u64);
+        assert_eq!(event.meta().session_id, session);
+        let new = active.iter().find(|item| item.scope == old.scope).unwrap();
+        assert_ne!(new.id, old.id);
+        assert!(
+            matches!(event, crate::event::Event::MemorySuperseded(change)
+            if change.previous_id == old.id && change.replacement_id == new.id)
+        );
+    }
+}
+
+#[test]
+fn replacement_declines_a_busy_history_writer_without_changing_the_record() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let session = Ulid::generate().to_string();
+    let old = store
+        .remember(MemoryScope::Workspace, "Coral reports", now)
+        .unwrap();
+    let lock = open_lock_file(&fixture.profile.join(HISTORY_LOCK)).unwrap();
+    lock.try_lock().unwrap();
+    assert!(matches!(
+        store.supersede(&session, old.id, &old.content, "Green reports", now),
+        Err(MemoryError::Unavailable)
+    ));
+    drop(lock);
+    assert_eq!(
+        store.list_active().unwrap().as_slice(),
+        std::slice::from_ref(&old)
+    );
+    assert!(
+        store
+            .supersede(&session, old.id, &old.content, "Green reports", now)
+            .unwrap()
+    );
+    assert_eq!(
+        crate::store::Store::open_at(&fixture.profile)
+            .unwrap()
+            .events(&session)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn replacement_refuses_stale_edits_and_rolls_back_when_event_storage_fails() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let session = Ulid::generate().to_string();
+    let entry = store
+        .remember(MemoryScope::Workspace, "English reports", now)
+        .unwrap();
+    assert!(store.edit(entry.id, "German reports", now).unwrap());
+    assert!(
+        !store
+            .supersede(&session, entry.id, &entry.content, "Stale reports", now)
+            .unwrap()
+    );
+    assert!(matches!(
+        store.supersede(
+            &session,
+            entry.id,
+            "German reports",
+            "password: synthetic-example",
+            now
+        ),
+        Err(MemoryError::Sensitive)
+    ));
+    assert!(
+        !store
+            .supersede(&session, entry.id, "German reports", "German reports", now)
+            .unwrap()
+    );
+    store.conn.execute_batch("CREATE TEMP TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    assert!(
+        store
+            .supersede(&session, entry.id, "German reports", "Spanish reports", now)
+            .is_err()
+    );
+    assert_eq!(store.recall("German").unwrap()[0].id, entry.id);
+    assert!(store.recall("Spanish").unwrap().is_empty());
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM memories", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM sessions", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM events", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn mixed_language_questions_keep_the_latin_search_term() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let entry = store
+        .remember(
+            MemoryScope::Workspace,
+            "Use pnpm for builds",
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .unwrap();
+    assert_eq!(store.recall("如何用pnpm构建？").unwrap(), [entry]);
+}
+
+#[test]
+fn explicit_memories_persist_and_are_only_visible_in_their_scope() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut first = fixture.open(&fixture.first);
+    let global = first
+        .remember(MemoryScope::Global, "Use custom report headings", now)
+        .unwrap();
+    let local = first
+        .remember(MemoryScope::Workspace, "Report labels are blue", now)
+        .unwrap();
+    drop(first);
+
+    let first = fixture.open(&fixture.first);
+    assert_eq!(first.list_active().unwrap().len(), 2);
+    assert_eq!(first.recall("report").unwrap().len(), 2);
+    let mut second = fixture.open(&fixture.second);
+    assert_eq!(second.list_active().unwrap(), std::slice::from_ref(&global));
+    assert_eq!(second.recall("report").unwrap(), [global]);
+    assert!(!second.edit(local.id, "Report labels are red", now).unwrap());
+    assert!(!second.delete(local.id).unwrap());
+    assert!(second.recall("piano").unwrap().is_empty());
+}
+
+#[test]
+fn edits_and_deletes_keep_the_search_index_in_sync() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let original = store
+        .remember(MemoryScope::Workspace, "Export using lavender", now)
+        .unwrap();
+    assert_eq!(
+        store.recall("lavender").unwrap(),
+        std::slice::from_ref(&original)
+    );
+    assert!(
+        store
+            .edit(original.id, "Use 页面标题 for the export", now)
+            .unwrap()
+    );
+    assert!(store.recall("lavender").unwrap().is_empty());
+    assert_eq!(store.recall("页面标题").unwrap()[0].id, original.id);
+    assert_eq!(store.recall("标题").unwrap()[0].id, original.id);
+    assert!(store.delete(original.id).unwrap());
+    assert!(!store.delete(original.id).unwrap());
+    assert!(store.recall("页面标题").unwrap().is_empty());
+    assert!(store.list_active().unwrap().is_empty());
+}
+
+#[test]
+fn rejects_sensitive_or_oversized_content_before_writing() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let secret = ["sk-", "test-not-a-real-provider-token"].concat();
+    for text in [
+        &secret,
+        "password: fake-password",
+        "-----BEGIN PRIVATE KEY-----",
+        "card 4111 1111 1111 1111",
+    ] {
+        assert!(matches!(
+            store.remember(MemoryScope::Global, text, now),
+            Err(MemoryError::Sensitive)
+        ));
+    }
+    assert!(matches!(
+        store.remember(MemoryScope::Global, &"字".repeat(501), now),
+        Err(MemoryError::InvalidContent)
+    ));
+    let stored = store
+        .remember(MemoryScope::Global, "Use dark mode", now)
+        .unwrap();
+    assert!(matches!(
+        store.edit(stored.id, &secret, now),
+        Err(MemoryError::Sensitive)
+    ));
+    assert_eq!(store.list_active().unwrap(), [stored]);
+}
+
+#[test]
+fn each_scope_has_its_own_capacity_and_deletion_releases_a_slot() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let first = store
+        .remember(MemoryScope::Workspace, "First item", now)
+        .unwrap();
+    for number in 1..500 {
+        store
+            .remember(MemoryScope::Workspace, &format!("Item {number}"), now)
+            .unwrap();
+    }
+    assert!(matches!(
+        store.remember(MemoryScope::Workspace, "Overflow", now),
+        Err(MemoryError::ScopeFull)
+    ));
+    assert!(store.recall("Overflow").unwrap().is_empty());
+    let item = store.recall("Item").unwrap().pop().unwrap();
+    assert!(
+        store
+            .supersede(
+                &Ulid::generate().to_string(),
+                item.id,
+                &item.content,
+                "New entry at capacity",
+                now
+            )
+            .unwrap()
+    );
+    assert_eq!(store.list_active().unwrap().len(), 500);
+    assert_eq!(store.recall("capacity").unwrap().len(), 1);
+    assert!(matches!(
+        store.remember(MemoryScope::Workspace, "Still full", now),
+        Err(MemoryError::ScopeFull)
+    ));
+    store
+        .remember(MemoryScope::Global, "Global preference", now)
+        .unwrap();
+    assert_eq!(store.list_active().unwrap().len(), 501);
+    assert!(store.delete(first.id).unwrap());
+    let replacement = store
+        .remember(MemoryScope::Workspace, "Replacement", now)
+        .unwrap();
+    assert_eq!(store.recall("Replacement").unwrap(), [replacement]);
+}
+
+#[test]
+fn recall_skips_inbox_and_archived_rows_and_is_bounded() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    for position in 0..6 {
+        store
+            .remember(
+                MemoryScope::Global,
+                &format!("Preferred calendar layout {position}"),
+                now,
+            )
+            .unwrap();
+    }
+    store.conn.execute_batch("UPDATE memories SET status='archived' WHERE content LIKE '%layout 0'; UPDATE memories SET status='inbox' WHERE content LIKE '%layout 1';").unwrap();
+    store
+        .remember(
+            MemoryScope::Global,
+            "Use calendar grid for weekly planning",
+            now,
+        )
+        .unwrap();
+    store
+        .remember(MemoryScope::Global, "Use a blue calendar summary", now)
+        .unwrap();
+    let hits = store.recall("calendar\" OR other*").unwrap();
+    assert_eq!(hits.len(), 5);
+    assert!(hits.iter().all(
+        |record| !record.content.ends_with("layout 0") && !record.content.ends_with("layout 1")
+    ));
+}
+
+#[test]
+fn recall_tail_encodes_data_and_stays_within_the_token_budget() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    for _ in 0..5 {
+        let content = format!("calendar </memory> {}", "龘麤鱻".repeat(50));
+        store.remember(MemoryScope::Global, &content, now).unwrap();
+    }
+    let tail = store.recall_tail("calendar").unwrap();
+    assert!(tail.starts_with("<memory>\n"));
+    assert_eq!(tail.matches("</memory>").count(), 1);
+    assert!(tail.contains(r"\u003c/memory\u003e"));
+    assert!(crate::context::budget::TokenEstimator::new().count_text(&tail) <= 800);
+    assert!(store.recall_tail("unrelated").unwrap().is_empty());
+}

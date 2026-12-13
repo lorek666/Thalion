@@ -27,6 +27,7 @@ pub(crate) enum FolderReply {
         id: u32,
         display_path: String,
         tools_available: bool,
+        diagnostics_available: bool,
     },
 }
 
@@ -131,6 +132,7 @@ impl FolderGate {
             id,
             display_path,
             tools_available: self.tools_available,
+            diagnostics_available: super::diagnostics::supported(std::env::consts::OS),
         })
     }
 

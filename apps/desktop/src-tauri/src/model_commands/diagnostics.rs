@@ -180,6 +180,23 @@ impl Binding {
     }
 }
 
+type PickerSender = oneshot::Sender<Result<Option<PathBuf>, ExportReply>>;
+
+pub(super) fn supported(os: &str) -> bool {
+    // Only this picker and volume check have been verified together.
+    os == "macos"
+}
+
+fn gate_native_picker(os: &str, send: PickerSender) -> Option<PickerSender> {
+    if !supported(os) {
+        let _ = send.send(Err(ExportReply::NotSaved {
+            reason: Reason::Unsupported,
+        }));
+        return None;
+    }
+    Some(send)
+}
+
 async fn select_destination(
     window: &WebviewWindow,
     state: Arc<Mutex<WindowState>>,
@@ -197,6 +214,10 @@ async fn select_destination(
                 let _ = send.send(Err(ExportReply::from(DiagnosticExportError::Changed)));
                 return;
             }
+            let Some(send) = gate_native_picker(std::env::consts::OS, send) else {
+                return;
+            };
+            // Check the directory only for a picker we can actually open.
             let directory = match binding.chat.diagnostics_directory() {
                 Ok(directory) => directory,
                 Err(error) => {
@@ -349,6 +370,39 @@ pub(crate) async fn export_diagnostics(window: WebviewWindow) -> ExportReply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_refuses_the_native_picker_with_a_path_free_receipt() {
+        let (send, mut receive) = oneshot::channel();
+        assert!(gate_native_picker("linux", send).is_none());
+        let reply = receive.try_recv().unwrap().unwrap_err();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({"kind": "not_saved", "reason": "unsupported"})
+        );
+    }
+
+    #[test]
+    fn windows_and_unverified_targets_refuse_export_before_selecting_a_file() {
+        for os in ["windows", "unknown"] {
+            let (send, mut receive) = oneshot::channel();
+            assert!(gate_native_picker(os, send).is_none());
+            assert_eq!(
+                receive.try_recv().unwrap(),
+                Err(ExportReply::NotSaved {
+                    reason: Reason::Unsupported
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn macos_keeps_the_native_picker_and_its_cancellation_reply() {
+        let (send, mut receive) = oneshot::channel();
+        let picker = gate_native_picker("macos", send).unwrap();
+        picker.send(Ok(None)).unwrap();
+        assert_eq!(receive.try_recv().unwrap(), Ok(None));
+    }
 
     #[test]
     fn only_a_current_settings_instance_on_the_packaged_page_is_eligible() {

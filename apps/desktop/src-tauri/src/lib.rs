@@ -152,6 +152,8 @@ fn build_host(
             model_commands::chat::stop_folder_task,
             model_commands::chat::answer_move_review,
             model_commands::chat::undo_folder_task,
+            model_commands::chat::read_confirmed_memories,
+            model_commands::chat::change_confirmed_memory,
             model_commands::diagnostics::export_diagnostics
         ])
 }

@@ -7,6 +7,8 @@ mod capabilities;
 mod checkpoints;
 mod dashboard;
 mod events;
+mod explicit_memory;
+mod jobs;
 mod language_preferences;
 mod mcp_directory;
 mod messages;
@@ -42,6 +44,11 @@ pub use dashboard::{
     CacheShare, MeasuredTokens, UsageAxis, UsageGroup, UsageGroupKey, UsagePage, read_usage_page,
 };
 pub use events::{event_json_line, events_to_jsonl, redact_args};
+pub use explicit_memory::{
+    ExplicitMemory, MemoryEntry, MemoryError, MemoryIntent, MemoryScope, memory_intent,
+    sensitive_memory,
+};
+pub use jobs::{JobAttempt, JobError, JobKind, JobOutcome, JobQueue, JobRecord, JobStatus};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use mcp_directory::{PublicMcpDirectoryCache, PublicMcpDirectoryError};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
@@ -54,6 +61,7 @@ pub use usage::{UsageFilter, UsageRecord};
 /// The database file below `THALION_HOME` (or `~/.thalion`).
 pub const DATABASE_FILE: &str = "thalion.db";
 const DATABASE_OPEN_LOCK: &str = "thalion.db.open.lock";
+const HISTORY_LOCK: &str = "thalion.db.history.lock";
 
 /// Errors from opening or using the store.
 #[derive(Debug, thiserror::Error)]
@@ -236,7 +244,7 @@ impl Store {
             conn: ProfileConnection { conn, gate: None },
             path,
             active_lock: active,
-            history_lock_path: std::path::absolute(home.join("thalion.db.history.lock"))?,
+            history_lock_path: std::path::absolute(home.join(HISTORY_LOCK))?,
         };
         if first_connection {
             store.recover_running_tasks(OffsetDateTime::now_utc())?;

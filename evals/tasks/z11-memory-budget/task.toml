@@ -1,0 +1,6 @@
+id = "z11-memory-budget"
+category = "conversation"
+prompt = "Use my calendar preference."
+max_steps = 6
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

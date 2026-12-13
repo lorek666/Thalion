@@ -7,7 +7,7 @@ const key = {task:'t1',call:'move',digest:'a'.repeat(64),ticket:'once'};
 const meter = {step:1,usage:{input:12,output:0},estimated_input:19};
 const receipt = (changes = {}) => ({task:'t1',answers:['final'],meter:[meter],steps:1,
   telemetry_saved:true,moves:[],outcome:'completed',detail:null,can_undo:false,
-  moves_not_approved:false,needs_inspection:false,...changes});
+  moves_not_approved:false,needs_inspection:false,project_truncated:false,...changes});
 
 function setup(reply = () => true) {
   let settle, channel, view;
@@ -19,6 +19,42 @@ function setup(reply = () => true) {
   }, receive => {channel = receive; return 'channel-handle';}, next => {view=next;});
   return {chat,calls,get view() {return view;},emit:notice => channel(notice),finish:value => settle(value)};
 }
+
+test('local memory receipts never put the saved or rejected text into model turns', async () => {
+  const fixture = setup();
+  const rejected = fixture.chat.send('记住 password: synthetic-example');
+  fixture.finish({memory:'rejected',reason:'sensitive'});
+  assert.equal(await rejected,false);
+  assert.equal(fixture.view.error,'errors.memory.sensitive');
+  assert.equal(fixture.view.pending,null);
+  assert.deepEqual(fixture.view.turns,[]);
+  const saved = fixture.chat.send('记住：报表采用蓝色');
+  fixture.finish({memory:'saved'});
+  assert.equal(await saved,true);
+  assert.equal(fixture.view.notice,'settings.memory.savedHere');
+  assert.deepEqual(fixture.view.turns,[]);
+  const next = fixture.chat.send('普通消息');
+  assert.equal(fixture.view.notice,null);
+  fixture.finish(receipt());
+  await next;
+  assert.equal(fixture.view.turns.length,1);
+});
+
+test('clarification and a late memory reply cannot create a turn or update a closed folder', async () => {
+  const fixture = setup();
+  const mixed = fixture.chat.send('记住蓝色，然后整理文件');
+  fixture.finish({memory:'clarify'});
+  assert.equal(await mixed,false);
+  assert.equal(fixture.view.error,'errors.memory.separate');
+  assert.deepEqual(fixture.view.turns,[]);
+  const pending = fixture.chat.send('记住蓝色');
+  fixture.chat.dispose();
+  const closed = fixture.view;
+  fixture.finish({memory:'saved'});
+  assert.equal(await pending,false);
+  assert.equal(fixture.view,closed);
+  assert.equal(fixture.view.notice,null);
+});
 
 test('one explicit send binds the folder, keeps raw input and prefers the terminal answers and meter', async () => {
   const fixture = setup();

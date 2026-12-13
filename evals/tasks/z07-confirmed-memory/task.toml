@@ -1,0 +1,6 @@
+id = "z07-confirmed-memory"
+category = "conversation"
+prompt = "What report folders should I use?"
+max_steps = 6
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

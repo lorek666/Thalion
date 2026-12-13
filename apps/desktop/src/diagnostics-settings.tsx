@@ -22,7 +22,7 @@ function claimSettingsPage(): (() => void) | null {
   };
 }
 
-export function DiagnosticsSettings({locale, back}: {locale: UiLocale; back: () => void}) {
+export function DiagnosticsSettings({locale, supported, back}: {locale: UiLocale; supported: boolean; back: () => void}) {
   const [view, setView] = useState(initialDiagnostics);
   const [available, setAvailable] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
@@ -33,6 +33,7 @@ export function DiagnosticsSettings({locale, back}: {locale: UiLocale; back: () 
 
   useLayoutEffect(() => {
     title.current?.focus();
+    if (!supported) return;
     const clear = claimSettingsPage();
     if (!clear) {
       setView({pending: false, notice: 'settings.diagnostics.unavailable'});
@@ -48,7 +49,7 @@ export function DiagnosticsSettings({locale, back}: {locale: UiLocale; back: () 
       release.current = null;
     };
     return () => release.current?.();
-  }, []);
+  }, [supported]);
   useLayoutEffect(() => {
     if (!view.pending && view.notice && document.activeElement === document.body) save.current?.focus();
   }, [view]);
@@ -57,15 +58,17 @@ export function DiagnosticsSettings({locale, back}: {locale: UiLocale; back: () 
     <div className="content">
       <h1 id="diagnostics-title" tabIndex={-1} ref={title}>{text('settings.diagnostics.title')}</h1>
       <p>{text('settings.diagnostics.description')}</p>
-      <p>{text('settings.diagnostics.destination')}</p>
-      <p id="diagnostics-status" role="status" className="notice">{view.notice ? text(view.notice) : ''}</p>
+      {supported && <p>{text('settings.diagnostics.destination')}</p>}
+      <p id="diagnostics-status" role="status" className="notice">
+        {!supported ? text('settings.diagnostics.unsupported') : view.notice ? text(view.notice) : ''}
+      </p>
     </div>
     <footer className="actions">
       <button id="diagnostics-back" type="button" className="secondary" onClick={() => { release.current?.(); back(); }}>
         {text('common.actions.back')}
       </button>
       <button id="diagnostics-export" type="button" ref={save} aria-describedby="diagnostics-status"
-        disabled={!available || view.pending} onClick={() => void control.current?.save()}>
+        disabled={!supported || !available || view.pending} onClick={() => void control.current?.save()}>
         {text('settings.diagnostics.export')}
       </button>
     </footer>

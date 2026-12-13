@@ -1,12 +1,13 @@
 import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
 import type {MessageKey} from './locale-display.ts';
 import type {ModelInvoke} from './model-wire.ts';
+import {memoryProblem} from './memory-controller.ts';
 import {isMeter,isReply,isReview,isUndo,record,sameKey,type Meter,type Review,type ReviewKey,type TaskReply,type UndoReply} from './conversation-wire.ts';
 
 type Pending = {message:string; task:string | null; text:string; meter:Meter[]; review:Review | null; stopping:boolean};
 export type Turn = {message:string; reply:TaskReply | null; error:MessageKey | null; undo:UndoReply | null};
-export type ConversationView = {pending:Pending | null; turns:Turn[]; undoing:string | null; error:MessageKey | null};
-export const initialConversation = ():ConversationView => ({pending:null,turns:[],undoing:null,error:null});
+export type ConversationView = {pending:Pending | null; turns:Turn[]; undoing:string | null; error:MessageKey | null; notice:MessageKey | null};
+export const initialConversation = ():ConversationView => ({pending:null,turns:[],undoing:null,error:null,notice:null});
 export const undoable = (turn:Turn) => turn.reply?.can_undo === true && (!turn.undo || turn.undo.conflicts.length > 0);
 
 function problem(reason:unknown):MessageKey {
@@ -52,7 +53,7 @@ export function createConversation(binding:{session:number;folderId:number;local
         update({error:'errors.chat.message'}); return;
       }
       const mine = ++generation;
-      update({error:null,pending:{message,task:null,text:'',meter:[],review:null,stopping:false}});
+      update({error:null,notice:null,pending:{message,task:null,text:'',meter:[],review:null,stopping:false}});
       let reply:TaskReply | null = null, error:MessageKey | null = null;
       try {
         const notices = channel(notice => {
@@ -73,6 +74,14 @@ export function createConversation(binding:{session:number;folderId:number;local
         });
         const result = await invoke('send_folder_message',{session,folderId,locale,message,notices});
         const expected = currentTask();
+        if (!expected && record(result) && 'memory' in result) {
+          if (!live || mine !== generation) return false;
+          ++generation;
+          const saved = result.memory === 'saved';
+          const error = result.memory === 'clarify' ? 'errors.memory.separate' : memoryProblem(result.reason);
+          update({pending:null,notice:saved ? 'settings.memory.savedHere' : null,error:saved ? null : error});
+          return saved;
+        }
         if (isReply(result) && (!expected || result.task === expected)) reply = result;
         else error = problem('changed');
       } catch (reason) { error = problem(reason); }

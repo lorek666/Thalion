@@ -16,7 +16,7 @@ dunce.workspace = true
 rust-i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thalion-core = { path = "../thalion-core" }
+thalion-core = { path = "../thalion-core", features = ["offline-eval"] }
 thalion-providers = { path = "../thalion-providers", features = ["mock"] }
 thalion-tools = { path = "../thalion-tools", features = ["offline-eval"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "io-std", "signal", "time"] }

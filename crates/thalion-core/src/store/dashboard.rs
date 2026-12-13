@@ -266,13 +266,18 @@ pub fn read_usage_page(
         )
         .into());
     }
+    let home = match dunce::canonicalize(home) {
+        Ok(home) => home,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(UsagePage::default()),
+        Err(error) => return Err(error.into()),
+    };
     let file = home.join(DATABASE_FILE);
     let gate_path = home.join(DATABASE_OPEN_LOCK);
     let guard = reader_gate(&gate_path)?;
     let Some(before) = regular_file(&file)? else {
         return Ok(UsagePage::default());
     };
-    let state = sidecars(home)?;
+    let state = sidecars(&home)?;
     let mode = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut conn = match state {
         (false, false) => {
@@ -291,7 +296,7 @@ pub fn read_usage_page(
         Ok(result)
     })();
     drop(conn);
-    if state != sidecars(home)? {
+    if state != sidecars(&home)? {
         return Err(StoreError::UsageSnapshotUnavailable);
     }
     if state == (false, false) {

@@ -1,4 +1,11 @@
-async function runOrganizer(port, phase) {
+function diagnosticFailureReason(shown) {
+  if (/^The work folder|^工作文件夹/.test(shown)) return 'changed';
+  if (/^This version|^此版本/.test(shown)) return 'platform';
+  if (shown.startsWith('We couldn’t confirm the save.') || shown.startsWith('无法确认保存结果。')) return 'unknown';
+  return 'other';
+}
+
+async function runOrganizer(port, phase, supportsDiagnostics) {
   const diagnostics = phase.startsWith('organizer-diagnostics-');
   const zh = phase === 'organizer-zh' || phase === 'organizer-diagnostics-zh';
   const advice = phase === 'organizer-advice' || diagnostics;
@@ -24,6 +31,69 @@ async function runOrganizer(port, phase) {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element),'value').set.call(element,value);
     element.dispatchEvent(new Event('input',{bubbles:true}));
   }
+  const verifyMemory = phase === 'organizer-en' || phase === 'organizer-zh';
+  const originalMemory = zh ? '扩展名使用初版偏好。' : 'Use the initial extension preference.';
+  const updatedMemory = zh ? '扩展名按蓝色备忘。' : 'Use the blue extension preference.';
+  const memoryRow = () => document.querySelector('.memory-row .chat-text');
+  async function openMemory() {
+    await wait('memory-open', () => get('memory-open')?.disabled === false);
+    get('memory-open').click();
+    await wait('memory-dialog', () => get('memory-title')?.textContent === (zh ? '已保存的记忆' : 'Saved memories') &&
+      get('memory-content') && document.activeElement === get('memory-title'));
+  }
+  async function closeMemory() {
+    get('memory-close').click();
+    await wait('memory-close', () => !get('memory-title') && document.activeElement === get('memory-open'));
+  }
+  async function addAndEditMemory() {
+    await openMemory();
+    if (!get('memory-empty') || get('memory-scope').value !== 'workspace') throw Error();
+    edit('memory-content', 'password: synthetic-example');
+    get('memory-save').click();
+    await wait('memory-filter', () => get('memory-title').closest('dialog').querySelector('[role="alert"]')?.textContent ===
+      (zh ? '这段文字可能包含敏感信息，请移除后再保存。' : 'This text appears to contain sensitive information. Remove it before saving.') &&
+      !!get('memory-empty'));
+    edit('memory-content', originalMemory);
+    get('memory-save').click();
+    await wait('memory-save', () => memoryRow()?.textContent === originalMemory && get('memory-content').value === '');
+    document.querySelector('[data-memory-edit]').click();
+    await wait('memory-edit', () => get('memory-content').value === originalMemory && document.activeElement === get('memory-content'));
+    edit('memory-content', updatedMemory);
+    get('memory-save').click();
+    await wait('memory-edit-saved', () => memoryRow()?.textContent === updatedMemory && get('memory-content').value === '');
+    document.querySelector('[data-memory-edit]').click();
+    await wait('memory-replace-mode', () => get('archive-previous')?.checked === false);
+    get('archive-previous').click();
+    await wait('memory-replace-disabled', () => get('memory-save').disabled &&
+      get('memory-save').textContent === (zh ? '替换' : 'Replace'));
+    edit('memory-content', zh ? '扩展名按紫色备忘。' : 'Use the violet extension preference.');
+    await wait('memory-replace-ready', () => !get('memory-save').disabled);
+    get('memory-save').click();
+    await wait('memory-replaced', () => all('.memory-row').length === 1 &&
+      memoryRow()?.textContent === (zh ? '扩展名按紫色备忘。' : 'Use the violet extension preference.') && !get('archive-previous'));
+    document.querySelector('[data-memory-edit]').click();
+    await wait('memory-replace-reset', () => get('archive-previous')?.checked === false);
+    get('archive-previous').click();
+    edit('memory-content', updatedMemory);
+    await wait('memory-replace-back-ready', () => !get('memory-save').disabled);
+    get('memory-save').click();
+    await wait('memory-replaced-back', () => memoryRow()?.textContent === updatedMemory && !get('archive-previous'));
+    await closeMemory();
+  }
+  async function removeMemory() {
+    await openMemory();
+    if (memoryRow()?.textContent !== updatedMemory) throw Error();
+    document.querySelector('[data-memory-delete]').click();
+    await wait('memory-confirm-delete', () => document.querySelector('[data-memory-confirm]') &&
+      document.activeElement?.textContent === (zh ? '保留记忆' : 'Keep memory'));
+    document.activeElement.click();
+    await wait('memory-keep', () => !document.querySelector('[data-memory-confirm]') && memoryRow()?.textContent === updatedMemory);
+    document.querySelector('[data-memory-delete]').click();
+    await wait('memory-delete-button', () => !!document.querySelector('[data-memory-confirm]'));
+    document.querySelector('[data-memory-confirm]').click();
+    await wait('memory-deleted', () => !!get('memory-empty') && !memoryRow());
+    await closeMemory();
+  }
   const files = ['a.jpg','b.jpg','c.pdf','d.txt','e.txt'];
   const expected = files.flatMap(name => [name, name.split('.')[1] + '/' + name]);
   const paths = selector => all(selector).map(item => item.textContent.replaceAll('\\','/'));
@@ -36,6 +106,7 @@ async function runOrganizer(port, phase) {
     }
     await wait('organizer-language', () => get(radio).checked && document.documentElement.lang === locale &&
       get('continue')?.disabled === false);
+    await inspectDashboard(wait,zh,[]);
     get('continue').click();
     await wait('organizer-model', () => get('model-address') && get('model-key'));
     edit('model-address',`https://127.0.0.1:${port}/`);
@@ -52,6 +123,17 @@ async function runOrganizer(port, phase) {
     await wait('organizer-enter', () => get('chat-title')?.textContent === title &&
       document.activeElement === get('chat-title') && all('.chat-examples button').length === 3);
     if (document.querySelector('.pending-task,.task-report')) throw Error();
+    if (!supportsDiagnostics) {
+      get('chat-diagnostics').click();
+      await wait('organizer-diagnostics-disabled', () => get('diagnostics-export')?.disabled &&
+        !location.hash && document.activeElement === get('diagnostics-title') &&
+        get('diagnostics-status')?.textContent === (zh ? '此版本不支持在当前平台导出诊断。未保存 ZIP。' :
+          'This version doesn’t support diagnostic exports on this platform. No ZIP was saved.'));
+      get('diagnostics-back').click();
+      await wait('organizer-diagnostics-return', () => document.activeElement === get('chat-diagnostics'));
+    }
+    if (!document.querySelector('.boundary')?.textContent.includes('THALION.md')) throw Error();
+    if (verifyMemory) await addAndEditMemory();
     const examples = all('.chat-examples button');
     if (!diagnostics && examples[0].textContent !== (advice ? 'How do I sort files myself?' : zh ? '按类型整理文件' : 'Sort files by type')) throw Error();
     if (diagnostics) {
@@ -74,8 +156,7 @@ async function runOrganizer(port, phase) {
           get('diagnostics-status').textContent !== previous && get('diagnostics-export').disabled === false);
         const shown = get('diagnostics-status').textContent;
         if (shown !== message) {
-          const reason = /^The work folder|^工作文件夹/.test(shown) ? 'changed' :
-            /^This version|^此版本/.test(shown) ? 'platform' : /^We couldn’t confirm|^无法确认/.test(shown) ? 'unknown' : 'other';
+          const reason = diagnosticFailureReason(shown);
           window.organizerStatus = `organizer-diagnostics-${stage}-${reason}`;
           throw Error();
         }
@@ -143,11 +224,13 @@ async function runOrganizer(port, phase) {
         if (!approved) {
           if (document.querySelector('.undo-moves') || !document.body.textContent.includes(zh ? '未获批准的移动没有执行' : 'were not approved were not performed')) throw Error();
           await checkpoint('refused');
+          if (verifyMemory) await removeMemory();
         }
       }
       await wait('organizer-result', () => JSON.stringify(paths('.task-report .move-list bdi')) === JSON.stringify(expected) &&
         !!document.querySelector('.undo-moves') && all('.task-report .usage-report dd').some(item => item.textContent === '44'));
       await checkpoint('moved');
+      await inspectDashboard(wait,zh,[3,3]);
       get('chat-back').click();
       await wait('organizer-stay', () => document.activeElement === document.querySelector('dialog [data-default]'));
       document.querySelector('dialog [data-default]').click();
@@ -181,13 +264,29 @@ async function runOrganizer(port, phase) {
       await checkpoint('stopped');
     } else {
       await wait('organizer-advice', () => !!document.querySelector('.task-outcome'));
+      if (!document.querySelector('.task-report')?.textContent.includes('Project notes were truncated at 4 KiB.')) throw Error();
       if (document.querySelector('dialog,.undo-moves,.task-report .move-list') || !document.body.textContent.includes('Reviewed.')) throw Error();
+      await inspectDashboard(wait,zh,[1]);
     }
     get('chat-back').click();
     await wait('organizer-return', () => !!get('folder-pick') && document.activeElement === get('folder-title'));
     get('folder-pick').click();
     await wait('organizer-fresh', () => get('chat-title')?.textContent === title && all('.chat-examples button').length === 3 &&
       !document.querySelector('.task-report,.undo-moves'));
+    if (verifyMemory) {
+      edit('chat-message', zh ? '记住：password: synthetic-example' : 'Remember: password: synthetic-example');
+      get('chat-send').click();
+      await wait('local-memory-blocked', () => !!document.querySelector('.conversation-panel [role="alert"]') && !get('chat-send').disabled);
+      const preference = zh ? '行程使用蓝色标题' : 'Use blue calendar headings';
+      edit('chat-message',(zh ? '记住：' : 'Remember: ') + preference);
+      get('chat-send').click();
+      await wait('local-memory-saved', () => get('memory-receipt')?.textContent === (zh ?
+        '已记在此文件夹下。这条消息没有发送给模型。' : 'Saved for this folder. This message was not sent to the model.') && !get('chat-message').value);
+      if (document.querySelector('.task-report,.pending-task')) throw Error();
+      await openMemory();
+      if (all('.memory-row').length !== 1 || memoryRow()?.textContent !== preference) throw Error();
+      await closeMemory();
+    }
     window.organizerStatus = 'passed';
   } catch {
     if (!window.organizerStatus?.startsWith('organizer-diagnostics-')) {
