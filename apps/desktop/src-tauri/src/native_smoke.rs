@@ -302,7 +302,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         phase.as_str(),
         "organizer-en" | "organizer-zh" | "organizer-advice" | "organizer-partial-undo"
     ) {
-        let (builder, folder) = organizer_probe::setup(temporary.path())?;
+        let (builder, folder) = organizer_probe::setup(temporary.path(), false)?;
+        (builder, Some(folder))
+    } else if matches!(
+        phase.as_str(),
+        "organizer-diagnostics-en" | "organizer-diagnostics-zh"
+    ) {
+        let (builder, folder) = organizer_probe::setup(&home, true)?;
         (builder, Some(folder))
     } else {
         (thalion_desktop::desktop_builder(home), None)

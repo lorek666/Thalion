@@ -98,7 +98,8 @@ button.secondary { background: var(--surface); color: var(--accent); }
 .chat-examples button { text-align: start; }
 .conversation-panel label { display: block; font-weight: 700; }
 .conversation-panel textarea { width: 100%; resize: vertical; font: inherit; padding: .6rem; margin-block: .3rem; }
-.conversation-panel .actions, .task-dialog .actions { flex-wrap: wrap; gap: .6rem; }
+.conversation-panel .actions, .task-dialog .actions, .diagnostics-settings .actions { flex-wrap: wrap; gap: .6rem; }
+.diagnostics-settings p + p { margin-top: .65rem; }
 .usage-report { margin-block: .8rem .3rem; }
 .usage-report summary { color: var(--accent); cursor: pointer; }
 .usage-report dl { margin: .4rem 0; }

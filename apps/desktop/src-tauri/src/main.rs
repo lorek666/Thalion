@@ -1,17 +1,5 @@
-use tauri::{Url, WebviewWindowBuilder};
-
-fn is_internal_app_url(url: &Url) -> bool {
-    let (scheme, host) = if cfg!(windows) {
-        ("http", "tauri.localhost")
-    } else {
-        ("tauri", "localhost")
-    };
-    url.scheme() == scheme
-        && url.host_str() == Some(host)
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-}
+use tauri::WebviewWindowBuilder;
+use thalion_desktop::is_internal_app_url;
 
 fn main() -> tauri::Result<()> {
     thalion_desktop::desktop_builder(thalion_core::store::thalion_home())
@@ -34,6 +22,7 @@ fn main() -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::Url;
 
     #[test]
     fn native_navigation_accepts_only_this_platforms_internal_origin()

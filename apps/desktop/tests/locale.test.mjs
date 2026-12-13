@@ -22,8 +22,10 @@ test('both desktop catalogs have matching complete sets',()=>{
   const folderKeys = Object.keys(en).filter(key => /^(onboarding|errors)\.folder\./u.test(key));
   const chatKeys = Object.keys(en).filter(key => /^(onboarding|errors)\.chat\./u.test(key));
   const usageKeys = Object.keys(en).filter(key => /^(settings|errors)\.usage\./u.test(key));
+  const diagnosticsKeys = Object.keys(en).filter(key => key.startsWith('settings.diagnostics.'));
   const memoryKeys = Object.keys(en).filter(key => /^(settings|errors)\.memory\./u.test(key));
-  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length - usageKeys.length - memoryKeys.length,19);
+  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length - usageKeys.length - memoryKeys.length - diagnosticsKeys.length,19);
+  assert.equal(diagnosticsKeys.length,14);
   assert.equal(memoryKeys.length,30);
   assert.match(en['settings.memory.archivePrevious'],/archive/i);
   assert.match(zh['settings.memory.archivePrevious'],/归档/u);

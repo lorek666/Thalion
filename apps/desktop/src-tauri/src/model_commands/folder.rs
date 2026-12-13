@@ -27,6 +27,7 @@ pub(crate) enum FolderReply {
         id: u32,
         display_path: String,
         tools_available: bool,
+        diagnostics_available: bool,
     },
 }
 
@@ -131,6 +132,7 @@ impl FolderGate {
             id,
             display_path,
             tools_available: self.tools_available,
+            diagnostics_available: super::diagnostics::supported(std::env::consts::OS),
         })
     }
 
@@ -150,6 +152,13 @@ impl FolderGate {
             .filter(|(current, _)| *current == id)
             .map(|(_, chat)| chat.clone())
             .ok_or(TaskError::Changed)
+    }
+
+    pub(super) fn diagnostic_conversation(&self) -> Option<&Arc<FolderConversation>> {
+        if self.pending.is_some() || self.model.is_none() {
+            return None;
+        }
+        self.selected.as_ref().map(|(_, chat)| chat)
     }
 }
 

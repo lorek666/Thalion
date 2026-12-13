@@ -75,8 +75,10 @@ fn cancel_or_error_preserves_a_choice_but_leaving_discards_its_authority() {
             id,
             display_path,
             tools_available,
+            diagnostics_available,
         } => {
             assert!(tools_available);
+            assert_eq!(diagnostics_available, cfg!(target_os = "macos"));
             Some((id, display_path))
         }
         FolderReply::Cancelled => None,

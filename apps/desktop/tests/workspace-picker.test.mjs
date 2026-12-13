@@ -13,13 +13,24 @@ test('the page sends only its confirmed session and preserves the last choice on
     return reply;
   }, next => { view=next; });
   await picker.choose();
-  assert.deepEqual(view.folder,{id:1,displayPath:'/fixture/资料',toolsAvailable:false});
+  assert.deepEqual(view.folder,{id:1,displayPath:'/fixture/资料',toolsAvailable:false,diagnosticsAvailable:false});
   await picker.choose();
   assert.equal(view.message,'onboarding.folder.cancelled');
   await picker.choose();
   assert.equal(view.folder.id,1);
   assert.equal(view.error,'errors.folder.restricted');
   assert.deepEqual(calls,Array.from({length:3},() => ['choose_work_folder',{session:4}]));
+});
+
+test('only an explicit native availability flag enables the diagnostics control', async () => {
+  for (const flag of [false, null, 1, 'true', true]) {
+    let view;
+    const picker = createFolderPicker(1,async () => ({
+      kind:'selected',id:1,display_path:'/fixture',tools_available:false,diagnostics_available:flag,
+    }), next => { view=next; });
+    await picker.choose();
+    assert.equal(view.folder.diagnosticsAvailable,flag === true);
+  }
 });
 
 test('only a host-acknowledged release clears the selected folder, not the model', async () => {

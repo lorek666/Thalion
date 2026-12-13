@@ -43,6 +43,13 @@
         "local": true,
         "webviews": ["main"],
         "permissions": ["manage-confirmed-memory"]
+      }, {
+        "identifier": "main-diagnostics",
+        "platforms": ["macOS"],
+        "description": "Export the current local workspace diagnostic summary",
+        "local": true,
+        "webviews": ["main"],
+        "permissions": ["export-observed-diagnostics"]
       }],
       "csp": {
         "default-src": "'self'",
