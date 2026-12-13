@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use super::{
-    ARTIFACT_LIMIT_BYTES, ArtifactReadError, ArtifactStore, INLINE_LIMIT_BYTES, grade_tool_result,
+    ARTIFACT_LIMIT_BYTES, ARTIFACT_STORE_THRESHOLD_BYTES, ArtifactReadError, ArtifactStore,
+    INLINE_LIMIT_BYTES, grade_tool_result,
 };
 use crate::context::budget::TokenEstimator;
 use crate::session::{Message, Part, Role};
@@ -51,35 +52,71 @@ fn exact_byte_thresholds_and_utf8_boundaries() {
     let store = ArtifactStore::default();
     let workspace = std::env::temp_dir();
 
-    let small = "a".repeat(INLINE_LIMIT_BYTES - 1);
+    let small = "a".repeat(ARTIFACT_STORE_THRESHOLD_BYTES - 1);
     let inline = grade(&store, "session", "small", &small, &workspace);
     assert_eq!(inline.kind, ResultKind::Inline);
     assert_eq!(inline.result.content, small);
-    assert_eq!(inline.bytes, (INLINE_LIMIT_BYTES - 1) as u64);
+    assert_eq!(inline.bytes, (ARTIFACT_STORE_THRESHOLD_BYTES - 1) as u64);
+
+    let at_threshold = "z".repeat(ARTIFACT_STORE_THRESHOLD_BYTES);
+    let exact = grade(&store, "session", "threshold", &at_threshold, &workspace);
+    assert_eq!(exact.kind, ResultKind::Inline);
+    assert_eq!(exact.result.content, at_threshold);
+    assert!(exact.result.artifact_id.is_none());
+    let archived = grade(
+        &store,
+        "session",
+        "above",
+        &"z".repeat(ARTIFACT_STORE_THRESHOLD_BYTES + 1),
+        &workspace,
+    );
+    assert!(archived.result.artifact_id.is_some());
+    assert_eq!(
+        archived.result.content.len(),
+        ARTIFACT_STORE_THRESHOLD_BYTES + 1
+    );
 
     let at_inline_limit = "b".repeat(INLINE_LIMIT_BYTES);
-    let trimmed = grade(
+    let inline_at_limit = grade(
         &store,
         "session",
         "inline-limit",
         &at_inline_limit,
         &workspace,
     );
-    assert_eq!(trimmed.kind, ResultKind::Trimmed);
-    assert!(trimmed.result.content.contains("0 bytes omitted"));
-    assert!(trimmed.result.artifact_id.is_none());
-    assert_eq!(trimmed.bytes, trimmed.result.content.len() as u64);
+    assert_eq!(inline_at_limit.kind, ResultKind::Artifact);
+    assert!(inline_at_limit.result.artifact_id.is_some());
+    assert_eq!(inline_at_limit.result.content, at_inline_limit);
+
+    let medium_chinese = "你文档中间内容仍完整可见。".repeat(300);
+    let medium = grade(&store, "session", "medium", &medium_chinese, &workspace);
+    assert!(medium_chinese.len() > 2_048);
+    assert!(medium_chinese.len() < INLINE_LIMIT_BYTES);
+    assert_eq!(medium.kind, ResultKind::Artifact);
+    let medium_artifact_id = medium
+        .result
+        .artifact_id
+        .as_deref()
+        .expect("medium results should be recoverable");
+    assert_eq!(medium.result.content, medium_chinese);
+    assert_eq!(
+        store
+            .read("session", medium_artifact_id, 0, medium_chinese.len())
+            .unwrap(),
+        medium_chinese.as_bytes()
+    );
 
     let at_artifact_limit = "c".repeat(ARTIFACT_LIMIT_BYTES);
-    let trimmed = grade(
+    let at_limit = grade(
         &store,
         "session",
         "artifact-limit",
         &at_artifact_limit,
         &workspace,
     );
-    assert_eq!(trimmed.kind, ResultKind::Trimmed);
-    assert!(trimmed.result.artifact_id.is_none());
+    assert_eq!(at_limit.kind, ResultKind::Artifact);
+    assert!(at_limit.result.artifact_id.is_some());
+    assert_eq!(at_limit.result.content, at_artifact_limit);
 
     let over_artifact_limit = "d".repeat(ARTIFACT_LIMIT_BYTES + 1);
     let stored = grade(
@@ -91,16 +128,23 @@ fn exact_byte_thresholds_and_utf8_boundaries() {
     );
     assert_eq!(stored.kind, ResultKind::Artifact);
     assert!(stored.result.artifact_id.is_some());
-    assert!(stored.result.content.contains("65537 bytes"));
+    assert!(
+        stored
+            .result
+            .content
+            .contains(&format!("{} bytes", ARTIFACT_LIMIT_BYTES + 1))
+    );
     assert_eq!(stored.bytes, stored.result.content.len() as u64);
 
-    let multibyte = "你".repeat(1_000);
-    let trimmed = grade(&store, "session", "multibyte", &multibyte, &workspace);
-    assert_eq!(trimmed.kind, ResultKind::Trimmed);
-    assert!(trimmed.result.content.starts_with('你'));
-    assert!(trimmed.result.content.ends_with('你'));
-    assert!(trimmed.result.content.contains("bytes omitted"));
-    assert!(!trimmed.result.content.contains('\u{fffd}'));
+    let multibyte = "你".repeat(INLINE_LIMIT_BYTES / "你".len() + 1_000);
+    let stored = grade(&store, "session", "multibyte", &multibyte, &workspace);
+    assert_eq!(stored.kind, ResultKind::Artifact);
+    let id = stored
+        .result
+        .artifact_id
+        .expect("large text should be recoverable");
+    let first_page = store.read("session", &id, 0, 4_096).unwrap();
+    assert!(!String::from_utf8(first_page).unwrap().contains('\u{fffd}'));
 }
 
 #[test]

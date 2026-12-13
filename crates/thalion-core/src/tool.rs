@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -276,10 +277,98 @@ impl FileSnapshot {
 /// Per-task snapshots of files that have been read.
 #[derive(Default)]
 pub struct ReadLedger {
-    entries: Mutex<std::collections::HashMap<(String, PathBuf), FileSnapshot>>,
+    entries: Mutex<std::collections::HashMap<(String, PathBuf), ReadEntry>>,
+}
+
+struct ReadEntry {
+    snapshot: FileSnapshot,
+    visible: Vec<Range<usize>>,
+    text_len: usize,
 }
 
 impl ReadLedger {
+    /// Merge contiguous byte ranges of the same normalized UTF-8 document only.
+    pub fn record_page(
+        &self,
+        task_id: &str,
+        path: &Path,
+        snapshot: FileSnapshot,
+        text_len: usize,
+        range: Range<usize>,
+    ) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (task_id.to_owned(), path.to_path_buf());
+        let mut visible = entries
+            .remove(&key)
+            .filter(|old| old.snapshot == snapshot && old.text_len == text_len)
+            .map(|old| old.visible)
+            .unwrap_or_default();
+        if range.start <= range.end && range.end <= text_len {
+            visible.push(range);
+            visible.sort_by_key(|part| part.start);
+            visible.dedup_by(|next, prev| {
+                if next.start > prev.end {
+                    return false;
+                }
+                prev.end = prev.end.max(next.end);
+                true
+            });
+        }
+        entries.insert(
+            key,
+            ReadEntry {
+                snapshot,
+                visible,
+                text_len,
+            },
+        );
+    }
+
+    /// Publish pages after they have been successfully delivered, never on failure.
+    pub fn publish_to(&self, target: &Self) {
+        let pages = std::mem::take(
+            &mut *self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for ((task, path), entry) in pages {
+            if entry.visible.is_empty() {
+                target.record_snapshot(&task, &path, entry.snapshot);
+                continue;
+            }
+            for range in entry.visible {
+                target.record_page(&task, &path, entry.snapshot.clone(), entry.text_len, range);
+            }
+        }
+    }
+
+    /// Whether a single contiguous read covers this normalized edit target.
+    pub fn covers(&self, task_id: &str, path: &Path, range: Range<usize>) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(task_id.to_owned(), path.to_path_buf()))
+            .is_some_and(|entry| {
+                entry
+                    .visible
+                    .iter()
+                    .any(|part| part.start <= range.start && part.end >= range.end)
+            })
+    }
+
+    /// Whether the union of pages leaves no unread gap.
+    pub fn is_fully_read(&self, task_id: &str, path: &Path) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(task_id.to_owned(), path.to_path_buf()))
+            .is_some_and(|entry| entry.visible.first() == Some(&(0..entry.text_len)))
+    }
+
     /// Record the version of a file observed by a read operation.
     pub fn record(
         &self,
@@ -289,7 +378,7 @@ impl ReadLedger {
         modified: Option<SystemTime>,
     ) -> FileSnapshot {
         let snapshot = FileSnapshot::from_bytes(bytes, modified);
-        self.insert_snapshot(task_id, path, snapshot.clone());
+        self.record_page(task_id, path, snapshot.clone(), bytes.len(), 0..bytes.len());
         snapshot
     }
 
@@ -320,7 +409,14 @@ impl ReadLedger {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((task_id.to_owned(), path.to_path_buf()), snapshot);
+            .insert(
+                (task_id.to_owned(), path.to_path_buf()),
+                ReadEntry {
+                    snapshot,
+                    visible: Vec::new(),
+                    text_len: 0,
+                },
+            );
     }
 
     /// Return the snapshot recorded for a task and normalized path.
@@ -329,7 +425,7 @@ impl ReadLedger {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(task_id.to_owned(), path.to_path_buf()))
-            .cloned()
+            .map(|entry| entry.snapshot.clone())
     }
 
     /// Remove the read snapshot for a path after it has been moved away.

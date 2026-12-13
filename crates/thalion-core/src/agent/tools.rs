@@ -43,6 +43,11 @@ pub enum Dispatch {
 /// Once a tool has started it must observe `ctx.cancel` and run its cleanup.
 #[async_trait]
 pub trait ToolDispatcher: Send + Sync {
+    /// Only the host can opt a local, non-interactive read into batching.
+    fn parallel_read(&self, _call: &ToolCall) -> bool {
+        false
+    }
+
     fn specs(&self, session_id: &str) -> Vec<ToolSpec>;
 
     async fn dispatch(

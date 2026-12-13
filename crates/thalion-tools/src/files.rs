@@ -22,6 +22,8 @@ pub(crate) mod project;
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 500;
 const MAX_MOVES: usize = 200;
+const MAX_READ_PAGE_BYTES: usize = 12 * 1024;
+const READ_PAGE_FOOTER_RESERVE_BYTES: usize = 160;
 
 struct WorkspaceFs<'a> {
     root: &'a Dir,
@@ -275,6 +277,7 @@ impl Tool for ReadFileTool {
             "properties": {
                 "path": {"type": "string", "minLength": 1, "description": "Workspace file path"},
                 "offset": {"type": "integer", "minimum": 1, "description": "First line number"},
+                "column_offset": {"type": "integer", "minimum": 1, "description": "First character column when continuing a very long line"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20000, "default": 2000}
             },
             "required": ["path"],
@@ -329,12 +332,33 @@ impl Tool for ReadFileTool {
                 "File exceeds the 10 MB read limit.",
             );
         }
-        ctx.ledger
-            .record(&ctx.task_id, &path, &bytes, modified_time(&metadata));
-        match format_file_lines(&bytes, &args) {
-            Ok(content) => success(content),
-            Err(result) => result,
+        let Some((text, _, _)) = decode_text(&bytes) else {
+            return error(ToolErrorCode::BinaryFile, "File is not valid UTF-8 text.");
+        };
+        let mut page = ReadPage::new(&args);
+        let mut total = 0;
+        let mut position = 0;
+        for line in text.split_inclusive('\n') {
+            if page.wants(total) {
+                page.push(
+                    total,
+                    line.strip_suffix('\n').unwrap_or(line),
+                    position,
+                    line.ends_with('\n'),
+                );
+            }
+            position += line.len();
+            total += 1;
         }
+        if text.is_empty() && page.offset == 0 && page.column == 0 {
+            page.range = Some(0..0);
+        }
+        let snapshot = FileSnapshot::from_bytes(&bytes, modified_time(&metadata));
+        if let Some(range) = page.range.take() {
+            ctx.ledger
+                .record_page(&ctx.task_id, &path, snapshot, text.len(), range);
+        }
+        success(page.render(total))
     }
 }
 
@@ -351,7 +375,8 @@ impl Tool for ListDirTool {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "minLength": 1},
-                "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}
+                "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                "offset":{"type":"integer","minimum":0,"default":0,"description":"Entries to skip in sorted traversal"}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -372,25 +397,24 @@ impl Tool for ListDirTool {
             Err(result) => return result,
         };
         let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
-        let mut entries = Vec::new();
-        let mut omitted = 0usize;
-        if let Err(error) = append_directory_entries(
-            &workspace,
-            &path,
-            Path::new(""),
-            1,
-            depth,
-            &mut entries,
-            &mut omitted,
-        ) {
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let mut page = DirectoryPage {
+            skip: offset,
+            ..DirectoryPage::default()
+        };
+        if let Err(error) =
+            append_directory_entries(&workspace, &path, Path::new(""), 1, depth, &mut page)
+        {
             return io_error(error, &path);
         }
-        let suffix = if omitted == 0 {
-            String::new()
-        } else {
-            format!("\n{omitted} entries omitted")
-        };
-        success(format!("{}{suffix}", entries.join("\n")))
+        if page.omitted > 0 {
+            page.text.push_str(&format!(
+                "\n{} entries omitted. Continue with offset {}.",
+                page.omitted,
+                offset + page.count
+            ));
+        }
+        success(page.text)
     }
 }
 
@@ -439,11 +463,12 @@ impl Tool for WriteFileTool {
             );
         }
         if let Some((old_bytes, metadata)) = &existing
-            && !matches_read_snapshot(ctx, &path, old_bytes, metadata)
+            && (!matches_read_snapshot(ctx, &path, old_bytes, metadata)
+                || !ctx.ledger.is_fully_read(&ctx.task_id, &path))
         {
             return error(
                 ToolErrorCode::Conflict,
-                "File changed since it was read. Read it again before writing.",
+                "Read the entire file again before replacing it. Partial reads do not authorize a full-file overwrite.",
             );
         }
         let expected = existing
@@ -463,6 +488,7 @@ impl Tool for WriteFileTool {
             before,
             expected,
             bytes: &replacement,
+            full_content_visible_after: true,
             permissions: existing
                 .as_ref()
                 .map(|(_, metadata)| metadata.permissions()),
@@ -530,6 +556,7 @@ impl Tool for EditFileTool {
                 "File changed since it was read. Read it again before editing.",
             );
         }
+        let full_content_was_visible = ctx.ledger.is_fully_read(&ctx.task_id, &path);
         let Some((text, has_bom, line_ending)) = decode_text(&original) else {
             return error(ToolErrorCode::BinaryFile, "File is not valid UTF-8 text.");
         };
@@ -554,12 +581,51 @@ impl Tool for EditFileTool {
                 "old_string occurs more than once. Use replace_all or a more specific string.",
             );
         }
-        let edited = if replace_all {
-            text.replace(&old_string, &new_string)
-        } else {
-            text.replacen(&old_string, &new_string, 1)
+        if replace_all {
+            if !ctx.ledger.is_fully_read(&ctx.task_id, &path) {
+                return error(
+                    ToolErrorCode::Conflict,
+                    "Read the entire file before replacing every occurrence.",
+                );
+            }
+        } else if let Some(start) = first
+            && !ctx
+                .ledger
+                .covers(&ctx.task_id, &path, start..start + old_string.len())
+        {
+            return error(
+                ToolErrorCode::Conflict,
+                "The edit target was not present in the text shown to the model. Read that section before editing.",
+            );
+        }
+        // Map normalized match boundaries back to the original bytes in a
+        // single pass. Never re-encode untouched text (including mixed EOLs).
+        let replacement = encode_text(&new_string, false, line_ending);
+        let mut bytes = Vec::with_capacity(original.len());
+        let mut source = if has_bom { 3 } else { 0 };
+        bytes.extend_from_slice(&original[..source]);
+        let mut normalized = 0;
+        let mut advance = |until: usize| {
+            while normalized < until {
+                source += if original[source..].starts_with(b"\r\n") {
+                    2
+                } else {
+                    1
+                };
+                normalized += 1;
+            }
+            source
         };
-        let bytes = encode_text(&edited, has_bom, line_ending);
+        let mut copied = if has_bom { 3 } else { 0 };
+        for (start, matched) in text.match_indices(&old_string) {
+            bytes.extend_from_slice(&original[copied..advance(start)]);
+            bytes.extend_from_slice(&replacement);
+            copied = advance(start + matched.len());
+            if !replace_all {
+                break;
+            }
+        }
+        bytes.extend_from_slice(&original[copied..]);
         let before = sha256_hex(&original);
         let expected = FileSnapshot::from_bytes(&original, modified_time(&metadata));
         let change = WriteChange {
@@ -568,6 +634,7 @@ impl Tool for EditFileTool {
             before: Some(before),
             expected: Some(expected),
             bytes: &bytes,
+            full_content_visible_after: full_content_was_visible,
             permissions: Some(metadata.permissions()),
         };
         match persist_write(&workspace, ctx, change) {
@@ -985,14 +1052,21 @@ fn single_path_access(kind: AccessKind, args: &Value) -> AccessRequest {
     }
 }
 
+#[derive(Default)]
+struct DirectoryPage {
+    skip: usize,
+    count: usize,
+    omitted: usize,
+    text: String,
+}
+
 fn append_directory_entries(
     workspace: &WorkspaceFs<'_>,
     directory: &Path,
     display_path: &Path,
     level: usize,
     max_depth: usize,
-    entries: &mut Vec<String>,
-    omitted: &mut usize,
+    page: &mut DirectoryPage,
 ) -> io::Result<()> {
     let opened_directory = workspace.open_dir(directory)?;
     let mut children = opened_directory
@@ -1004,8 +1078,10 @@ fn append_directory_entries(
         let relative_path = display_path.join(&name);
         let file_type = child.file_type()?;
         let sensitive = is_sensitive_path(&relative_path);
-        if entries.len() == MAX_DIRECTORY_ENTRIES {
-            *omitted += 1;
+        if page.skip > 0 {
+            page.skip -= 1;
+        } else if page.count == MAX_DIRECTORY_ENTRIES || page.omitted > 0 {
+            page.omitted += 1;
         } else {
             let kind = if file_type.is_dir() {
                 "dir"
@@ -1015,10 +1091,18 @@ fn append_directory_entries(
                 "file"
             };
             let relative = relative_path.to_string_lossy();
-            if sensitive {
-                entries.push(format!("{relative} [{kind}, sensitive]"));
+            let marker = if sensitive { ", sensitive" } else { "" };
+            let row = format!("{relative} [{kind}{marker}]");
+            if page.text.len() + row.len() + 1 + READ_PAGE_FOOTER_RESERVE_BYTES
+                > MAX_READ_PAGE_BYTES
+            {
+                page.omitted += 1;
             } else {
-                entries.push(format!("{relative} [{kind}]"));
+                if page.count > 0 {
+                    page.text.push('\n');
+                }
+                page.text.push_str(&row);
+                page.count += 1;
             }
         }
         if file_type.is_dir() && !sensitive && level < max_depth {
@@ -1029,8 +1113,7 @@ fn append_directory_entries(
                 &relative_path,
                 level + 1,
                 max_depth,
-                entries,
-                omitted,
+                page,
             )?;
         }
     }
@@ -1087,35 +1170,86 @@ fn required_string<'a>(value: &'a Value, field: &str) -> &'a str {
     value.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn format_file_lines(bytes: &[u8], args: &Value) -> Result<String, ToolResult> {
-    let Some((text, _, _)) = decode_text(bytes) else {
-        return Err(error(
-            ToolErrorCode::BinaryFile,
-            "File is not valid UTF-8 text.",
-        ));
-    };
-    let all_lines = text.split_terminator('\n').collect::<Vec<_>>();
-    let total_lines = all_lines.len();
-    let offset = args
-        .get("offset")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .saturating_sub(1) as usize;
-    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(2_000) as usize;
-    let lines = all_lines
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(limit)
-        .map(|(index, line)| {
+/// Line and character offsets on the wire, byte ranges in the normalized text internally.
+struct ReadPage {
+    offset: usize,
+    end: usize,
+    column: usize,
+    body: String,
+    range: Option<std::ops::Range<usize>>,
+    next_line: usize,
+    next_column: Option<usize>,
+    full: bool,
+}
+
+impl ReadPage {
+    fn new(args: &Value) -> Self {
+        let offset = args["offset"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
+        let limit = args["limit"].as_u64().unwrap_or(2000) as usize;
+        Self {
+            offset,
+            end: offset.saturating_add(limit),
+            column: args["column_offset"]
+                .as_u64()
+                .unwrap_or(1)
+                .saturating_sub(1) as usize,
+            body: String::new(),
+            range: None,
+            next_line: offset,
+            next_column: None,
+            full: false,
+        }
+    }
+    fn wants(&self, index: usize) -> bool {
+        !self.full && (self.offset..self.end).contains(&index)
+    }
+    fn push(&mut self, index: usize, line: &str, position: usize, newline: bool) {
+        let column = if index == self.offset { self.column } else { 0 };
+        let skipped = line
+            .char_indices()
+            .nth(column)
+            .map_or(line.len(), |(i, _)| i);
+        let remaining = &line[skipped..];
+        let prefix = format!("{:>6}\t", index + 1);
+        let space = MAX_READ_PAGE_BYTES - READ_PAGE_FOOTER_RESERVE_BYTES - prefix.len();
+        if !self.body.is_empty() {
+            if self.body.len() + 1 + remaining.len() > space {
+                self.full = true;
+                return;
+            }
+            self.body.push('\n');
+        }
+        let shown = &remaining[..remaining.floor_char_boundary(space.min(remaining.len()))];
+        self.body.push_str(&prefix);
+        self.body.push_str(shown);
+        let start = position + skipped;
+        let mut end = start + shown.len();
+        if shown.len() < remaining.len() {
+            self.next_column = Some(column + shown.chars().count() + 1);
+            self.full = true;
+        } else {
+            self.next_line = index + 1;
+            end += usize::from(newline);
+        }
+        self.range.get_or_insert(start..start).end = end;
+    }
+    fn render(self, total: usize) -> String {
+        let next = self.next_line.saturating_add(1);
+        let footer = if let Some(column) = self.next_column {
             format!(
-                "{:>6}\t{}",
-                index + 1,
-                line.strip_suffix('\r').unwrap_or(line)
+                "Line {next} of {total} continues. Continue with offset: {next}, limit: 1, column_offset: {column}."
             )
-        });
-    let content = lines.collect::<Vec<_>>().join("\n");
-    Ok(format!("{content}\n\n{total_lines} lines total"))
+        } else if self.next_line < total && (self.full || self.next_line < self.end) {
+            format!(
+                "Displayed lines {}–{} of {total}. Continue with offset {next}.",
+                self.offset + 1,
+                self.next_line
+            )
+        } else {
+            format!("{total} lines total")
+        };
+        format!("{}\n\n{footer}", self.body)
+    }
 }
 
 fn read_large_paged_file(
@@ -1125,56 +1259,34 @@ fn read_large_paged_file(
     args: &Value,
     modified: Option<std::time::SystemTime>,
 ) -> Result<String, ToolResult> {
-    let offset = args
-        .get("offset")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .saturating_sub(1) as usize;
-    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(2_000) as usize;
-    let mut page = PagedFileLines::new(offset, limit);
-    ctx.ledger
-        .record_stream(&ctx.task_id, path, file, modified, |chunk| {
-            page.consume(chunk)
-        })
-        .map_err(|error| io_error(error, path))?;
-    match page.finish() {
-        Ok(content) => Ok(content),
-        Err(result) => {
-            ctx.ledger.remove(&ctx.task_id, path);
-            Err(result)
-        }
-    }
+    let mut lines = PagedFileLines {
+        page: ReadPage::new(args),
+        line_number: 0,
+        line_buffer: Vec::new(),
+        utf8_pending: Vec::new(),
+        last_byte: None,
+        invalid_utf8: false,
+        too_large: false,
+    };
+    let snapshot = snapshot_reader(file, modified, |chunk| lines.consume(chunk))
+        .map_err(|err| io_error(err, path))?;
+    let content = lines.finish()?;
+    // Oversized files cannot be edited. Keep the conflict fingerprint only.
+    ctx.ledger.record_snapshot(&ctx.task_id, path, snapshot);
+    Ok(content)
 }
 
 struct PagedFileLines {
-    offset: usize,
-    end: usize,
+    page: ReadPage,
     line_number: usize,
     line_buffer: Vec<u8>,
-    selected_lines: Vec<String>,
     utf8_pending: Vec<u8>,
     last_byte: Option<u8>,
     invalid_utf8: bool,
-    selected_line_too_large: bool,
     too_large: bool,
 }
 
 impl PagedFileLines {
-    fn new(offset: usize, limit: usize) -> Self {
-        Self {
-            offset,
-            end: offset.saturating_add(limit),
-            line_number: 0,
-            line_buffer: Vec::new(),
-            selected_lines: Vec::new(),
-            utf8_pending: Vec::new(),
-            last_byte: None,
-            invalid_utf8: false,
-            selected_line_too_large: false,
-            too_large: false,
-        }
-    }
-
     fn consume(&mut self, chunk: &[u8]) {
         self.validate_utf8(chunk);
         for byte in chunk {
@@ -1182,9 +1294,8 @@ impl PagedFileLines {
             if *byte == b'\n' {
                 self.finish_line();
                 self.line_number += 1;
-            } else if self.is_selected_line() && !self.selected_line_too_large {
+            } else if self.page.wants(self.line_number) && !self.too_large {
                 if self.line_buffer.len() as u64 == MAX_FILE_BYTES {
-                    self.selected_line_too_large = true;
                     self.too_large = true;
                     self.line_buffer.clear();
                 } else {
@@ -1209,27 +1320,21 @@ impl PagedFileLines {
         }
     }
 
-    fn is_selected_line(&self) -> bool {
-        self.line_number >= self.offset && self.line_number < self.end
-    }
-
     fn finish_line(&mut self) {
-        if self.is_selected_line() && !self.selected_line_too_large {
-            if self.line_buffer.ends_with(b"\r") {
+        if self.page.wants(self.line_number) && !self.too_large {
+            if self.last_byte == Some(b'\n') && self.line_buffer.ends_with(b"\r") {
                 self.line_buffer.pop();
             }
-            if self.line_number == 0 && self.line_buffer.starts_with(&[0xef, 0xbb, 0xbf]) {
-                self.line_buffer.drain(..3);
+            let mut bytes = self.line_buffer.as_slice();
+            if self.line_number == 0 {
+                bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
             }
-            match String::from_utf8(std::mem::take(&mut self.line_buffer)) {
-                Ok(line) => self
-                    .selected_lines
-                    .push(format!("{:>6}\t{line}", self.line_number + 1)),
+            match std::str::from_utf8(bytes) {
+                Ok(line) => self.page.push(self.line_number, line, 0, false),
                 Err(_) => self.invalid_utf8 = true,
             }
         }
         self.line_buffer.clear();
-        self.selected_line_too_large = false;
     }
 
     fn finish(mut self) -> Result<String, ToolResult> {
@@ -1252,11 +1357,7 @@ impl PagedFileLines {
                 "A selected line exceeds the 10 MB read limit.",
             ));
         }
-        Ok(format!(
-            "{}\n\n{} lines total",
-            self.selected_lines.join("\n"),
-            self.line_number
-        ))
+        Ok(self.page.render(self.line_number))
     }
 }
 
@@ -1418,6 +1519,7 @@ struct WriteChange<'a> {
     before: Option<String>,
     expected: Option<FileSnapshot>,
     bytes: &'a [u8],
+    full_content_visible_after: bool,
     permissions: Option<Permissions>,
 }
 
@@ -1432,6 +1534,7 @@ fn persist_write(
         before,
         expected,
         bytes,
+        full_content_visible_after,
         permissions,
     } = change;
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -1563,7 +1666,21 @@ fn persist_write(
         .metadata(path)
         .ok()
         .and_then(|metadata| modified_time(&metadata));
-    ctx.ledger.record(&ctx.task_id, path, bytes, modified);
+    if full_content_visible_after && let Some((visible, _, _)) = decode_text(bytes) {
+        ctx.ledger.record_page(
+            &ctx.task_id,
+            path,
+            FileSnapshot::from_bytes(bytes, modified),
+            visible.len(),
+            0..visible.len(),
+        );
+    } else {
+        ctx.ledger.record_snapshot(
+            &ctx.task_id,
+            path,
+            FileSnapshot::from_bytes(bytes, modified),
+        );
+    }
     Ok(())
 }
 

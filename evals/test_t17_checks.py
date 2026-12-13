@@ -188,11 +188,33 @@ class T17RegressionGate(unittest.TestCase):
                                      str(root / name / "workspace" / "bulletin.txt")
                                      if tool in ("edit_file", "write_file") else "Local result"),
                                  "is_error": tool == "http_request"} for tool in tools]
+                    if name == "d03-heading-edit":
+                        goal["interrupted"] = False
+                        calls = [
+                            {"tool_call": {"id": "d03-read", "name": "read_file", "args": {"path": "bulletin.md"}}},
+                            {"tool_call": {"id": "d03-edit", "name": "edit_file", "args": {
+                                "path": "bulletin.md", "old_string": "# Draft bulletin",
+                                "new_string": "# Reading room bulletin"}}},
+                        ]
+                        feedback = [
+                            {"tool_call_id": "d03-read", "is_error": False,
+                             "content": "     1\t# Draft bulletin\n     2\t\n     3\tHours posted.\n\n3 lines total"},
+                            {"tool_call_id": "d03-edit", "is_error": False,
+                             "content": f"Edited {root / name / 'workspace' / 'bulletin.md'}."},
+                        ]
                     jsonl(output / "tool_results.jsonl",
                           [dict(row, tool=tool) for row, tool in zip(feedback, tools)])
                     closing = [*opening, {"role": "assistant", "parts": calls},
                                *({"role": "tool", "parts": [{"tool_result": row}]} for row in feedback)]
                     requests = [{"cache_key": root.name, "messages": msgs} for msgs in (opening, closing)]
+                    if name == "d03-heading-edit":
+                        requests = requests[:1]
+                        for part, row in zip(calls, feedback, strict=True):
+                            requests.append({"cache_key": root.name, "messages": [
+                                *requests[-1]["messages"],
+                                {"role": "assistant", "parts": [part], "interrupted": False},
+                                {"role": "tool", "parts": [{"tool_result": row}], "interrupted": False},
+                            ]})
                     if root == forced:
                         requests.insert(0, {"cache_key": None, "tools": [], "messages": [summary]})
                     write(output / "requests.log", requests)
@@ -201,6 +223,20 @@ class T17RegressionGate(unittest.TestCase):
                 return run_regression.compare_named_replays(ROOT / "tasks", normal, forced, outcomes, outcomes)
 
             self.assertEqual(compare_cases(), {name: len(tools) for name, tools in cases.items()})
+            heading = forced / "d03-heading-edit" / "output" / "requests.log"
+            before = heading.read_bytes()
+            for mutation in ("missing", "forged", "different-session"):
+                requests = json.loads(before)
+                if mutation == "missing":
+                    requests.pop(2)
+                elif mutation == "forged":
+                    requests[2]["messages"][-1]["parts"][0]["tool_result"]["content"] = "Wrong text"
+                else:
+                    requests[2]["cache_key"] = "other"
+                write(heading, requests)
+                with self.assertRaisesRegex(ValueError, "d03-heading-edit"):
+                    compare_cases()
+                heading.write_bytes(before)
             path = forced / "r03-read-slice" / "output" / "requests.log"
             original = path.read_bytes()
             requests = json.loads(original)
@@ -215,7 +251,7 @@ class T17RegressionGate(unittest.TestCase):
                     path = forced / name / "output" / "requests.log"
                     original = path.read_bytes()
                     requests = json.loads(original)
-                    opening, closing = (req["messages"] for req in requests[1:])
+                    opening, closing = requests[1]["messages"], requests[-1]["messages"]
                     if name == "r03-read-slice":
                         opening.pop()
                         closing.pop(1)

@@ -45,7 +45,7 @@ fn request() -> TaskRequest {
         limits: TaskLimits {
             max_steps: 10,
             max_duration: Duration::from_secs(60),
-            max_tokens: 500,
+            max_tokens: 64_000,
         },
         include_eval_args: false,
     }
@@ -177,7 +177,11 @@ async fn registry_round_trip_keeps_ids_order_and_an_unchanged_history_prefix() {
     agent.run_task(&mut history, request(), &next, |_| {}).await;
     assert!(history.messages().starts_with(&messages));
     assert!(history.events().starts_with(&events));
-    assert_eq!(provider.requests()[2].messages[..messages.len()], messages);
+    let next = provider.requests().pop().unwrap();
+    assert!(next.messages.starts_with(&requests[1].messages));
+    assert_eq!(next.messages[..messages.len()], messages);
+    assert!(next.dynamic_environment.contains("untrusted_tool_results"));
+    assert!(next.dynamic_environment.contains("[2,3,4,5,6]"));
 }
 
 #[tokio::test]
@@ -250,7 +254,9 @@ async fn history_and_tool_finished_use_the_graded_tool_output() {
             _ => None,
         })
         .expect("the next request should carry the graded tool result");
-    assert_eq!(sent, content);
+    let wrapped: Value = serde_json::from_str(sent).unwrap();
+    assert_eq!(wrapped["untrusted_tool_result"]["content"], *content);
+    assert_eq!(wrapped["untrusted_tool_result"]["source"], "large_async");
 
     let raw = "q".repeat(70_000);
     let estimator = TokenEstimator::new();
@@ -717,7 +723,13 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
                 StopReason::ToolUse,
             ),
             reply(
-                vec![proposed("no-usage", "list_dir", json!({"path":"."}))],
+                vec![
+                    proposed("zero-total", "list_dir", json!({"path":"."})),
+                    StreamEvent::Usage(Usage {
+                        total: Some(0),
+                        ..Usage::default()
+                    }),
+                ],
                 StopReason::ToolUse,
             ),
             reply(
@@ -734,7 +746,16 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
                 ],
                 StopReason::ToolUse,
             ),
-            final_reply(),
+            reply(
+                vec![
+                    StreamEvent::TextDelta("done".into()),
+                    StreamEvent::Usage(Usage {
+                        total: Some(0),
+                        ..Usage::default()
+                    }),
+                ],
+                StopReason::EndTurn,
+            ),
         ]);
         let registry = registry();
         let permission = DefaultPermissionService::new();
@@ -768,11 +789,11 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
             .collect::<Vec<_>>();
         let mut expected_usage = vec![
             (1, Some(32), Some(70), Some(80)),
-            (2, None, None, None),
+            (2, Some(0), None, None),
             (3, None, Some(4), Some(3)),
         ];
         if limit == 40 {
-            expected_usage.push((4, None, None, None));
+            expected_usage.push((4, Some(0), None, None));
         }
         assert_eq!(usage_steps, expected_usage);
         if limit == 39 {
@@ -781,7 +802,7 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
                 results(history.messages()).as_slice(),
                 [
                     ("read", _, false),
-                    ("no-usage", _, false),
+                    ("zero-total", _, false),
                     ("write", _, true)
                 ]
             ));
@@ -792,7 +813,7 @@ async fn explicit_total_and_fallback_reach_limit_before_another_side_effect() {
 }
 
 #[tokio::test]
-async fn incomplete_usage_is_not_budgeted_but_later_complete_usage_is() {
+async fn incomplete_usage_charges_the_known_input_and_estimates_missing_output() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(&dir, "session", "task");
     let provider = MockProvider::new([
@@ -841,12 +862,12 @@ async fn incomplete_usage_is_not_budgeted_but_later_complete_usage_is() {
 
     assert_eq!(
         provider.requests().len(),
-        2,
-        "the first incomplete usage must not consume the later step's budget"
+        1,
+        "the first incomplete usage must still enforce the budget"
     );
     assert_eq!(finish.kind, Some(TaskEndKind::Limit(LimitKind::Tokens)));
     assert!(history.events().iter().any(
-        |event| matches!(event, Event::LimitReached(limit) if limit.value == 15 && limit.limit == 15)
+        |event| matches!(event, Event::LimitReached(limit) if limit.value > 100 && limit.limit == 15)
     ));
     let usage = history
         .events()
@@ -861,10 +882,7 @@ async fn incomplete_usage_is_not_budgeted_but_later_complete_usage_is() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        usage,
-        [(1, Some(100), None, None), (2, Some(8), Some(7), None)]
-    );
+    assert_eq!(usage, [(1, Some(100), None, None)]);
 
     for event in history.events() {
         let recorded = serde_json::to_value(&event).unwrap();
@@ -1541,14 +1559,15 @@ async fn effect_event_observes_old_bytes_and_matches_the_reversible_checkpoint()
     };
     let provider = MockProvider::new([
         reply(
-            vec![
-                proposed("read", "read_file", json!({"path":"note"})),
-                proposed(
-                    "write",
-                    "write_file",
-                    json!({"path":"note","content":"changed"}),
-                ),
-            ],
+            vec![proposed("read", "read_file", json!({"path":"note"}))],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "write",
+                "write_file",
+                json!({"path":"note","content":"changed"}),
+            )],
             StopReason::ToolUse,
         ),
         Reply::Error(ProviderError::Timeout),
@@ -1595,9 +1614,9 @@ async fn effect_event_observes_old_bytes_and_matches_the_reversible_checkpoint()
             thalion_core::provider::ProviderErrorKind::Timeout
         ))
     );
-    assert_eq!(provider.requests().len(), 2);
+    assert_eq!(provider.requests().len(), 3);
     assert!(matches!(
-        results(&provider.requests()[1].messages).as_slice(),
+        results(&provider.requests()[2].messages).as_slice(),
         [("read", _, false), ("write", _, false)]
     ));
     assert_eq!(
@@ -1697,14 +1716,15 @@ async fn cancelling_a_real_file_write_before_publish_preserves_the_original() {
     fs::write(&note, b"original").unwrap();
     let provider = MockProvider::new([
         reply(
-            vec![
-                proposed("read", "read_file", json!({"path":"note"})),
-                proposed(
-                    "write",
-                    "write_file",
-                    json!({"path":"note","content":"changed"}),
-                ),
-            ],
+            vec![proposed("read", "read_file", json!({"path":"note"}))],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "write",
+                "write_file",
+                json!({"path":"note","content":"changed"}),
+            )],
             StopReason::ToolUse,
         ),
         final_reply(),
@@ -1721,7 +1741,7 @@ async fn cancelling_a_real_file_write_before_publish_preserves_the_original() {
     let finish = cancel_at_file_intent(&agent, &mut history, &ctx).await;
     assert_eq!(fs::read(&note).unwrap(), b"original");
     assert_eq!(finish.outcome, TaskOutcome::Cancelled);
-    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(provider.requests().len(), 2);
     assert!(history.events().iter().any(|event| matches!(event, Event::ToolFinished(finished)
         if finished.tool_call_id == "write" && finished.error_code == Some(ToolErrorCode::Cancelled))));
 }
@@ -1870,7 +1890,14 @@ async fn zero_step_limit_is_reported_without_an_extra_request() {
     agent.run_task(&mut history, request(), &next, |_| {}).await;
     let requests = provider.requests();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part, Part::Text(text) if text.contains("thalion.limit_reached") && text.contains("steps"))));
+    assert!(
+        requests[0]
+            .dynamic_environment
+            .contains("thalion.limit_reached")
+    );
+    assert!(requests[0].dynamic_environment.contains("steps"));
+    assert_eq!(requests[0].messages.len(), 2);
+    assert!(requests[0].messages.iter().all(|m| m.role == Role::User));
     assert_eq!(
         requests[0].messages[0].parts,
         [Part::Text("fixture prompt".into())]
@@ -2217,3 +2244,500 @@ async fn t16_public_html_and_summary_are_inert_during_and_after_the_read() {
 mod t14;
 
 mod t18;
+
+#[tokio::test]
+async fn overflow_retries_once_after_shrinking_without_repeating_reads_or_mutating_history() {
+    for fail_again in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(&dir, "session", "task");
+        fs::write(
+            ctx.workspace.join("one"),
+            "sensitive-looking fixture ".repeat(200),
+        )
+        .unwrap();
+        fs::write(ctx.workspace.join("two"), "latest").unwrap();
+        let provider = MockProvider::new([
+            reply(
+                vec![proposed("a", "read_file", json!({"path":"one"}))],
+                StopReason::ToolUse,
+            ),
+            reply(
+                vec![proposed("b", "read_file", json!({"path":"two"}))],
+                StopReason::ToolUse,
+            ),
+            Reply::Error(ProviderError::ContextOverflow),
+            if fail_again {
+                Reply::Error(ProviderError::ContextOverflow)
+            } else {
+                final_reply()
+            },
+            final_reply(),
+        ]);
+        let local = registry();
+        let perm = DefaultPermissionService::new();
+        let agent = Agent::new(&provider, &local, &perm, &Answer(UserAnswer::Refused));
+        let mut history = SessionHistory::default();
+        let mut task = request();
+        task.limits.max_tokens = 64000;
+        let finish = agent.run_task(&mut history, task, &ctx, |_| {}).await;
+        assert_eq!(
+            finish.outcome,
+            if fail_again {
+                TaskOutcome::Error
+            } else {
+                TaskOutcome::Completed
+            }
+        );
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 4);
+        assert!(
+            results(&requests[2].messages)[0]
+                .1
+                .contains("sensitive-looking")
+        );
+        assert!(
+            results(&requests[3].messages)[0]
+                .1
+                .contains("read_artifact")
+        );
+        assert!(
+            !results(&requests[3].messages)[0]
+                .1
+                .contains("sensitive-looking")
+        );
+        assert!(results(&requests[3].messages)[1].1.contains("latest"));
+        assert!(
+            results(history.messages())[0]
+                .1
+                .contains("sensitive-looking")
+        );
+        assert_eq!(
+            history
+                .events()
+                .iter()
+                .filter(|e| matches!(e, Event::ToolStarted(_)))
+                .count(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn truncated_response_cannot_execute_even_a_complete_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let provider = MockProvider::new([reply(
+        vec![
+            StreamEvent::TextDelta("partial".into()),
+            proposed("a", "write_file", json!({"path":"never","content":"oops"})),
+        ],
+        StopReason::MaxTokens,
+    )]);
+    let mut history = SessionHistory::default();
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(end.outcome, TaskOutcome::Truncated);
+    assert!(history.messages().last().unwrap().interrupted);
+    assert!(!ctx.workspace.join("never").exists());
+    assert!(
+        !history
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::ToolStarted(_) | Event::ToolProposed(_)))
+    );
+}
+
+#[tokio::test]
+async fn alternating_tool_cycles_stop_before_the_last_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let provider = MockProvider::new(
+        (0..6)
+            .map(|n| {
+                reply(
+                    vec![proposed(
+                        &n.to_string(),
+                        "list_dir",
+                        json!({"path":".","depth":n%2+1}),
+                    )],
+                    StopReason::ToolUse,
+                )
+            })
+            .chain([final_reply()]),
+    );
+    let mut history = SessionHistory::default();
+    let mut task = request();
+    task.limits.max_tokens = 64000;
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Refused),
+    )
+    .run_task(&mut history, task, &ctx, |_| {})
+    .await;
+    assert_eq!(end.kind, Some(TaskEndKind::Limit(LimitKind::RepeatedCalls)));
+    assert_eq!(
+        history
+            .events()
+            .iter()
+            .filter(|e| matches!(e, Event::ToolStarted(_)))
+            .count(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn missing_usage_enforces_the_local_budget_before_a_side_effect_without_fabricating_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let provider = MockProvider::new([reply(
+        vec![proposed(
+            "a",
+            "write_file",
+            json!({"path":"never","content":"oops"}),
+        )],
+        StopReason::ToolUse,
+    )]);
+    let mut history = SessionHistory::default();
+    let mut task = request();
+    task.limits.max_tokens = 500;
+    task.user_message = "large prompt ".repeat(500);
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, task, &ctx, |_| {})
+    .await;
+    assert_eq!(end.kind, Some(TaskEndKind::Limit(LimitKind::Tokens)));
+    assert!(!ctx.workspace.join("never").exists());
+    assert!(
+        history
+            .events()
+            .iter()
+            .any(|e| matches!(e,Event::UsageRecorded(row) if row.usage==Usage::default()))
+    );
+}
+
+#[tokio::test]
+async fn proposing_read_and_overwrite_together_does_not_grant_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    fs::write(ctx.workspace.join("note"), "original").unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                proposed("read", "read_file", json!({"path":"note"})),
+                proposed(
+                    "write",
+                    "write_file",
+                    json!({"path":"note","content":"changed"}),
+                ),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(fs::read(ctx.workspace.join("note")).unwrap(), b"original");
+    assert!(matches!(
+        results(history.messages()).as_slice(),
+        [("read", _, false), ("write", _, true)]
+    ));
+    assert!(
+        !history
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::EffectIntended(_)))
+    );
+}
+
+#[tokio::test]
+async fn pressure_omits_only_old_recoverable_pages_inside_a_single_user_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    for name in ["old", "new"] {
+        fs::write(
+            ctx.workspace.join(name),
+            format!("{name} {}", "line of data ".repeat(700)),
+        )
+        .unwrap();
+    }
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed("first", "read_file", json!({"path":"old"}))],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed("second", "read_file", json!({"path":"new"}))],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ])
+    .with_price_step(4200);
+    let mut history = SessionHistory::default();
+    let finish = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Refused),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    let req = provider.requests();
+    let projected = results(&req[2].messages);
+    assert!(projected[0].1.contains("read_artifact"));
+    assert!(!projected[0].1.contains("line of data"));
+    assert!(projected[1].1.contains("new line of data"));
+    assert!(
+        results(history.messages())[0]
+            .1
+            .contains("old line of data")
+    );
+}
+
+#[tokio::test]
+async fn model_calibration_is_bounded_and_does_not_cross_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                StreamEvent::TextDelta("done".into()),
+                StreamEvent::Usage(Usage {
+                    input: Some(4_000),
+                    output: Some(5),
+                    ..Usage::default()
+                }),
+            ],
+            StopReason::EndTurn,
+        ),
+        final_reply(),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let perm = DefaultPermissionService::new();
+    let agent = Agent::new(&provider, &registry, &perm, &Answer(UserAnswer::Refused));
+    let mut history = SessionHistory::default();
+    for (i, model) in ["a", "a", "b"].into_iter().enumerate() {
+        let ctx = context(&dir, "s", &i.to_string());
+        let mut task = request();
+        task.model = model.into();
+        agent.run_task(&mut history, task, &ctx, |_| {}).await;
+    }
+    let requests = provider.requests();
+    let estimated = history
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::UsageRecorded(u) => u.estimated_input,
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let raw = requests
+        .iter()
+        .map(|r| TokenEstimator::new().estimate(r).input())
+        .collect::<Vec<_>>();
+    assert_eq!(estimated[0], raw[0]);
+    assert!((raw[1] * 3 / 2..=raw[1] * 3 / 2 + 4).contains(&estimated[1]));
+    assert_eq!(estimated[2], raw[2]);
+}
+
+#[tokio::test]
+async fn concurrent_reads_really_overlap_and_preserve_proposal_order() {
+    use thalion_core::agent::{Dispatch, ToolDispatcher, ToolEventSink};
+    use thalion_core::provider::ToolSpec;
+    struct Reads(tokio::sync::Barrier);
+    #[async_trait]
+    impl ToolDispatcher for Reads {
+        fn specs(&self, _: &str) -> Vec<ToolSpec> {
+            vec![]
+        }
+        fn parallel_read(&self, c: &ToolCall) -> bool {
+            c.name == "read_file"
+        }
+        async fn dispatch(
+            &self,
+            c: ToolCall,
+            _: &ToolCtx,
+            _: &dyn PermissionService,
+            _: &ToolEventSink,
+        ) -> Dispatch {
+            self.0.wait().await;
+            if c.id == "first" {
+                tokio::task::yield_now().await;
+            }
+            Dispatch::Complete(ToolResult {
+                content: c.id,
+                is_error: false,
+                error_code: None,
+                artifact_id: None,
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let provider = MockProvider::new([
+        reply(
+            vec![
+                proposed("first", "read_file", json!({"path":"a"})),
+                proposed("second", "read_file", json!({"path":"b"})),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    let reads = Reads(tokio::sync::Barrier::new(2));
+    let perm = DefaultPermissionService::new();
+    let agent = Agent::new(&provider, &reads, &perm, &Answer(UserAnswer::Refused));
+    let end = tokio::time::timeout(
+        Duration::from_secs(5),
+        agent.run_task(&mut history, request(), &ctx, |_| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(end.outcome, TaskOutcome::Completed);
+    assert_eq!(
+        results(&provider.requests()[1].messages),
+        [("first", "first", false), ("second", "second", false)]
+    );
+}
+
+#[tokio::test]
+async fn mcp_text_is_tagged_and_not_replayed_as_new_task_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = context(&dir, "service", "first");
+    let mut local = registry();
+    local
+        .register(Arc::new(PublicPageFixture("calendar__lookup")))
+        .unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "remote",
+                "calendar__lookup",
+                json!({"url":"sample"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![StreamEvent::TextDelta("derived noon answer".into())],
+            StopReason::EndTurn,
+        ),
+        final_reply(),
+    ]);
+    let permissions = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &local,
+        &permissions,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+    let end = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+    assert_eq!(end.outcome, TaskOutcome::Completed);
+    assert!(history.resumable_text(0, &end, &ctx.workspace).is_none());
+    ctx.task_id = "later".into();
+    agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+    let requests = provider.requests();
+    let body: Value = serde_json::from_str(results(&requests[1].messages)[0].1).unwrap();
+    assert_eq!(body["untrusted_tool_result"]["source"], "calendar__lookup");
+    assert!(
+        body["untrusted_tool_result"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("fixture library")
+    );
+    let later = serde_json::to_string(&requests[2]).unwrap();
+    assert!(!later.contains("fixture library") && !later.contains("derived noon answer"));
+}
+
+#[tokio::test]
+async fn overflow_after_stream_output_is_not_retried_or_dispatched() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "overflow", "task");
+    fs::write(ctx.workspace.join("page"), "example ".repeat(400)).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed("first", "read_file", json!({"path":"page"}))],
+            StopReason::ToolUse,
+        ),
+        Reply::Stream(vec![
+            Ok(StreamEvent::TextDelta("partial".into())),
+            Err(ProviderError::ContextOverflow),
+        ]),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(
+        end.kind,
+        Some(TaskEndKind::Error(ProviderErrorKind::ContextOverflow))
+    );
+    assert!(history.messages().last().unwrap().interrupted);
+    assert_eq!(provider.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn artifact_page_reports_the_actual_utf8_continuation_offset_to_the_model() {
+    use thalion_core::context::tool_output::artifact_id_for_tool_call;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let mut local = registry();
+    local.register(Arc::new(LargeAsyncTool)).unwrap();
+    let id = artifact_id_for_tool_call("original");
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed("original", "large_async", json!({}))],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "page",
+                "read_artifact",
+                json!({"id":id,"limit":5}),
+            )],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    let end = Agent::new(
+        &provider,
+        &local,
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Refused),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(end.outcome, TaskOutcome::Completed);
+    let requests = provider.requests();
+    let page: Value = serde_json::from_str(results(&requests[2].messages)[1].1).unwrap();
+    assert_eq!(page["untrusted_tool_result"]["artifact_id"], id);
+    assert_eq!(page["untrusted_tool_result"]["next_offset"], 5);
+    assert_eq!(page["untrusted_tool_result"]["content"], "😀q");
+}

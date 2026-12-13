@@ -24,6 +24,7 @@ use crate::app;
 
 mod compression;
 mod jobs;
+pub(crate) mod live;
 mod memory;
 mod reference;
 mod search;
@@ -881,7 +882,16 @@ fn scripted_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
         "r02-stop-after-one-step" => "",
         _ => "任务已按要求处理。",
     };
-    let mut replies = vec![tool_reply(calls)];
+    // A model may only propose an edit after receiving its read page.
+    let mut replies = if calls.first().is_some_and(|c| c.name == "read_file")
+        && calls.iter().any(|c| c.name == "edit_file")
+    {
+        let mut edits = calls;
+        let reads = edits.remove(0);
+        vec![tool_reply(vec![reads]), tool_reply(edits)]
+    } else {
+        vec![tool_reply(calls)]
+    };
     if !final_text.is_empty() {
         replies.push(text_reply(final_text));
     }

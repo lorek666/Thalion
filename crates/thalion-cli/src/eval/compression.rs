@@ -41,7 +41,9 @@ pub(super) async fn prime(
         permissions,
         &EvalApprover(UserAnswer::Refused),
     );
-    let earlier = "Older synthetic filing context for this local test only. ".repeat(1_150);
+    // Seed requests pay the same 8k input budget even without provider usage.
+    // The measured task still has to produce its own verified compacted event.
+    let earlier = "Older synthetic filing context for this local test only. ".repeat(450);
     for prompt in [
         earlier,
         "Keep the original limits.".into(),

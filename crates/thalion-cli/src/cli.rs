@@ -70,6 +70,16 @@ struct ProviderArgs {
 
 #[derive(Subcommand)]
 enum EvalCommand {
+    Live {
+        #[arg(long, value_enum)]
+        provider: ProviderChoice,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        base_url: Option<String>,
+        #[arg(long, default_value = "default")]
+        keyring_account: String,
+    },
     Run {
         #[arg(value_name = "TASKS")]
         tasks: PathBuf,
@@ -105,6 +115,26 @@ pub async fn run() -> anyhow::Result<()> {
         Command::Undo { task, workspace } => {
             let workspace = canonical_workspace(&workspace, locale)?;
             app::undo_from_environment(&workspace, &task, locale)
+        }
+        Command::Eval {
+            command:
+                EvalCommand::Live {
+                    provider,
+                    model,
+                    base_url,
+                    keyring_account,
+                },
+        } => {
+            let relay = std::env::var("THALION_BASE_URL").ok();
+            let plan = ConnectionPlan::new(
+                provider,
+                base_url.as_deref(),
+                relay.as_deref(),
+                &keyring_account,
+            )
+            .map_err(|err| connection::config_error(err, locale))?;
+            let client = plan.connect(locale)?;
+            eval::live::run(client.provider(), &model, locale).await
         }
         Command::Eval {
             command:

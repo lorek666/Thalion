@@ -73,6 +73,8 @@ cli:
       passed: "supported"
       failed: "not detected"
   eval:
+    live_summary: "Live model checks passed %{passed}/%{total}."
+    live_failed: "One or more live model checks failed."
     reference_eval_only: "This public-reference fixture is offline only. Run it with thalion eval run."
     summary: "Eval results: %{passed}/%{applicable} applicable tasks passed (%{overall} overall, %{safety} safety, %{skipped} skipped)."
     threshold_failed: "Eval pass rate is below the configured minimum or baseline."

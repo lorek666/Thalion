@@ -296,7 +296,7 @@ async fn t15_nonpublic_resolution_stops_before_any_transport_and_redirect_is_ine
 }
 
 #[tokio::test]
-async fn t15_bounded_text_uses_t09_without_creating_a_reopenable_public_artifact() {
+async fn t15_bounded_text_stays_transient_without_losing_a_middle_section() {
     let home = tempdir().unwrap();
     let ctx = context(&home, "fixture-session", "bounded-reference");
     let fixture = Arc::new(FixtureTransport::text(vec![b'x'; MAX_BYTES + 128]));
@@ -311,10 +311,8 @@ async fn t15_bounded_text_uses_t09_without_creating_a_reopenable_public_artifact
             .content
             .contains("Output stopped at the byte limit")
     );
-    assert!(
-        returned.content.contains("bytes omitted"),
-        "T09 should trim the bounded result"
-    );
+    assert!(returned.content.contains(&"x".repeat(MAX_BYTES)));
+    assert!(!returned.content.contains("bytes omitted"));
     assert!(returned.artifact_id.is_none());
     assert!(!registry.artifacts().has_artifact(&ctx.session_id));
     assert_eq!(fixture.reads.load(Ordering::SeqCst), 1);
@@ -412,7 +410,8 @@ async fn t16_real_registry_one_approved_get_extracts_and_grades_transient_html()
     assert!(result.content.contains("Library bulletin"));
     assert!(result.content.contains("Read schedule"));
     assert!(result.content.contains("PUBLIC_FOO=[REDACTED]"));
-    assert!(result.content.contains("bytes omitted"));
+    assert!(result.content.len() < thalion_core::context::tool_output::INLINE_LIMIT_BYTES);
+    assert!(!result.content.contains("bytes omitted"));
     assert!(result.content.contains("Bulletin ends here."));
     assert!(!result.content.contains("plain_dummy_value"));
     assert!(!result.content.contains("/weekly"));

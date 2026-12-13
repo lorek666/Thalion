@@ -642,6 +642,7 @@ async fn wiremock_places_cache_breakpoints_and_keeps_the_prefix_stable() {
             interrupted: false,
         },
     ];
+    first.dynamic_environment = "live tail".into();
     let mut second = first.clone();
     second.messages.push(Message {
         role: Role::Assistant,
@@ -688,11 +689,17 @@ async fn wiremock_places_cache_breakpoints_and_keeps_the_prefix_stable() {
     assert!(first_body["tools"][0].get("cache_control").is_none());
     assert_eq!(first_body["tools"][1]["cache_control"]["type"], "ephemeral");
     assert_eq!(
-        first_body["messages"][1]["content"][0]["cache_control"]["type"],
+        first_body["messages"][2]["content"][0]["cache_control"]["type"],
         "ephemeral"
     );
     assert!(
-        first_body["messages"][2]["content"][0]
+        first_body["messages"][1]["content"][0]
+            .get("cache_control")
+            .is_none()
+    );
+    assert_eq!(first_body["messages"][2]["content"][1]["text"], "live tail");
+    assert!(
+        first_body["messages"][2]["content"][1]
             .get("cache_control")
             .is_none()
     );
@@ -701,7 +708,7 @@ async fn wiremock_places_cache_breakpoints_and_keeps_the_prefix_stable() {
     assert!(first_body.get("prompt_cache_key").is_none());
     assert_eq!(count_cache_control(&second_body), 3);
     assert_eq!(
-        second_body["messages"][3]["content"][0]["cache_control"]["type"],
+        second_body["messages"][4]["content"][0]["cache_control"]["type"],
         "ephemeral"
     );
     assert_cache_prefix_stable(&first, &second);

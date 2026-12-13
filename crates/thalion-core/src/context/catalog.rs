@@ -82,6 +82,33 @@ impl Catalog {
         self.searchable
     }
 
+    /// Preserve recently discovered schemas when a search narrows or returns
+    /// no hits. Give new matches priority and never exceed the original cap.
+    pub(crate) fn select_recent(&self, queries: &[String]) -> Vec<ToolSpec> {
+        let mut tools = self.select(queries.first().map(String::as_str)).tools;
+        if self.searchable && queries.len() > 1 {
+            let estimator = TokenEstimator::new();
+            let mut used = tools
+                .iter()
+                .map(|s| estimator.tool_schema_tokens(s))
+                .sum::<u64>();
+            for query in &queries[1..] {
+                for spec in self.select(Some(query)).tools {
+                    if tools.iter().any(|known| known.name == spec.name) {
+                        continue;
+                    }
+                    let cost = estimator.tool_schema_tokens(&spec);
+                    if used + cost <= MAX_SCHEMA_TOKENS {
+                        tools.push(spec);
+                        used += cost;
+                    }
+                }
+            }
+            tools.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        tools
+    }
+
     /// Select whole schemas, prioritizing an exact name over keyword matches.
     pub fn select(&self, query: Option<&str>) -> Selection {
         if !self.searchable {

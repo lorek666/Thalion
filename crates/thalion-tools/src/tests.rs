@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use thalion_core::context::tool_output::{ArtifactReadError, ArtifactStore};
+use thalion_core::context::tool_output::{ArtifactReadError, ArtifactStore, INLINE_LIMIT_BYTES};
 use thalion_core::permission::{
     CallOrigin, Decision, DefaultPermissionService, DenyReason, PermissionService, UserAnswer,
     normalize_path,
@@ -280,7 +280,7 @@ impl Tool for LargeAsyncTool {
 
     async fn run(&self, _: Value, _: &ToolCtx) -> ToolResult {
         ToolResult {
-            content: "q".repeat(70_000),
+            content: format!("😀{}", "q".repeat(99_996)),
             is_error: false,
             error_code: None,
             artifact_id: None,
@@ -453,8 +453,136 @@ async fn small_read_returns_line_numbers_and_records_only_its_task_snapshot() {
     assert!(ctx.ledger.get("task-2", &path).is_none());
 }
 
+#[tokio::test]
+async fn five_kilobyte_chinese_file_is_returned_without_losing_its_middle() {
+    let workspace = tempfile::tempdir().unwrap();
+    let document = format!(
+        "开始{}中间关键内容{}结尾",
+        "中文段落。".repeat(150),
+        "校验文字。".repeat(150)
+    );
+    assert!(document.len() > 4_096 && document.len() < 8_192);
+    fs::write(workspace.path().join("chinese.txt"), document.as_bytes()).unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+    let read = result(
+        registry()
+            .invoke(
+                call("read-chinese", "read_file", json!({"path": "chinese.txt"})),
+                &ctx,
+                &DefaultPermissionService::new(),
+            )
+            .await,
+    );
+
+    assert!(!read.is_error);
+    assert!(read.content.contains("中间关键内容"));
+    assert!(read.content.contains("校验文字。"));
+    assert!(read.artifact_id.is_some());
+    assert!(
+        ctx.ledger
+            .is_fully_read("task-1", &ctx.workspace.join("chinese.txt"))
+    );
+}
+
+#[tokio::test]
+async fn partial_read_only_authorizes_edits_to_text_that_was_shown() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("notes.txt");
+    fs::write(&path, "first\nsecond\nthird\nfourth\n").unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+    let permissions = DefaultPermissionService::new();
+    let registry = registry();
+    let read = result(
+        registry
+            .invoke(
+                call(
+                    "partial-read",
+                    "read_file",
+                    json!({"path": "notes.txt", "offset": 2, "limit": 1}),
+                ),
+                &ctx,
+                &permissions,
+            )
+            .await,
+    );
+    assert!(read.content.contains("second"));
+    assert!(!ctx.ledger.is_fully_read("task-1", &path));
+
+    let blind_edit = result(
+        invoke_approved(
+            &registry,
+            call(
+                "blind-edit",
+                "edit_file",
+                json!({"path": "notes.txt", "old_string": "fourth", "new_string": "changed"}),
+            ),
+            &ctx,
+            &permissions,
+        )
+        .await,
+    );
+    assert!(blind_edit.is_error);
+    assert_eq!(blind_edit.error_code, Some(ToolErrorCode::Conflict));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "first\nsecond\nthird\nfourth\n"
+    );
+
+    let visible_edit = result(
+        invoke_approved(
+            &registry,
+            call(
+                "visible-edit",
+                "edit_file",
+                json!({"path": "notes.txt", "old_string": "second", "new_string": "updated"}),
+            ),
+            &ctx,
+            &permissions,
+        )
+        .await,
+    );
+    assert!(!visible_edit.is_error);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "first\nupdated\nthird\nfourth\n"
+    );
+    assert!(!ctx.ledger.is_fully_read("task-1", &path));
+}
+
+#[tokio::test]
+async fn default_read_page_stops_at_a_safe_byte_boundary_and_reports_next_line() {
+    let workspace = tempfile::tempdir().unwrap();
+    let content = (0..400)
+        .map(|line| format!("line-{line:04}-{}", "x".repeat(100)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let path = workspace.path().join("many-lines.txt");
+    fs::write(&path, content).unwrap();
+    let ctx = context(&workspace, "session-1", "task-1");
+    let path = ctx.workspace.join("many-lines.txt");
+    let read = result(
+        registry()
+            .invoke(
+                call(
+                    "bounded-read",
+                    "read_file",
+                    json!({"path": "many-lines.txt"}),
+                ),
+                &ctx,
+                &DefaultPermissionService::new(),
+            )
+            .await,
+    );
+
+    assert!(read.content.len() <= 12 * 1024);
+    assert!(read.content.contains("Continue with offset"));
+    assert!(ctx.ledger.covers("task-1", &path, 0..9));
+    assert!(!ctx.ledger.covers("task-1", &path, 44289..44298));
+    assert!(!ctx.ledger.is_fully_read("task-1", &path));
+}
+
 #[test]
-fn tool_results_follow_byte_thresholds_and_keep_only_head_and_tail() {
+fn tool_results_preserve_medium_output_and_archive_larger_results() {
     let artifacts = ArtifactStore::default();
     let small = "a".repeat(1_999);
     assert_eq!(
@@ -466,29 +594,33 @@ fn tool_results_follow_byte_thresholds_and_keep_only_head_and_tail() {
         "a".repeat(2_047)
     );
     let at_small_limit =
-        crate::registry::grade_content("session-1", &"a".repeat(2_048), &artifacts);
-    assert!(at_small_limit.content.contains("0 bytes omitted"));
+        crate::registry::grade_content("session-1", &"a".repeat(INLINE_LIMIT_BYTES), &artifacts);
+    assert_eq!(at_small_limit.content, "a".repeat(INLINE_LIMIT_BYTES));
+    assert!(at_small_limit.artifact_id.is_some());
 
     let medium = "b".repeat(4_096);
-    let trimmed = crate::registry::grade_content("session-1", &medium, &artifacts);
-    assert!(trimmed.content.starts_with(&"b".repeat(1_024)));
-    assert!(trimmed.content.ends_with(&"b".repeat(1_024)));
-    assert!(trimmed.content.contains("2048 bytes omitted"));
-    assert!(trimmed.artifact_id.is_none());
+    let preserved = crate::registry::grade_content("session-1", &medium, &artifacts);
+    assert_eq!(preserved.content, medium);
+    assert!(preserved.artifact_id.is_some());
 
-    let large = "c".repeat(65_537);
+    let large = "c".repeat(INLINE_LIMIT_BYTES + 1);
     let artifact = crate::registry::grade_content("session-1", &large, &artifacts);
     let id = artifact.artifact_id.unwrap();
-    assert!(artifact.content.contains("65537 bytes"));
+    assert!(
+        artifact
+            .content
+            .contains(&format!("{} bytes", INLINE_LIMIT_BYTES + 1))
+    );
     assert_eq!(artifacts.read("session-1", &id, 0, 3).unwrap(), b"ccc");
     assert!(artifacts.read("session-2", &id, 0, 3).is_err());
-    let at_artifact_limit =
-        crate::registry::grade_content("session-1", &"d".repeat(65_536), &artifacts);
-    assert!(at_artifact_limit.artifact_id.is_none());
+    let exact_inline_limit =
+        crate::registry::grade_content("session-1", &"d".repeat(INLINE_LIMIT_BYTES), &artifacts);
+    assert_eq!(exact_inline_limit.content, "d".repeat(INLINE_LIMIT_BYTES));
+    assert!(exact_inline_limit.artifact_id.is_some());
 }
 
 #[tokio::test]
-async fn large_file_result_can_be_read_only_by_its_session() {
+async fn long_file_line_is_paged_inline_and_partial_read_does_not_authorize_overwrite() {
     let workspace = tempfile::tempdir().unwrap();
     fs::write(workspace.path().join("large.txt"), vec![b'x'; 70_000]).unwrap();
     let registry = registry();
@@ -502,40 +634,14 @@ async fn large_file_result_can_be_read_only_by_its_session() {
             )
             .await,
     );
-    let artifact_id = read.artifact_id.unwrap();
+    assert!(!read.is_error);
+    assert!(read.artifact_id.is_some());
+    assert!(read.content.len() <= 12 * 1024);
+    assert!(read.content.contains("column_offset"));
     assert!(
-        registry
-            .schemas("session-1")
-            .iter()
-            .any(|schema| schema.name == "read_artifact")
+        !ctx.ledger
+            .is_fully_read("task-1", &ctx.workspace.join("large.txt"))
     );
-
-    let artifact = result(
-        registry
-            .invoke(
-                call(
-                    "artifact",
-                    "read_artifact",
-                    json!({"id": artifact_id, "offset": 0, "limit": 8}),
-                ),
-                &ctx,
-                &DefaultPermissionService::new(),
-            )
-            .await,
-    );
-    assert_eq!(artifact.content, "     1\tx");
-
-    let other_session = context(&workspace, "session-2", "task-2");
-    let denied = result(
-        registry
-            .invoke(
-                call("cross-session", "read_artifact", json!({"id": artifact_id})),
-                &other_session,
-                &DefaultPermissionService::new(),
-            )
-            .await,
-    );
-    assert_eq!(denied.error_code, Some(ToolErrorCode::NotFound));
 }
 
 #[tokio::test]
@@ -579,16 +685,16 @@ async fn all_tool_execution_paths_use_the_core_grading_rules() {
 async fn artifacts_survive_registry_restart_and_are_session_scoped() {
     let workspace = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
-    fs::write(workspace.path().join("large.txt"), vec![b'x'; 70_000]).unwrap();
     let ctx = context(&workspace, "session-1", "task-1");
     let permissions = DefaultPermissionService::new();
 
     let mut first = ToolRegistry::at(home.path());
     register_file_tools(&mut first).unwrap();
+    first.register(Arc::new(LargeAsyncTool)).unwrap();
     let stored = result(
         first
             .invoke(
-                call("read-large", "read_file", json!({"path": "large.txt"})),
+                call("read-large", "large_async", json!({})),
                 &ctx,
                 &permissions,
             )
@@ -599,6 +705,7 @@ async fn artifacts_survive_registry_restart_and_are_session_scoped() {
 
     let mut second = ToolRegistry::at(home.path());
     register_file_tools(&mut second).unwrap();
+    second.register(Arc::new(LargeAsyncTool)).unwrap();
     assert!(
         second
             .schemas("session-1")
@@ -624,7 +731,7 @@ async fn artifacts_survive_registry_restart_and_are_session_scoped() {
             )
             .await,
     );
-    assert_eq!(page.content, "     1\tx");
+    assert_eq!(page.content, format!("😀{}", "q".repeat(4)));
 
     let other_session = context(&workspace, "session-2", "task-2");
     let denied = result(
@@ -732,22 +839,18 @@ async fn concurrent_registries_keep_their_own_invocation_identity() {
 #[tokio::test]
 async fn artifact_reader_returns_complete_default_and_maximum_pages() {
     let workspace = tempfile::tempdir().unwrap();
-    let document = "0123456789".repeat(9000);
-    fs::write(workspace.path().join("page.txt"), &document).unwrap();
-    let registry = registry();
+    let document = format!("😀{}", "q".repeat(99_996));
+    let mut registry = registry();
+    registry.register(Arc::new(LargeAsyncTool)).unwrap();
     let ctx = context(&workspace, "session", "task");
     let permissions = DefaultPermissionService::new();
     let stored = result(
         registry
-            .invoke(
-                call("read", "read_file", json!({"path":"page.txt"})),
-                &ctx,
-                &permissions,
-            )
+            .invoke(call("read", "large_async", json!({})), &ctx, &permissions)
             .await,
     );
     let id = stored.artifact_id.unwrap();
-    let formatted = format!("     1\t{document}\n\n1 lines total");
+    let formatted = document;
     let page = result(
         registry
             .invoke(
@@ -777,7 +880,11 @@ async fn artifact_reader_returns_complete_default_and_maximum_pages() {
     let last = result(
         registry
             .invoke(
-                call("third", "read_artifact", json!({"id":id,"offset":81_920})),
+                call(
+                    "third",
+                    "read_artifact",
+                    json!({"id":id,"offset":81_920,"limit":65_536}),
+                ),
                 &ctx,
                 &permissions,
             )
@@ -1034,18 +1141,14 @@ fn artifact_page_rejects_offset_inside_utf8_character() {
 #[tokio::test]
 async fn read_artifact_reports_an_invalid_utf8_offset_as_invalid_arguments() {
     let workspace = tempfile::tempdir().unwrap();
-    fs::write(
-        workspace.path().join("large.txt"),
-        format!("😀{}", "a".repeat(70_000)),
-    )
-    .unwrap();
     let ctx = context(&workspace, "session-1", "task-1");
-    let registry = registry();
+    let mut registry = registry();
+    registry.register(Arc::new(LargeAsyncTool)).unwrap();
 
     let source = result(
         registry
             .invoke(
-                call("large-file", "read_file", json!({"path": "large.txt"})),
+                call("large-file", "large_async", json!({})),
                 &ctx,
                 &DefaultPermissionService::new(),
             )
@@ -1058,7 +1161,7 @@ async fn read_artifact_reports_an_invalid_utf8_offset_as_invalid_arguments() {
                 call(
                     "invalid-artifact-offset",
                     "read_artifact",
-                    json!({"id": artifact_id.clone(), "offset": 8, "limit": 8}),
+                    json!({"id": artifact_id.clone(), "offset": 2, "limit": 8}),
                 ),
                 &ctx,
                 &DefaultPermissionService::new(),
@@ -1071,7 +1174,7 @@ async fn read_artifact_reports_an_invalid_utf8_offset_as_invalid_arguments() {
         invalid_offset.error_code,
         Some(ToolErrorCode::InvalidArguments)
     );
-    assert!(invalid_offset.content.contains("byte offset is 11"));
+    assert!(invalid_offset.content.contains("byte offset is 4"));
 
     let too_small_limit = result(
         registry
@@ -1079,7 +1182,7 @@ async fn read_artifact_reports_an_invalid_utf8_offset_as_invalid_arguments() {
                 call(
                     "small-artifact-limit",
                     "read_artifact",
-                    json!({"id": artifact_id, "offset": 7, "limit": 1}),
+                    json!({"id": artifact_id, "offset": 0, "limit": 1}),
                 ),
                 &ctx,
                 &DefaultPermissionService::new(),
@@ -1437,6 +1540,10 @@ async fn large_file_can_be_read_in_requested_line_segments_and_is_fully_hashed()
 
     assert!(!read.is_error);
     assert_eq!(read.content, "     1\tfirst\n\n3 lines total");
+    assert!(
+        !ctx.ledger
+            .is_fully_read("task-1", &ctx.workspace.join("paged.txt"))
+    );
     let snapshot = ctx
         .ledger
         .get("task-1", &ctx.workspace.join("paged.txt"))
@@ -1789,3 +1896,186 @@ async fn symlink_write_uses_the_real_target_for_authorization_and_persistence() 
 mod checkpoints;
 
 mod agent;
+
+#[tokio::test]
+async fn visible_pages_accumulate_only_for_one_version_and_allow_full_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "pages", "task");
+    let registry = registry();
+    let perm = DefaultPermissionService::new();
+    let path = ctx.workspace.join("notes");
+    fs::write(&path, "one\nunseen\nthree\n").unwrap();
+    for (id, line) in [("a", 1), ("b", 3), ("c", 2)] {
+        let page = result(
+            registry
+                .invoke(
+                    call(
+                        id,
+                        "read_file",
+                        json!({"path":"notes","offset":line,"limit":1}),
+                    ),
+                    &ctx,
+                    &perm,
+                )
+                .await,
+        );
+        assert!(!page.is_error);
+        let write = result(
+            invoke_approved(
+                &registry,
+                call(
+                    &format!("{id}-write"),
+                    "write_file",
+                    json!({"path":"notes","content":"new"}),
+                ),
+                &ctx,
+                &perm,
+            )
+            .await,
+        );
+        if line != 2 {
+            assert_eq!(write.error_code, Some(ToolErrorCode::Conflict));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "one\nunseen\nthree\n");
+        } else {
+            assert!(!write.is_error);
+        }
+    }
+    fs::write(&path, "first\nsecond").unwrap();
+    result(
+        registry
+            .invoke(
+                call("d", "read_file", json!({"path":"notes","limit":1})),
+                &ctx,
+                &perm,
+            )
+            .await,
+    );
+    assert!(!ctx.ledger.is_fully_read(&ctx.task_id, &path));
+}
+
+#[tokio::test]
+async fn organizer_can_page_past_five_hundred_without_an_artifact_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "folder", "task");
+    let mut registry = ToolRegistry::new();
+    crate::register_organizer_tools(&mut registry).unwrap();
+    for i in 0..513 {
+        fs::write(ctx.workspace.join(format!("{i:03}")), "").unwrap();
+    }
+    let perm = DefaultPermissionService::new();
+    for (idx, offset) in [0, 500].into_iter().enumerate() {
+        let page = result(
+            registry
+                .invoke(
+                    call(
+                        &idx.to_string(),
+                        "list_dir",
+                        json!({"path":".","offset":offset}),
+                    ),
+                    &ctx,
+                    &perm,
+                )
+                .await,
+        );
+        assert!(!page.is_error);
+        assert!(page.artifact_id.is_none());
+        assert!(
+            page.content
+                .contains(if idx == 0 { "offset 500" } else { "512 [file]" })
+        );
+    }
+}
+
+#[tokio::test]
+async fn edits_of_visible_ranges_preserve_unseen_mixed_line_endings() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "visible", "task");
+    let path = ctx.workspace.join("mixed.txt");
+    fs::write(&path, b"\xef\xbb\xbfstart\r\nmiddle\nend\r\n").unwrap();
+    let registry = registry();
+    let perm = DefaultPermissionService::new();
+    result(
+        registry
+            .invoke(
+                call("a", "read_file", json!({"path":"mixed.txt","limit":1})),
+                &ctx,
+                &perm,
+            )
+            .await,
+    );
+    let edit = result(
+        invoke_approved(
+            &registry,
+            call(
+                "b",
+                "edit_file",
+                json!({"path":"mixed.txt","old_string":"start","new_string":"begin"}),
+            ),
+            &ctx,
+            &perm,
+        )
+        .await,
+    );
+    assert!(!edit.is_error);
+    assert_eq!(
+        fs::read(path).unwrap(),
+        b"\xef\xbb\xbfbegin\r\nmiddle\nend\r\n"
+    );
+}
+
+#[tokio::test]
+async fn long_unicode_line_reassembles_without_gaps_and_changed_artifact_cannot_grant_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "long", "task");
+    let path = ctx.workspace.join("long");
+    let body = "测试😀".repeat(2800);
+    fs::write(&path, &body).unwrap();
+    let local = registry();
+    let perm = DefaultPermissionService::new();
+    let mut assembled = String::new();
+    for i in 0..3 {
+        let page = result(
+            local
+                .invoke(
+                    call(
+                        &i.to_string(),
+                        "read_file",
+                        json!({"path":"long","column_offset":assembled.chars().count()+1}),
+                    ),
+                    &ctx,
+                    &perm,
+                )
+                .await,
+        );
+        assert!(!page.is_error);
+        let fragment = page
+            .content
+            .lines()
+            .next()
+            .unwrap()
+            .split_once('\t')
+            .unwrap()
+            .1;
+        assembled.push_str(fragment);
+        if i < 2 {
+            assert!(page.content.contains(&format!(
+                "column_offset: {}.",
+                assembled.chars().count() + 1
+            )));
+        }
+        assert_eq!(ctx.ledger.is_fully_read(&ctx.task_id, &path), i == 2);
+    }
+    assert_eq!(assembled, body);
+    let next = ToolCtx {
+        task_id: "other".into(),
+        ..ctx.clone()
+    };
+    fs::write(&path, "changed ".repeat(600)).unwrap();
+    let collision = result(
+        local
+            .invoke(call("0", "read_file", json!({"path":"long"})), &next, &perm)
+            .await,
+    );
+    assert_eq!(collision.error_code, Some(ToolErrorCode::IoError));
+    assert!(next.ledger.get("other", &path).is_none());
+}

@@ -112,7 +112,7 @@ pub enum LimitKind {
     Steps,
     Duration,
     Tokens,
-    /// The same call, with identical arguments, three times in a row.
+    /// The same short cycle of calls and arguments three times in a row.
     RepeatedCalls,
     /// Three consecutive compactions still left the context over its threshold.
     CompactionExhausted,

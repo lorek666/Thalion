@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use time::OffsetDateTime;
@@ -17,8 +18,14 @@ pub struct SessionHistory {
     journal: Arc<Mutex<Journal>>,
     pub(super) telemetry: TaskTelemetry,
     public_outputs: Vec<usize>,
+    // First external service result in each affected task.
+    service_outputs: Vec<usize>,
     restored: bool,
     pub(super) active_window: Option<ActiveWindow>,
+    artifact_refs: HashMap<usize, String>,
+    pub(super) omit_before: usize,
+    pub(super) calibration: Option<(String, String, u64)>,
+    pending_limit_notice: Option<String>,
 }
 
 /// The summary replaces an older prefix only in the request projection. Its
@@ -99,6 +106,10 @@ impl SessionHistory {
     ) -> Option<[NewMessage; 2]> {
         if finish.outcome != TaskOutcome::Completed
             || self
+                .service_outputs
+                .last()
+                .is_some_and(|index| *index >= start)
+            || self
                 .public_outputs
                 .last()
                 .is_some_and(|index| *index >= start)
@@ -169,6 +180,55 @@ impl SessionHistory {
         self.messages.push(message);
     }
 
+    pub(super) fn mark_service_result(&mut self, task_start: usize) {
+        if self
+            .service_outputs
+            .last()
+            .is_none_or(|index| *index < task_start)
+        {
+            self.service_outputs.push(self.messages.len());
+        }
+    }
+
+    pub(super) fn push_tool_observation(
+        &mut self,
+        message: Message,
+        artifact_id: Option<String>,
+        public_data: bool,
+    ) {
+        let index = self.messages.len();
+        if let Some(artifact_id) = artifact_id {
+            self.artifact_refs.insert(index, artifact_id);
+        }
+        self.push_observation(message, public_data);
+    }
+
+    /// Omit only results we can recover, and keep the latest exchange intact by default.
+    pub(super) fn shrink(&mut self, include_latest: bool) -> bool {
+        let from = self.omit_before.max(self.window_start());
+        let end = if include_latest {
+            self.messages.len()
+        } else {
+            self.messages
+                .iter()
+                .rposition(|m| m.role == Role::Assistant)
+                .unwrap_or(0)
+        };
+        if end <= from {
+            return false;
+        }
+        self.omit_before = end;
+        true
+    }
+
+    pub(super) fn set_pending_limit_notice(&mut self, notice: String) {
+        self.pending_limit_notice = Some(notice);
+    }
+
+    pub(super) fn take_pending_limit_notice(&mut self) -> Option<String> {
+        self.pending_limit_notice.take()
+    }
+
     pub(super) fn messages_for_request(
         &self,
         task_start: usize,
@@ -178,13 +238,14 @@ impl SessionHistory {
             self.active_window.as_ref(),
             task_start,
             allow_current_public.then_some(task_start),
+            true,
         )
     }
 
     /// A reusable window never receives webpage observations or derived
     /// answers, including ones created in the currently running task.
     pub(super) fn messages_for_compaction(&self, task_start: usize) -> RequestProjection {
-        self.project(self.active_window.as_ref(), task_start, None)
+        self.project(self.active_window.as_ref(), task_start, None, false)
     }
 
     pub(super) fn projected_window(
@@ -192,7 +253,7 @@ impl SessionHistory {
         window: &ActiveWindow,
         task_start: usize,
     ) -> RequestProjection {
-        self.project(Some(window), task_start, None)
+        self.project(Some(window), task_start, None, false)
     }
 
     pub(super) fn window_id(&self) -> Option<&ContextWindowId> {
@@ -218,6 +279,7 @@ impl SessionHistory {
         window: Option<&ActiveWindow>,
         task_start: usize,
         allow_public_from: Option<usize>,
+        foreground: bool,
     ) -> RequestProjection {
         let start = window.map_or(0, |active| active.retained_from);
         let mut messages = self.messages[start..].to_vec();
@@ -231,6 +293,70 @@ impl SessionHistory {
             for part in &mut messages[index - start].parts {
                 if let Part::Text(text) | Part::ToolResult { content: text, .. } = part {
                     *text = "Earlier untrusted public reference omitted.".into();
+                }
+            }
+        }
+        let mut tool_names = HashMap::new();
+        let mut omit_service = false;
+        for (offset, message) in messages.iter_mut().enumerate() {
+            let index = start + offset;
+            if message.role == Role::User {
+                omit_service = false;
+            } else if (!foreground || index < task_start)
+                && self.service_outputs.binary_search(&index).is_ok()
+            {
+                omit_service = true;
+            }
+            for part in &mut message.parts {
+                if omit_service
+                    && let Part::Text(text) | Part::ToolResult { content: text, .. } = part
+                {
+                    *text = "Earlier untrusted service data omitted.".into();
+                    continue;
+                }
+                match part {
+                    Part::ToolCall(call) => {
+                        let offset = (call.name == "read_artifact")
+                            .then(|| call.args["offset"].as_u64().unwrap_or(0));
+                        tool_names.insert(call.id.clone(), (call.name.clone(), offset));
+                    }
+                    Part::ToolResult {
+                        tool_call_id,
+                        content,
+                        is_error,
+                    } => {
+                        let (source, page_start) =
+                            tool_names.remove(tool_call_id).unwrap_or_default();
+                        let artifact = self.artifact_refs.get(&index);
+                        let omitted = index < self.omit_before && !*is_error && content.len() > 256;
+                        if omitted {
+                            if artifact.is_some() {
+                                *content = "Earlier output omitted. Use read_artifact with artifact_id and byte offsets to recover the data.".into();
+                            } else if matches!(
+                                source.as_str(),
+                                "read_file" | "list_dir" | "read_artifact"
+                            ) {
+                                *content = "Earlier output omitted. Repeat the read with the original arguments if needed.".into();
+                            }
+                        }
+                        if source.contains("__") || artifact.is_some() {
+                            let mut data = serde_json::json!({
+                                "source":source,"artifact_id":artifact,"content":content
+                            });
+                            if let Some(begin) = page_start
+                                && !omitted
+                            {
+                                data["next_offset"] = if content.is_empty() {
+                                    serde_json::Value::Null
+                                } else {
+                                    begin.saturating_add(content.len() as u64).into()
+                                };
+                            }
+                            *content =
+                                serde_json::json!({"untrusted_tool_result":data}).to_string();
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
