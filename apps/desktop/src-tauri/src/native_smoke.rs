@@ -300,7 +300,11 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let receipt = Arc::clone(&passed);
     let (builder, folder) = if matches!(
         phase.as_str(),
-        "organizer-en" | "organizer-zh" | "organizer-advice" | "organizer-partial-undo"
+        "organizer-en"
+            | "organizer-zh"
+            | "organizer-advice"
+            | "organizer-partial-undo"
+            | "organizer-parallel-reads"
     ) {
         let (builder, folder) = organizer_probe::setup(temporary.path(), false)?;
         (builder, Some(folder))
@@ -313,6 +317,14 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     } else {
         (thalion_desktop::desktop_builder(home), None)
     };
+    if phase == "organizer-parallel-reads" {
+        let folder = folder.as_ref().ok_or("organizer-folder")?;
+        for letter in ['a', 'b', 'c', 'd'] {
+            let directory = folder.join(format!("parallel-{letter}"));
+            std::fs::create_dir(&directory)?;
+            std::fs::write(directory.join(format!("marker-{letter}.txt")), b"fixture")?;
+        }
+    }
     let app =
         builder
             .setup(move |app| {

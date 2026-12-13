@@ -20,7 +20,7 @@ async function inspectDashboard(wait, zh, tasks) {
           '已记录 ' + expected[index] + ' / ' + expected[index] + ' 次' : 'Calls with data: ' + expected[index] + '/' + expected[index]))
       : !!get('usage-empty')));
     if (axis === 'model' && calls && rows()[0].querySelector('h3 bdi')?.textContent !==
-      (calls === 1 ? 'organizer-advice' : 'organizer-tools')) throw Error();
+      (calls === 1 ? 'organizer-advice' : calls === 2 ? 'organizer-parallel-reads' : 'organizer-tools')) throw Error();
   }
   get('usage-refresh').click();
   await wait('organizer-usage-refresh', () => get('usage-refresh').disabled === false &&

@@ -376,6 +376,20 @@ impl ReadLedger {
         }
     }
 
+    /// Replace the provider-supplied invocation ID with a host-owned result identity.
+    pub fn rekey_result(&self, previous: &str, current: &str) {
+        if previous == current {
+            return;
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entries) = state.receipts.remove(previous) {
+            state.receipts.insert(current.to_owned(), entries);
+        }
+    }
+
     /// Publish successful results while preserving their individual identities.
     pub fn publish_to(&self, target: &Self) {
         let (direct, receipts, staged) = {

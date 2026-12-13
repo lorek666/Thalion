@@ -3083,3 +3083,132 @@ async fn artifact_page_reports_the_actual_utf8_continuation_offset_to_the_model(
     assert_eq!(page["untrusted_tool_result"]["next_offset"], 5);
     assert_eq!(page["untrusted_tool_result"]["content"], "😀q");
 }
+
+#[tokio::test]
+async fn omitted_read_cannot_survive_via_an_edit_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let path = ctx.workspace.join("note.txt");
+    let tail = "unchanged payload\n".repeat(1_000);
+    fs::write(&path, format!("start\n{tail}")).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed("a", "read_file", json!({"path":"note.txt"}))],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "b",
+                "edit_file",
+                json!({"path":"note.txt","old_string":"start","new_string":"edited"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        Reply::Error(ProviderError::ContextOverflow),
+        reply(
+            vec![
+                proposed(
+                    "c",
+                    "edit_file",
+                    json!({"path":"note.txt","old_string":"edited","new_string":"guessed"}),
+                ),
+                proposed(
+                    "d",
+                    "write_file",
+                    json!({"path":"note.txt","content":"blind replacement"}),
+                ),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(end.outcome, TaskOutcome::Completed);
+    let wire = provider.requests();
+    assert!(
+        results(&wire[3].messages)[0]
+            .1
+            .contains("Earlier output omitted")
+    );
+    let responses = results(history.messages());
+    assert!(!responses[1].2);
+    assert!(
+        responses[2].2 && responses[3].2,
+        "an edit alone cannot stand in for its omitted source: {responses:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("edited\n{tail}")
+    );
+}
+
+#[tokio::test]
+async fn omitted_read_loses_only_its_own_page_even_if_provider_reuses_an_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let path = ctx.workspace.join("note.txt");
+    let first = format!("first {}\n", "payload ".repeat(125));
+    fs::write(&path, format!("{first}second\n")).unwrap();
+    let page = |offset| {
+        reply(
+            vec![proposed(
+                "reused",
+                "read_file",
+                json!({"path":"note.txt","offset":offset,"limit":1}),
+            )],
+            StopReason::ToolUse,
+        )
+    };
+    let provider = MockProvider::new([
+        page(1),
+        page(2),
+        Reply::Error(ProviderError::ContextOverflow),
+        reply(
+            vec![
+                proposed(
+                    "blind",
+                    "edit_file",
+                    json!({"path":"note.txt","old_string":"first","new_string":"wrong"}),
+                ),
+                proposed(
+                    "seen",
+                    "edit_file",
+                    json!({"path":"note.txt","old_string":"second","new_string":"right"}),
+                ),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(end.outcome, TaskOutcome::Completed);
+    let wire = provider.requests();
+    let retry = results(&wire[3].messages);
+    assert!(retry[0].1.contains("Earlier output omitted") && retry[1].1.contains("second"));
+    let responses = results(history.messages());
+    assert!(
+        responses[2].2,
+        "reusing a call id must not retain a hidden page"
+    );
+    assert!(!responses[3].2);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{first}right\n")
+    );
+}

@@ -339,9 +339,9 @@ impl SessionHistory {
                         if source == "read_file"
                             && !*is_error
                             && !omitted
-                            && self.read_result_refs.get(&index) == Some(tool_call_id)
+                            && let Some(result_id) = self.read_result_refs.get(&index)
                         {
-                            visible_read_results.insert(tool_call_id.clone());
+                            visible_read_results.insert(result_id.clone());
                         }
                         if omitted {
                             if artifact.is_some() {

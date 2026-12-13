@@ -10,6 +10,7 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
   const zh = phase === 'organizer-zh' || phase === 'organizer-diagnostics-zh';
   const advice = phase === 'organizer-advice' || diagnostics;
   const partialUndo = phase === 'organizer-partial-undo';
+  const parallelReads = phase === 'organizer-parallel-reads';
   const get = id => document.getElementById(id);
   const all = selector => [...document.querySelectorAll(selector)];
   let stage = 'organizer-start';
@@ -112,7 +113,8 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
     edit('model-address',`https://127.0.0.1:${port}/`);
     edit('model-key','sk-test-model-window');
     get('model-discover').click();
-    await wait('organizer-discover', () => get('model-id')?.value === (advice ? 'organizer-advice' : 'organizer-tools'));
+    await wait('organizer-discover', () => get('model-id')?.value ===
+      (parallelReads ? 'organizer-parallel-reads' : advice ? 'organizer-advice' : 'organizer-tools'));
     get('model-check').click();
     await wait('organizer-check', () => get('model-save') && !get('model-save').disabled);
     get('model-save').click();
@@ -136,6 +138,16 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
     if (verifyMemory) await addAndEditMemory();
     const examples = all('.chat-examples button');
     if (!diagnostics && examples[0].textContent !== (advice ? 'How do I sort files myself?' : zh ? '按类型整理文件' : 'Sort files by type')) throw Error();
+    if (parallelReads) {
+      edit('chat-message', 'List the four directories.');
+      get('chat-send').click();
+      await wait('organizer-parallel-results', () => !!document.querySelector('.task-outcome') &&
+        document.body.textContent.includes('Four directory results received in order.'));
+      if (document.querySelector('dialog,.undo-moves,.task-report .move-list') || all('.task-outcome').length !== 1) throw Error();
+      await inspectDashboard(wait,zh,[2]);
+      window.organizerStatus = 'passed';
+      return;
+    }
     if (diagnostics) {
       const open = async () => {
         get('chat-diagnostics').click();

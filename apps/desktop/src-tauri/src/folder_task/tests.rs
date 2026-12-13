@@ -586,3 +586,67 @@ async fn confirmed_memory_reaches_only_the_matching_request_tail() {
             .contains("violet")
     );
 }
+
+#[tokio::test]
+async fn four_directory_reads_keep_the_desktop_stream_and_undo_state_consistent() {
+    let (_temp, folder, chat) = selected();
+    let mut events = Vec::new();
+    for i in 0..4 {
+        let name = format!("dir-{i}");
+        fs::create_dir(folder.join(&name)).unwrap();
+        fs::write(folder.join(&name).join(format!("marker-{i}")), "local").unwrap();
+        events.push(Ok(StreamEvent::ToolCall(ToolCall {
+            id: format!("list-{i}"),
+            name: "list_dir".into(),
+            args: json!({"path":name,"depth":1}),
+            provider_state: None,
+        })));
+    }
+    events.push(Ok(StreamEvent::Done(StopReason::ToolUse)));
+    let provider = MockProvider::new([Reply::Stream(events), done()]);
+    let (sender, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let receipt = chat
+        .run(
+            CheckedModel {
+                provider: &provider,
+                model: "fixture",
+                tools: true,
+            },
+            "List the four directories.".into(),
+            UiLanguage::Chinese,
+            move |notice| sender.send(notice).is_ok(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.outcome, TaskOutcome::Completed);
+    assert_eq!(receipt.steps, 2);
+    assert!(receipt.telemetry_saved && receipt.moves.is_empty());
+    assert!(!receipt.can_undo && !receipt.moves_not_approved && !receipt.needs_inspection);
+    let wire = provider.requests();
+    assert_eq!(wire.len(), 2);
+    let pages = wire[1]
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter_map(|part| match part {
+            Part::ToolResult {
+                tool_call_id,
+                content,
+                is_error,
+            } => Some((tool_call_id, content, is_error)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(pages.len(), 4);
+    for (i, (id, body, error)) in pages.into_iter().enumerate() {
+        assert_eq!(id, &format!("list-{i}"));
+        assert!(!error && body.contains(&format!("marker-{i}")));
+    }
+    assert!(matches!(notices.try_recv(), Ok(TaskNotice::Started{task}) if task == receipt.task));
+    assert!(matches!(notices.try_recv(), Ok(TaskNotice::Usage{reading}) if reading.step == 1));
+    assert!(matches!(notices.try_recv(), Ok(TaskNotice::Text{text}) if text == "结束"));
+    assert!(matches!(notices.try_recv(), Ok(TaskNotice::Usage{reading}) if reading.step == 2));
+    assert!(notices.try_recv().is_err());
+    assert_eq!(receipt.answers, ["结束"]);
+    assert_eq!(receipt.meter.len(), 2);
+}

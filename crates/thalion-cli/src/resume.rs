@@ -361,9 +361,33 @@ mod t18_scope_tests {
         })
         .await?;
         let (saved, _) = scope.load(&home, &workspace, "mock", "mock").await?;
-        let limited = scope
-            .set_limit_notice(&home, &saved, Some(LimitKind::Tokens))
-            .await?;
+        let interrupted = MockProvider::new([Reply::Stream(vec![
+            Ok(StreamEvent::TextDelta(
+                "Do not resume this incomplete answer.".into(),
+            )),
+            Ok(StreamEvent::Usage(thalion_core::provider::Usage {
+                total: Some(200_000),
+                ..Default::default()
+            })),
+            Ok(StreamEvent::Done(StopReason::EndTurn)),
+        ])]);
+        chat(ChatLaunch {
+            provider: &interrupted,
+            workspace: workspace.clone(),
+            home: home.clone(),
+            model: "mock".into(),
+            first: "Exhaust the budget.".into(),
+            one_shot: true,
+            mode: ChatMode::OfflineMock,
+            locale: "en",
+            scope: scope.clone(),
+            proof: Some(saved.clone()),
+        })
+        .await?;
+        let (limited, tail) = scope.load(&home, &workspace, "mock", "mock").await?;
+        assert_eq!(limited.last_message_id, saved.last_message_id);
+        assert_eq!(tail.messages().len(), 2);
+        assert_eq!(interrupted.requests().len(), 1);
         assert_eq!(limited.pending_limit, Some(LimitKind::Tokens));
 
         let resumed = MockProvider::new([Reply::Stream(vec![

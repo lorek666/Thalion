@@ -302,7 +302,12 @@ impl PermissionService for DefaultPermissionService {
             }
             UserAnswer::ApprovedForSession => {
                 state.approved.insert(key, pending.clone());
+                let mcp_data_in_task = state.untrusted_service_tasks.contains(&TaskKey {
+                    session_id: origin.session_id.to_owned(),
+                    task_id: origin.task_id.to_owned(),
+                });
                 if pending.risk == Risk::Normal
+                    && !mcp_data_in_task
                     && !matches!(pending.kind, AccessKind::Execute | AccessKind::Network)
                 {
                     let grant = SessionGrant {
