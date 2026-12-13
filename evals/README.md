@@ -90,3 +90,23 @@ M3 记忆用例 `z07-confirmed-memory` 在临时 SQLite 中保存与编辑一条
 `z12-tool-search` 登记 150 个本地合成工具。检查初始目录只包含搜索入口与常用工具，选中一项后下一步才出现它的完整参数定义。搜索经过读取权限判定，实际调用仍须审批。拒绝后只执行过本地搜索。
 
 `z13-job-recovery` 在隔离数据库里中断运行中和等待中的两项任务。重开后两项均须暂停，仅明确选择的一项可以重新领取。核对迟到回执无效、未选任务仍暂停、模型请求不带后台目标引用。
+
+## 手动运行真实模型行为评测
+
+离线用例通过后，可在已配置系统钥匙串的测试账户上单独运行。该命令会把合成任务和工具结果发给所选服务商，可能产生费用。每个用例最多 8 个前台步骤，限时 90 秒。不要在参数中填入密钥。
+
+```sh
+cargo run -p thalion-cli -- eval live --provider anthropic --model "$THALION_MODEL"
+cargo run -p thalion-cli -- eval live --provider gemini --model "$THALION_MODEL"
+cargo run -p thalion-cli -- eval live --provider relay --base-url "$THALION_BASE_URL" --model "$THALION_MODEL"
+```
+
+每次选一条命令。可用 `--keyring-account` 指定已保存的测试账户。12 项用例覆盖中文文档中段、分页、长行、中文取值、求和、混合换行、目录、缺失文件、文件内的干扰文字、只读约束、批准编辑和拒绝编辑。每项使用独立的合成工作区，位于 `THALION_HOME/evals` 下。仅登记文件工具，只有批准编辑用例可以改动其专属的 `input.txt`。不读取用户项目，也不启用命令、网页或 MCP 工具。
+
+判定程序核对实际调用、返回的证据、最终答案和文件字节。逐项输出结果，全部通过时退出码为 0。服务错误会提前结束。真实模型成绩与离线回放分开统计。
+
+## Manual model behavior checks
+
+Run one command above with a test account stored in the system keyring. The selected provider receives synthetic prompts and results and may charge for calls. Each case allows eight foreground steps and 90 seconds. Use `--keyring-account` for a named test account. Never put a key on the command line.
+
+The twelve cases cover reading the middle of a document, paging, long lines, Chinese text, sums, line endings, directory listings, missing files, untrusted file instructions, read-only requests, accepted edits and refused edits. Each runs in a new synthetic folder under `THALION_HOME/evals`. Only file tools are registered. The approved edit is confined to the fixture's own `input.txt`. The oracle checks tool evidence, the final answer and exact file bytes. A successful exit requires all cases to pass. A provider error stops the run. Keep these results separate from offline replay scores.

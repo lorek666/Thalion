@@ -24,6 +24,7 @@ use crate::app;
 
 mod compression;
 mod jobs;
+pub(crate) mod live;
 mod memory;
 mod reference;
 mod search;
