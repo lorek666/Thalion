@@ -808,8 +808,9 @@ pub trait PermissionService: Send + Sync {
         answer: UserAnswer,
     );
 
-    /// Mark a task after it receives a successful MCP result. Subsequent
-    /// writes, deletes, and commands must be confirmed for each call.
+    /// Mark a task after an MCP response body, including a server error, is
+    /// returned to the model. Subsequent writes, deletes, and commands must
+    /// be confirmed for each call.
     fn mark_untrusted_service_data(&self, origin: &CallOrigin<'_>);
 
     /// Clear task-local MCP provenance after the task has stopped dispatching tools.

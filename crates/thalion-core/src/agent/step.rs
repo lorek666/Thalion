@@ -22,6 +22,11 @@ pub(super) struct Step {
     number: u32,
 }
 
+fn has_untrusted_mcp_response(call: &ToolCall, result: &ToolResult) -> bool {
+    call.name.contains("__")
+        && (!result.is_error || result.content.starts_with("mcp_server_error:"))
+}
+
 impl Agent<'_> {
     pub(super) async fn model_step(
         &self,
@@ -288,7 +293,7 @@ impl Step {
                     state.selected.insert(0, query.to_owned());
                     state.selected.truncate(5);
                 }
-                if call.name.contains("__") && !result.is_error {
+                if has_untrusted_mcp_response(call, &result) {
                     history.mark_service_result(frame.task_start);
                     agent.permission.mark_untrusted_service_data(&CallOrigin {
                         session_id: &frame.ctx.session_id,
@@ -414,5 +419,48 @@ impl Step {
             },
         };
         (result, trace)
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+
+    fn tool_call(name: &str) -> ToolCall {
+        ToolCall {
+            id: "call-1".into(),
+            name: name.into(),
+            args: serde_json::Value::Null,
+            provider_state: None,
+        }
+    }
+
+    fn tool_result(content: &str, is_error: bool) -> ToolResult {
+        ToolResult {
+            content: content.into(),
+            is_error,
+            error_code: is_error.then_some(ToolErrorCode::IoError),
+            artifact_id: None,
+        }
+    }
+
+    #[test]
+    fn marks_successful_and_server_error_mcp_responses_but_not_local_failures() {
+        assert!(has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &tool_result("available", false),
+        ));
+        assert!(has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &tool_result("mcp_server_error: invalid date", true),
+        ));
+        assert!(!has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &tool_result("mcp_call_timed_out", true),
+        ));
+        assert!(!has_untrusted_mcp_response(
+            &tool_call("read_file"),
+            &tool_result("mcp_server_error: invalid date", true),
+        ));
     }
 }

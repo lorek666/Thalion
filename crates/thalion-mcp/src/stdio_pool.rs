@@ -317,7 +317,7 @@ impl Worker {
                 return false;
             };
             let (snapshot, view) = watch::channel(DirectorySnapshot::Pending);
-            let (port, requests, cleaned) = calls::channel();
+            let (port, requests, cleaned) = calls::channel(call_timeout);
             updates.send_replace(Some(Attempt {
                 snapshot: view,
                 calls: port,
@@ -330,7 +330,7 @@ impl Worker {
                         biased;
                         _ = closing.wait_for(|closed| *closed) => {},
                         _ = process.wait_for_exit() => {},
-                        stopped = Self::discover(pipes, &binding, public_cache.as_deref(), &snapshot, requests, call_timeout) => interrupted = stopped,
+                        stopped = Self::discover(pipes, &binding, public_cache.as_deref(), &snapshot, requests) => interrupted = stopped,
                     }
                 }
                 DirectorySnapshot::invalidate(&snapshot);
@@ -357,7 +357,6 @@ impl Worker {
         public_cache: Option<&Path>,
         snapshot: &watch::Sender<DirectorySnapshot>,
         mut requests: mpsc::Receiver<calls::Call>,
-        call_timeout: Duration,
     ) -> bool {
         let mut connection_state = snapshot.subscribe();
         let connection = timeout(
@@ -381,7 +380,7 @@ impl Worker {
             return tokio::select! {
                 biased;
                 _ = connection_state.wait_for(DirectorySnapshot::unavailable) => false,
-                stopped = calls::serve(&connection, &mut requests, call_timeout) => stopped,
+                stopped = calls::serve(&connection, &mut requests) => stopped,
             };
         }
         false

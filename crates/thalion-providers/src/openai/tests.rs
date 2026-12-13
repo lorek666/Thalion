@@ -842,17 +842,17 @@ async fn stream_assembles_multiple_tool_calls_by_index() {
 }
 
 #[tokio::test]
-async fn stream_appends_repeated_tool_name_delta_fragments() {
+async fn stream_merges_indexless_tool_call_continuations() {
     let server = MockServer::start(|_request| {
         let mut body = String::new();
         body.push_str(&data(json!({
             "choices": [{"delta": {"tool_calls": [
-                {"index": 0, "id": "call_repeated", "type": "function", "function": {"name": "x", "arguments": "{}"}}
+                {"id": "call_indexless", "type": "function", "function": {"name": "list_dir", "arguments": "{\"path\":"}}
             ]}}]
         })));
         body.push_str(&data(json!({
             "choices": [{"delta": {"tool_calls": [
-                {"index": 0, "function": {"name": "x"}}
+                {"function": {"arguments": "\".\"}"}}
             ]}}]
         })));
         body.push_str(&data(
@@ -871,12 +871,106 @@ async fn stream_appends_repeated_tool_name_delta_fragments() {
     )
     .await;
 
-    assert!(events.contains(&Ok(StreamEvent::ToolCall(ToolCall {
-        id: "call_repeated".to_owned(),
-        name: "xx".to_owned(),
-        args: json!({}),
-        provider_state: None,
-    }))));
+    assert_eq!(
+        events,
+        vec![
+            Ok(StreamEvent::ToolCall(ToolCall {
+                id: "call_indexless".to_owned(),
+                name: "list_dir".to_owned(),
+                args: json!({"path": "."}),
+                provider_state: None,
+            })),
+            Ok(StreamEvent::Done(StopReason::ToolUse)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn indexless_idless_name_less_deltas_continue_the_previous_call() {
+    let server = MockServer::start(|_request| {
+        let mut body = String::new();
+        body.push_str(&data(json!({
+            "choices": [{"delta": {"tool_calls": [
+                {"type": "function", "function": {"name": "list_dir", "arguments": "{\"path\":"}}
+            ]}}]
+        })));
+        body.push_str(&data(json!({
+            "choices": [{"delta": {"tool_calls": [
+                {"function": {"arguments": "\".\"}"}}
+            ]}}]
+        })));
+        body.push_str(&data(
+            json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        ));
+        body.push_str(done());
+        Ok(sse(body))
+    });
+
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let events = collect(
+        provider
+            .stream(chat_request("gpt-4o-mini"))
+            .await
+            .expect("stream should start"),
+    )
+    .await;
+
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Ok(StreamEvent::ToolCall(ToolCall { name, args, .. })),
+            Ok(StreamEvent::Done(StopReason::ToolUse))
+        ] if name == "list_dir" && args == &json!({"path": "."})
+    ));
+}
+
+#[tokio::test]
+async fn stream_extends_partial_tool_names_and_deduplicates_repeated_full_names() {
+    let server = MockServer::start(|_request| {
+        let mut body = String::new();
+        body.push_str(&data(json!({
+            "choices": [{"delta": {"tool_calls": [
+                {"id": "call_repeated", "type": "function", "function": {"name": "list_", "arguments": "{}"}}
+            ]}}]
+        })));
+        body.push_str(&data(json!({
+            "choices": [{"delta": {"tool_calls": [
+                {"id": "call_repeated", "function": {"name": "dir"}}
+            ]}}]
+        })));
+        body.push_str(&data(json!({
+            "choices": [{"delta": {"tool_calls": [
+                {"id": "call_repeated", "function": {"name": "list_dir"}}
+            ]}}]
+        })));
+        body.push_str(&data(
+            json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        ));
+        body.push_str(done());
+        Ok(sse(body))
+    });
+
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let events = collect(
+        provider
+            .stream(chat_request("gpt-4o-mini"))
+            .await
+            .expect("stream should start"),
+    )
+    .await;
+
+    assert_eq!(
+        events,
+        vec![
+            Ok(StreamEvent::ToolCall(ToolCall {
+                id: "call_repeated".to_owned(),
+                name: "list_dir".to_owned(),
+                args: json!({}),
+                provider_state: None,
+            })),
+            Ok(StreamEvent::Done(StopReason::ToolUse)),
+        ]
+    );
 }
 
 #[tokio::test]

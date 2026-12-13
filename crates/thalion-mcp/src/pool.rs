@@ -233,8 +233,8 @@ impl DirectoryWorker {
         let (completion, finished) = watch::channel(None);
         let (calls, work, cleaned) = match call_timeout {
             Some(deadline) => {
-                let (port, requests, cleaned) = calls::channel();
-                (Some(port), Some((requests, deadline)), Some(cleaned))
+                let (port, requests, cleaned) = calls::channel(deadline);
+                (Some(port), Some(requests), Some(cleaned))
             }
             None => (None, None, None),
         };
@@ -268,7 +268,7 @@ impl DirectoryWorker {
         binding: DirectoryBinding,
         open: Arc<Connector>,
         snapshot: &watch::Sender<DirectorySnapshot>,
-        work: Option<(mpsc::Receiver<calls::Call>, Duration)>,
+        work: Option<mpsc::Receiver<calls::Call>>,
     ) -> bool {
         let mut closure = snapshot.subscribe();
         let connection = tokio::select! {
@@ -286,11 +286,11 @@ impl DirectoryWorker {
         };
         if let Some(labels) = labels {
             DirectorySnapshot::publish(snapshot, labels);
-            if let Some((mut requests, deadline)) = work {
+            if let Some(mut requests) = work {
                 tokio::select! {
                     biased;
                     () = DirectorySnapshot::wait_until_unavailable(&mut closure) => {},
-                    _ = calls::serve(&connection, &mut requests, deadline) => {},
+                    _ = calls::serve(&connection, &mut requests) => {},
                 }
             } else {
                 DirectorySnapshot::wait_until_unavailable(&mut closure).await;

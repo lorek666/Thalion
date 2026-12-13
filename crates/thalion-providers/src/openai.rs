@@ -1649,24 +1649,70 @@ impl StreamState {
     }
 
     fn push_tool_delta(&mut self, delta: WireToolCallDelta) {
-        let index = delta.index.unwrap_or_else(|| {
-            let index = self.next_tool_index;
-            self.next_tool_index = self.next_tool_index.saturating_add(1);
-            index
-        });
+        let index = match delta.index {
+            Some(index) => index,
+            None => self.indexless_tool_index(&delta),
+        };
         self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
         let entry = self.tool_calls.entry(index).or_default();
         if let Some(id) = delta.id {
-            entry.id = Some(id);
+            entry.id.get_or_insert(id);
         }
         if let Some(function) = delta.function {
             if let Some(name) = function.name {
-                entry.name.get_or_insert_with(String::new).push_str(&name);
+                merge_tool_name(&mut entry.name, name);
             }
             if let Some(arguments) = function.arguments {
                 entry.arguments.push_str(&arguments);
             }
         }
+    }
+
+    fn indexless_tool_index(&mut self, delta: &WireToolCallDelta) -> u32 {
+        let name = delta
+            .function
+            .as_ref()
+            .and_then(|function| function.name.as_deref());
+
+        if let Some(id) = delta.id.as_deref() {
+            if let Some((index, _)) = self
+                .tool_calls
+                .iter()
+                .find(|(_, call)| call.id.as_deref() == Some(id))
+            {
+                return *index;
+            }
+
+            if let Some((&index, call)) = self.tool_calls.last_key_value()
+                && call.id.is_none()
+                && call.name.as_deref().is_none_or(|existing| {
+                    name.is_none_or(|incoming| names_overlap(existing, incoming))
+                })
+            {
+                return index;
+            }
+
+            return self.next_tool_index;
+        }
+
+        if let Some((&index, call)) = self.tool_calls.last_key_value() {
+            if name.is_none() {
+                return index;
+            }
+            let same_named_call = call
+                .name
+                .as_deref()
+                .zip(name)
+                .is_some_and(|(existing, incoming)| names_overlap(existing, incoming));
+            let waiting_for_name = call.id.is_none() && call.name.is_none();
+            if same_named_call || waiting_for_name {
+                return index;
+            }
+        }
+
+        let index = self.next_tool_index;
+        self.next_tool_index = self.next_tool_index.saturating_add(1);
+        index
     }
 
     fn flush_tool_calls(&mut self) -> Result<(), ProviderError> {
@@ -1707,6 +1753,25 @@ impl StreamState {
         }
         self.ended = true;
     }
+}
+
+fn names_overlap(existing: &str, incoming: &str) -> bool {
+    existing.starts_with(incoming) || incoming.starts_with(existing)
+}
+
+fn merge_tool_name(name: &mut Option<String>, fragment: String) {
+    let Some(existing) = name else {
+        *name = Some(fragment);
+        return;
+    };
+    if existing == &fragment || existing.starts_with(&fragment) {
+        return;
+    }
+    if fragment.starts_with(existing.as_str()) {
+        *existing = fragment;
+        return;
+    }
+    existing.push_str(&fragment);
 }
 
 #[cfg(test)]
