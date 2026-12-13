@@ -23,6 +23,7 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 use crate::app;
 
 mod compression;
+mod jobs;
 mod memory;
 mod reference;
 mod search;
@@ -314,6 +315,9 @@ async fn run_one(
     let telemetry_store = AsyncStore::open_at(runtime.clone())
         .await
         .map_err(|_| anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
+    if task.id == jobs::ID {
+        jobs::recover(runtime.clone(), output.clone()).await?;
+    }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
         search::configure(&mut registry)?;
@@ -705,6 +709,9 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == jobs::ID {
+        return Ok(vec![text_reply("Only resume the selected job.")]);
+    }
     if task_id == search::ID {
         return Ok(search::replies());
     }
