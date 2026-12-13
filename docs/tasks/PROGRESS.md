@@ -1,5 +1,7 @@
 # 进度
 
+**当前交接（2026-12-13，M2-T09）。** [工具结果与长任务质量](M2-T09-agent-quality.md) 在本机任务分支 `m2/t09-agent-quality-hardening` 提交到 `3e2e131`。Rust 756 项，前端 78 项，判定器 33 项通过，普通和强制压缩各 60/60，安全各 3/3。已按用户确认加强 D03。12 项真实模型评测仅验证离线判定逻辑。尚未推送、跑三平台 CI 或合并。
+
 **当前交接（2026-12-13）。** 用户指定的两个分支已收尾。[旧日志分支](../../../evidence/m0-t08-archive-20261213/receipt.md) 经恢复校验后清理，保留 #17 的修复。[诊断导出 #67](../../../evidence/m2-t06-archive/pr67-receipt.md) 合入 `d6cd45d`，本机与 GitHub 同步，候选及主线首轮各 9/9。macOS 已验证双语系统保存面板，Linux 与 Windows 明确停用，分别列入[平台待办](M2-T06-diagnostics.md)。#76–78 均已签收。按用户要求到此停止，等待下一步指令。后文保留历史快照。
 
 **当前交接（2026-12-10，优先于后面的历史快照）：** M1-T17 的离线组合项已由 [#44](https://github.com/lorek666/Thalion/pull/44) 合入 `ef35584`；PR 首轮 9/9，主线因 macOS 容量只补跑一个作业后 9/9。D25 手动入口已由 [#45](https://github.com/lorek666/Thalion/pull/45) 合入 `7bcc3bf`；PR 第二轮 9/9，[主线首轮 9/9](https://github.com/lorek666/Thalion/actions/runs/48438726578)。两棵专属工作树均已清理。三个仅限 main、需所有者批准的环境没有测试账户 Secrets；真实 Provider 运行未验。[#44 收据](../../../evidence/m1-t17/solo-pr44/receipt.md) · [D25 收据](../../../evidence/m1-t17/solo-d25-delivery/receipt.md)。
