@@ -55,6 +55,8 @@ pub trait PermissionService: Send + Sync {
     fn decide(&self, origin: &CallOrigin<'_>, call: &ToolCall, schema_sha256: &str, req: &AccessRequest) -> Decision;
     fn decide_with_paths(&self, origin: &CallOrigin<'_>, call: &ToolCall, schema_sha256: &str, req: &mut AccessRequest) -> Decision;
     fn record_answer(&self, origin: &CallOrigin<'_>, tool_call_id: &str, approval_digest: &str, answer: UserAnswer);
+    fn mark_untrusted_service_data(&self, origin: &CallOrigin<'_>);
+    fn clear_untrusted_service_data(&self, origin: &CallOrigin<'_>);
 }
 pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value, paths: &[PathBuf]) -> String;
 ```
@@ -62,6 +64,8 @@ pub fn approval_digest(tool: &str, schema_sha256: &str, args: &serde_json::Value
 权限判定按以下顺序进行：任一路径在工作区外或为敏感路径时拒绝；同一任务中已被拒绝的相同调用直接拒绝；危险操作逐次询问；工作区内普通只读操作放行；其余写入、删除、执行和联网操作询问用户。`move_files` 以 `Write` 申报清单内全部源和目标路径。调用前重新判定，重新解析路径后批准指纹不匹配时再次询问。一次性批准只允许当前调用。会话批准只适用于同一会话内相同工具及路径，命令和危险操作不接受会话批准。用户拒绝会结束该工具调用，并将拒绝结果交回循环。权限与撤销的逐项定义见[行为表](../spec/permissions.md)。
 
 `CallOrigin` 提供会话、任务和规范化工作区信息。`decide` 同时接收完整工具调用、schema 的 SHA-256 指纹和资源清单。`record_answer` 通过 `tool_call_id` 与 `approval_digest` 共同定位待答复的调用，记录一次性同意、会话范围同意或拒绝。一次性批准只关联匹配的调用 ID 和摘要，并在该调用消费时失效；拒绝仍按任务内摘要记忆，因此不同调用 ID 的相同摘要继续直接拒绝。
+
+Agent 收到成功的 MCP 结果后调用 `mark_untrusted_service_data`。此任务后续的写入、删除和命令仍由同一 `PermissionService` 判定，并且不接受会话范围授权。任务停止派发后调用 `clear_untrusted_service_data`，避免任务标记泄漏。
 
 内置文件工具通过 `decide_with_paths` 判定。`Allow` 时 `req.paths` 按申报顺序持有本次判定用过的原生规范路径。注册器将该清单、调用 ID 和摘要绑定到本次异步调用，写入恢复记录和实际文件操作均使用本次判定结果。原始模型参数仍参与摘要。自定义权限实现如自行解析路径，须通过该方法返回所批准的实际清单。
 
@@ -163,7 +167,9 @@ pub struct ReadLedger { /* opaque until M0-T05a */ }
 pub struct CancelToken { /* opaque until M0-T07, based on tokio::sync::watch */ }
 ```
 
-`provider_state` 对核心循环不透明，只由创建该 `ToolCall` 的 Provider 解释。Gemini 用它保存原始 `functionCall` Part 的 raw representation（含 `thought_signature` / REST `thoughtSignature` 等 provider 元数据），以便下一次请求原样回放；OpenAI 和 Anthropic 写 `None`。消息、压缩快照和后续的 `tool_calls` 投影必须原样保留完整字段；回放时使用 Provider 保存的原始 Part 表示，不得用中性 `ToolCall` 重新序列化。事件层按 D4 不记正文（2026-12-08 用户裁定，D29 修订）：`tool_proposed.provider_state` 落库与导出时剥离文件正文等大块内容，只保留签名等回放所需的小元数据（剥离经与 args 同层的可注入脱敏接口，core 不硬编码厂商字段）；完整 raw Part 以消息为准，签名在消息丢失（压缩、旧历史）时仍可从事件取得。缺失时省略；旧 v1 事件和旧消息没有该字段时读作 `None`。
+`provider_state` 对核心循环不透明，只由创建该 `ToolCall` 的 Provider 解释。Gemini 用它保存原始 `functionCall` Part（含 `thought_signature` / REST `thoughtSignature`），以便下一次请求原样回放；OpenAI 和 Anthropic 写 `None`。消息和压缩快照里保留的消息必须原样携带完整字段；持久化的完整 Part 以 `messages.content_json` 为准。回放从消息取原始 Part，不以脱敏投影或中性 `ToolCall` 重新拼装。
+
+按 D4/D29 的“正文只存一处”裁定，`tool_calls` 与事件均为脱敏投影，不另外保存完整 Part。两处的参数省略文件正文（`write_file.content`、`edit_file.old_string`、`edit_file.new_string`）；`provider_state` 移除参数子树等正文，仅保留签名等回放所需的小元数据，事件导出同样处理。签名在旧历史缺少完整 Part 时仍可从事件取得；旧 v1 事件和旧消息缺少 `provider_state` 时读作 `None`。读出投影不回写已有历史行。
 
 M0-T02 只确定 `ReadLedger` 与 `CancelToken` 的类型名，内部状态和方法分别由 T05a、T07 定义。`CheckpointStore` 的五个方法作为当前契约草案，具体实现随撤销任务完成。
 
