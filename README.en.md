@@ -77,6 +77,14 @@ cargo run --locked -p thalion-desktop
 
 Building the entire Rust workspace also requires building those frontend assets first. A CLI-only build does not.
 
+### Token usage dashboard
+
+On **Choose your language**, select **View token usage**. You don't need to connect a model first. The same button appears at the bottom of **Folder conversation**. Wait for any task or undo to finish. If asked whether to leave, select **Stay here** first.
+
+By default, the dashboard groups model calls saved on this device by **Session**. Select **Task** to see tasks within each session or **Model** to compare models by provider. Use **Previous page** and **Next page** to browse up to 20 groups per page. **Refresh** reloads the current page. **Back** closes the dashboard.
+
+For example, **Calls with data: 2/3** under **Input** means the count includes only two of the three calls. **Not reported** means the provider supplied no count, not that it reported `0`. Likewise, **Not available** for **Cache hit rate** does not mean 0%. Expand **More counts and local estimate** to see **Estimated input (not a bill)** separately from reported counts.
+
 ## Contributing
 See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security issues privately as described in [SECURITY.md](SECURITY.md).
 
