@@ -1,0 +1,6 @@
+id = "z14-job-runner"
+category = "conversation"
+prompt = "Check that background work pauses safely and asks again before retrying."
+max_steps = 6
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

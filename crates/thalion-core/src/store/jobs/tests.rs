@@ -188,3 +188,103 @@ fn jobs_recover_interrupted_rows_without_claiming_unknown_or_malformed_work() {
         "paused"
     );
 }
+
+#[test]
+fn jobs_cancel_attempt_cannot_replace_a_paused_or_superseded_attempt() {
+    let home = tempdir().unwrap();
+    let mut queue = JobQueue::open_at(home.path()).unwrap();
+    let id = enqueue(&mut queue, JobKind::Scheduled);
+    let attempt = queue.claim().unwrap().unwrap();
+    assert!(queue.cancel_attempt(&attempt).unwrap());
+    assert_eq!(queue.list().unwrap()[0].status, JobStatus::Cancelled);
+    assert!(!queue.cancel_attempt(&attempt).unwrap());
+    assert!(!queue.resume(id).unwrap());
+
+    let paused_id = enqueue(&mut queue, JobKind::MemoryExtract);
+    let paused = queue.claim().unwrap().unwrap();
+    assert_eq!(paused.id, paused_id);
+    assert_eq!(queue.pause_all().unwrap(), 1);
+    assert!(!queue.cancel_attempt(&paused).unwrap());
+    assert_eq!(queue.list().unwrap()[1].status, JobStatus::Paused);
+    assert!(queue.resume(paused_id).unwrap());
+    let retry = queue.claim().unwrap().unwrap();
+    assert_ne!(retry.attempt_id(), paused.attempt_id());
+    assert!(!queue.cancel_attempt(&paused).unwrap());
+    assert!(!queue.report(&paused, 1.0).unwrap());
+    assert!(!queue.finish(&paused, JobOutcome::Failed).unwrap());
+    assert_eq!(queue.list().unwrap()[1].status, JobStatus::Running);
+}
+
+#[test]
+fn jobs_cancel_all_changes_only_queued_and_running_rows() {
+    let home = tempdir().unwrap();
+    let mut queue = JobQueue::open_at(home.path()).unwrap();
+    let running_id = enqueue(&mut queue, JobKind::Scheduled);
+    let queued_id = enqueue(&mut queue, JobKind::MemoryExtract);
+    let queued_other_id = enqueue(&mut queue, JobKind::CheckpointGc);
+    let running = queue.claim().unwrap().unwrap();
+    assert!(queue.finish(&running, JobOutcome::Failed).unwrap());
+    let succeeded = queue.claim().unwrap().unwrap();
+    assert_eq!(succeeded.id, queued_id);
+    assert!(queue.finish(&succeeded, JobOutcome::Succeeded).unwrap());
+    assert!(!queue.cancel_attempt(&succeeded).unwrap());
+    assert!(!queue.cancel(queued_id).unwrap());
+    let paused_id = enqueue(&mut queue, JobKind::Scheduled);
+    queue.pause_all().unwrap();
+    assert!(queue.resume(queued_other_id).unwrap());
+    let running = queue.claim().unwrap().unwrap();
+    assert_eq!(running.id, queued_other_id);
+    let pending_id = enqueue(&mut queue, JobKind::Compact);
+    let changed = queue.cancel_all().unwrap();
+    assert_eq!(changed, 2);
+    assert_eq!(
+        queue
+            .list()
+            .unwrap()
+            .iter()
+            .find(|row| row.id == paused_id)
+            .unwrap()
+            .status,
+        JobStatus::Paused
+    );
+    assert_eq!(
+        queue
+            .list()
+            .unwrap()
+            .iter()
+            .find(|row| row.id == running_id)
+            .unwrap()
+            .status,
+        JobStatus::Failed
+    );
+    assert_eq!(
+        queue
+            .list()
+            .unwrap()
+            .iter()
+            .find(|row| row.id == queued_id)
+            .unwrap()
+            .status,
+        JobStatus::Succeeded
+    );
+    assert_eq!(
+        queue
+            .list()
+            .unwrap()
+            .iter()
+            .find(|row| row.id == queued_other_id)
+            .unwrap()
+            .status,
+        JobStatus::Cancelled
+    );
+    assert_eq!(
+        queue
+            .list()
+            .unwrap()
+            .iter()
+            .find(|row| row.id == pending_id)
+            .unwrap()
+            .status,
+        JobStatus::Cancelled
+    );
+}

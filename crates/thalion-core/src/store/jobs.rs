@@ -82,6 +82,10 @@ impl JobAttempt {
     fn payload(&self) -> Result<String, JobError> {
         payload(self.target, Some(self.attempt))
     }
+
+    pub(crate) fn attempt_id(&self) -> Ulid {
+        self.attempt
+    }
 }
 
 /// Queue errors do not expose paths or database contents.
@@ -113,13 +117,24 @@ impl JobQueue {
     /// Acquire ownership before recovering interrupted jobs. Ordinary profile readers
     /// never perform this transition. Queued work also needs consent after restart.
     pub fn open_at(home: &Path) -> Result<Self, JobError> {
-        let conn = ProfileConnection::open(home).map_err(|_| JobError::Unavailable)?;
+        Self::open_reserved(home, Self::reserve(home)?)
+    }
+
+    /// Acquire the cross-process lock before starting any scheduler thread.
+    pub(crate) fn reserve(home: &Path) -> Result<fs::File, JobError> {
+        fs::create_dir_all(home).map_err(|_| JobError::Unavailable)?;
         let owner = open_lock_file(&home.join("thalion.db.jobs.lock"))
             .map_err(|_| JobError::Unavailable)?;
         owner.try_lock().map_err(|error| match error {
             fs::TryLockError::WouldBlock => JobError::AlreadyRunning,
             fs::TryLockError::Error(_) => JobError::Unavailable,
         })?;
+        Ok(owner)
+    }
+
+    /// Open SQLite on the storage actor after ownership has already been reserved.
+    pub(crate) fn open_reserved(home: &Path, owner: fs::File) -> Result<Self, JobError> {
+        let conn = ProfileConnection::open(home).map_err(|_| JobError::Unavailable)?;
         let mut queue = Self {
             conn,
             _owner: owner,
@@ -247,6 +262,24 @@ impl JobQueue {
         self.transition(id, "cancelled")
     }
 
+    /// Cancel only the still-current running attempt.
+    pub(crate) fn cancel_attempt(&mut self, job: &JobAttempt) -> Result<bool, JobError> {
+        Ok(self.conn.execute(
+            "UPDATE jobs SET status='cancelled',payload_json=?3
+            WHERE id=?1 AND status='running' AND payload_json=?2",
+            params![
+                job.id.to_string(),
+                job.payload()?,
+                payload(job.target, None)?
+            ],
+        )? == 1)
+    }
+
+    /// Atomically cancel queued and running rows and revoke every running claim.
+    pub(crate) fn cancel_all(&mut self) -> Result<usize, JobError> {
+        self.transition_all("cancelled")
+    }
+
     /// Requeue one paused job following an explicit request from the user.
     pub fn resume(&mut self, id: Ulid) -> Result<bool, JobError> {
         self.transition(id, "queued")
@@ -279,6 +312,10 @@ impl JobQueue {
 
     /// Revoke all outstanding claims on exit or restart, without starting any work.
     pub fn pause_all(&mut self) -> Result<usize, JobError> {
+        self.transition_all("paused")
+    }
+
+    fn transition_all(&mut self, status: &str) -> Result<usize, JobError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -289,8 +326,8 @@ impl JobQueue {
             )?;
         }
         let paused = tx.execute(
-            "UPDATE jobs SET status='paused' WHERE status IN ('queued','running')",
-            [],
+            "UPDATE jobs SET status=?1 WHERE status IN ('queued','running')",
+            [status],
         )?;
         tx.commit()?;
         Ok(paused)

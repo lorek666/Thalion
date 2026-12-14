@@ -319,6 +319,9 @@ async fn run_one(
     if task.id == jobs::ID {
         jobs::recover(runtime.clone(), output.clone()).await?;
     }
+    if task.id == jobs::RUNNER_ID {
+        jobs::run_runner(runtime.clone(), output.clone()).await?;
+    }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
         search::configure(&mut registry)?;
@@ -710,7 +713,7 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
-    if task_id == jobs::ID {
+    if matches!(task_id, jobs::ID | jobs::RUNNER_ID) {
         return Ok(vec![text_reply("Only resume the selected job.")]);
     }
     if task_id == search::ID {
