@@ -60,6 +60,22 @@ fn structured_only_result_is_serialized_as_json_text() {
 }
 
 #[test]
+fn text_result_does_not_repeat_accompanying_structured_content() {
+    let response = result(json!({
+        "structuredContent": {"ok": true, "count": 3},
+        "content": [{"type": "text", "text": "visible result"}]
+    }));
+
+    assert!(matches!(
+        project_result(response, Path::new("/workspace")),
+        Outcome::Success(content)
+            if content == "visible result"
+                && !content.contains("Structured result")
+                && !content.contains("\"count\":3")
+    ));
+}
+
+#[test]
 fn image_and_embedded_resource_only_results_get_safe_text_descriptions() {
     let response = result(json!({
         "content": [

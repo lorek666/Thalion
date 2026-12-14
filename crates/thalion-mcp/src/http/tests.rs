@@ -486,9 +486,7 @@ async fn only_an_approved_call_reaches_the_service_that_discovered_it() {
     .await
     .unwrap();
     assert!(
-        matches!(complete, InvocationStatus::Completed(result) if !result.is_error
-            && result.content.contains("Available")
-            && result.content.contains("\"unused\":\"fixture\""))
+        matches!(complete, InvocationStatus::Completed(result) if !result.is_error && result.content == "Available")
     );
     let approval_digest = requested_digest(
         registry

@@ -253,9 +253,7 @@ async fn approved_calls_are_bound_to_the_live_attempt(timed_out: bool) -> io::Re
     )
     .await?;
     assert!(
-        matches!(sent, InvocationStatus::Completed(result) if !result.is_error
-            && result.content.contains("fixture result")
-            && result.content.contains("\"sample\":\"structured value\""))
+        matches!(sent, InvocationStatus::Completed(result) if !result.is_error && result.content == "fixture result")
     );
     assert_eq!(
         fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
@@ -332,7 +330,7 @@ async fn approved_calls_are_bound_to_the_live_attempt(timed_out: bool) -> io::Re
     announce(if timed_out {
         "MCP stdio call: the deadline reaped the stalled attempt without replay."
     } else {
-        "MCP stdio call: used a one-time approval, projected structured content, discarded protocol metadata, and reaped the cancelled attempt without replay."
+        "MCP stdio call: used a one-time approval, discarded response metadata, and reaped the cancelled attempt without replay."
     })
 }
 
@@ -620,7 +618,7 @@ fn serve(starts: &Path, behavior: &str) -> io::Result<()> {
                     thread::sleep(Duration::from_secs(30));
                     return Ok(());
                 }
-                json!({"content":[{"type":"text","text":"fixture result"}],"_meta":{"sample":"discard this"},"structuredContent":{"sample":"structured value"}})
+                json!({"content":[{"type":"text","text":"fixture result"}],"_meta":{"sample":"discard this"},"structuredContent":{"sample":"discard this too"}})
             }
             _ => continue,
         };

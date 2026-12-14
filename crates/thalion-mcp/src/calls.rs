@@ -77,7 +77,13 @@ impl CallPort {
         if cancel.is_cancelled() {
             return Outcome::Failure(ToolErrorCode::Cancelled);
         }
+        if Instant::now() >= deadline {
+            return Outcome::Failure(ToolErrorCode::Timeout);
+        }
         let (reply, result) = oneshot::channel();
+        if Instant::now() >= deadline {
+            return Outcome::Failure(ToolErrorCode::Timeout);
+        }
         if self
             .requests
             .try_send(Call {
@@ -120,9 +126,16 @@ pub(super) async fn serve(
             biased;
             () = call.reply.closed() => return true,
             () = call.cancel.cancelled() => Outcome::Failure(ToolErrorCode::Cancelled),
-            result = timeout_at(call.deadline, connection.call(call.parameters)) => match result {
-                Ok(Some(result)) => project_result(result, &call.workspace),
-                Ok(None) => Outcome::Failure(ToolErrorCode::IoError),
+            result = timeout_at(call.deadline, async {
+                if Instant::now() >= call.deadline {
+                    Err(ToolErrorCode::Timeout)
+                } else {
+                    Ok(connection.call(call.parameters).await)
+                }
+            }) => match result {
+                Ok(Ok(Some(result))) => project_result(result, &call.workspace),
+                Ok(Ok(None)) => Outcome::Failure(ToolErrorCode::IoError),
+                Ok(Err(code)) => Outcome::Failure(code),
                 Err(_) => Outcome::Failure(ToolErrorCode::Timeout),
             },
         };
@@ -141,12 +154,7 @@ pub(super) async fn serve(
 
 fn project_result(result: CallToolResult, workspace: &Path) -> Outcome {
     let is_error = result.is_error == Some(true);
-    let mut sections = Vec::new();
-    if let Some(value) = result.structured_content {
-        let serialized = serde_json::to_string(&value)
-            .unwrap_or_else(|_| "Structured MCP data could not be serialized.".to_owned());
-        sections.push(format!("Structured result (JSON): {serialized}"));
-    }
+    let structured_content = result.structured_content;
 
     let mut text_blocks = Vec::new();
     let mut non_text_blocks = Vec::new();
@@ -164,8 +172,13 @@ fn project_result(result: CallToolResult, workspace: &Path) -> Outcome {
             _ => non_text_blocks.push("other non-text content".to_owned()),
         }
     }
+    let mut sections = Vec::new();
     if !text_blocks.is_empty() {
         sections.push(text_blocks.join("\n"));
+    } else if let Some(value) = structured_content {
+        let serialized = serde_json::to_string(&value)
+            .unwrap_or_else(|_| "Structured MCP data could not be serialized.".to_owned());
+        sections.push(format!("Structured result (JSON): {serialized}"));
     }
     if !non_text_blocks.is_empty() {
         sections.push(format!(
