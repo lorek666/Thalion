@@ -64,7 +64,8 @@
     "z12-tool-search",
     "z13-job-recovery",
     "z14-job-runner",
-    "z15-mcp-auth-cache"
+    "z15-mcp-auth-cache",
+    "z16-live-jobs-gc"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

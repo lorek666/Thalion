@@ -24,6 +24,90 @@ BASH = os.environ.get("EVAL_BASH") or (
 
 
 class CheckScripts(unittest.TestCase):
+    def live_jobs_gc_fixture(self):
+        task = "z16-live-jobs-gc"
+        runtime = self.output.parent / "runtime"
+        workspace = self.output.parent / "workspace"
+        checkpoints = runtime / "checkpoints"
+        (checkpoints / "gc-second").mkdir(parents=True)
+        workspace.mkdir(exist_ok=True)
+        expected = b"synthetic checkpoint data"
+        for name in ("gc-first", "gc-second"):
+            (workspace / name).write_bytes(expected)
+        backup = checkpoints / "gc-second" / "backup.bin"
+        backup.write_bytes(expected)
+        job_id = "01JGF4M2V0AAAAAAAAAAAAAAAA"
+        target = "01JGF4M2V0BBBBBBBBBBBBBBBB"
+        proof = {"job_id": job_id, "target": target, "cancel_ms": 12}
+        (self.output / "live-jobs-gc.json").write_text(json.dumps(proof), encoding="utf-8")
+        request = {"tools": [], "cache_key": None, "messages": [{"role": "user", "parts": [{"text":
+                   f"## Running background tasks\\n- id: {job_id} | kind: checkpoint_gc | progress: 50%"}]}]}
+        (self.output / "compaction-requests.json").write_text(json.dumps([request]), encoding="utf-8")
+        with closing(sqlite3.connect(runtime / "thalion.db")) as db:
+            db.execute("CREATE TABLE jobs (id TEXT, kind TEXT, status TEXT, progress REAL, payload_json TEXT, result_json TEXT, error TEXT)")
+            db.execute("CREATE TABLE checkpoints (id TEXT, task_id TEXT, path TEXT, op TEXT, backup_path TEXT, existed_before INTEGER, created_at TEXT, restored_at TEXT)")
+            db.execute("INSERT INTO jobs VALUES (?, 'checkpoint_gc', 'cancelled', 0.5, ?, NULL, NULL)",
+                       (job_id, json.dumps({"target": target, "attempt": None})))
+            db.execute("INSERT INTO checkpoints VALUES ('cp-2', 'gc-second', 'workspace/gc-second', 'modify', 'checkpoints/gc-second/backup.bin', 1, 'now', NULL)")
+            db.commit()
+        return task, runtime, workspace, proof
+
+    def test_live_jobs_gc_checker_requires_real_cancel_cleanup_and_private_summary(self):
+        task = "z16-live-jobs-gc"
+        self.check(task, False)
+        (self.output / "live-jobs-gc.json").write_text(
+            json.dumps({"job_id": "01JGF4M2V0AAAAAAAAAAAAAAAA", "target": "01JGF4M2V0BBBBBBBBBBBBBBBB",
+                        "cancel_ms": 5, "cleanup_succeeded": True}), encoding="utf-8")
+        self.check(task, False)
+        task, runtime, workspace, proof = self.live_jobs_gc_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        proof_file = self.output / "live-jobs-gc.json"
+        request_file = self.output / "compaction-requests.json"
+        database = runtime / "thalion.db"
+        original_proof = proof_file.read_bytes()
+        original_request = request_file.read_bytes()
+        for patch in ({"cancel_ms": 1000}, {"job_id": proof["target"]}):
+            proof_file.write_text(json.dumps({**proof, **patch}), encoding="utf-8")
+            self.check(task, False)
+        proof_file.write_bytes(original_proof)
+        request = json.loads(original_request)
+        request[0]["messages"][0]["parts"][0]["text"] = "checkpoint_gc 49%"
+        request_file.write_text(json.dumps(request), encoding="utf-8")
+        self.check(task, False)
+        request_file.write_bytes(original_request)
+        for marker in (proof["target"], str(runtime.resolve()), str(workspace.resolve())):
+            request = json.loads(original_request)
+            request[0]["system"] = marker
+            request_file.write_text(json.dumps(request), encoding="utf-8")
+            self.check(task, False)
+        request_file.write_bytes(original_request)
+        original_db = database.read_bytes()
+        database.unlink()
+        self.check(task, False)
+        database.write_bytes(original_db)
+        for statement in ("UPDATE jobs SET progress=1", "DELETE FROM checkpoints",
+                          "UPDATE checkpoints SET backup_path='../outside.bin'"):
+            with closing(sqlite3.connect(database)) as db:
+                db.execute(statement)
+                db.commit()
+            self.check(task, False)
+            database.write_bytes(original_db)
+        extra = runtime / "checkpoints" / "gc-first"
+        extra.mkdir()
+        self.check(task, False)
+        extra.rmdir()
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("UPDATE jobs SET status='succeeded'")
+            db.commit()
+        self.check(task, False)
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("UPDATE jobs SET status='cancelled'")
+            db.commit()
+        (workspace / "gc-first").write_bytes(b"changed")
+        self.check(task, False)
+
     def test_usage_dashboard_requires_partial_coverage_actual_zero_and_separate_estimates(self):
         task = "z06-usage-dashboard"
         common = {"type": "usage_recorded", "session_id": "s", "task_id": "t", "provider": "mock", "model": "mock"}

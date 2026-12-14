@@ -220,8 +220,10 @@ async fn checkpoint_gc_running_manifest_reaches_agent_compaction() {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = Arc::new(crate::FileCheckpointStore::open(home.path(), workspace.path()).unwrap());
+    let canonical_workspace =
+        thalion_core::permission::normalize_path(workspace.path(), workspace.path()).unwrap();
     for task in ["gc-first", "gc-second"] {
-        let path = workspace.path().join(task);
+        let path = canonical_workspace.join(task);
         let bytes = b"synthetic checkpoint data";
         fs::write(&path, bytes).unwrap();
         store.checkpoint(task, &path, CheckpointOp::Modify).unwrap();

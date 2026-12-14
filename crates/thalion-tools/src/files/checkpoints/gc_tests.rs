@@ -119,7 +119,7 @@ fn checkpoint_gc_clears_expired_and_preserves_workspace_and_safe_journals() {
             .unwrap();
         }
     }
-    let path = workspace.path().join("unclaimed");
+    let path = store.workspace.join("unclaimed");
     fs::write(&path, b"unclaimed data").unwrap();
     store
         .checkpoint("unclaimed", &path, CheckpointOp::Modify)
