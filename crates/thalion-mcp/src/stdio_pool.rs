@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -44,6 +47,7 @@ struct Slot {
     launch: StdioLaunch,
     public_cache: Option<PathBuf>,
     call_timeout: Duration,
+    closed: AtomicBool,
     worker: OnceLock<Option<Worker>>,
 }
 
@@ -79,6 +83,7 @@ impl StdioDirectoryPool {
                 launch,
                 public_cache: None,
                 call_timeout: DEFAULT_CALL_TIMEOUT,
+                closed: AtomicBool::new(false),
                 worker: OnceLock::new(),
             });
         }
@@ -114,10 +119,28 @@ impl StdioDirectoryPool {
         if let Some(home) = slot.public_cache.clone()
             && let Some(labels) = stdio_cache::load(home, slot.binding.clone()).await
         {
-            let worker = slot.worker.get_or_init(|| Worker::start(slot)).as_ref()?;
+            let worker = slot.worker()?;
             return (!*worker.closing.borrow()).then(|| StdioDirectoryView::Cached(labels.into()));
         }
         self.directory(local_id).await.map(StdioDirectoryView::Live)
+    }
+
+    /// Read cached public labels without creating or starting a native worker.
+    /// The returned snapshot remains unchanged after later refreshes.
+    pub async fn cached_public_directory(&self, local_id: &str) -> Option<Arc<[String]>> {
+        let slot = self.slots.get(local_id)?;
+        if slot.is_closed() {
+            return None;
+        }
+        let home = slot.public_cache.clone()?;
+        let labels = stdio_cache::load(home, slot.binding.clone()).await?;
+        (!slot.is_closed()).then(|| labels.into())
+    }
+
+    pub(crate) fn has_public_cache_slot(&self, local_id: &str) -> bool {
+        self.slots
+            .get(local_id)
+            .is_some_and(|slot| slot.public_cache.is_some())
     }
 
     /// Return a complete current directory, waiting through bounded restart attempts.
@@ -150,7 +173,7 @@ impl StdioDirectoryPool {
 
     async fn live_directory(&self, local_id: &str) -> Option<(Arc<[String]>, calls::CallPort)> {
         let slot = self.slots.get(local_id)?;
-        let worker = slot.worker.get_or_init(|| Worker::start(slot)).as_ref()?;
+        let worker = slot.worker()?;
         let mut closing = worker.closing.subscribe();
         let mut attempts = worker.attempts.clone();
         loop {
@@ -235,7 +258,29 @@ impl Drop for StdioDirectoryPool {
 }
 
 impl Slot {
+    fn worker(&self) -> Option<&Worker> {
+        self.worker
+            .get_or_init(|| {
+                if self.is_closed() {
+                    None
+                } else {
+                    Worker::start(self)
+                }
+            })
+            .as_ref()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+            || self
+                .worker
+                .get()
+                .and_then(Option::as_ref)
+                .is_some_and(|worker| *worker.closing.borrow())
+    }
+
     fn request_close(&self) -> Option<&Worker> {
+        self.closed.store(true, Ordering::Release);
         let worker = self.worker.get_or_init(|| None).as_ref()?;
         worker.closing.send_replace(true);
         Some(worker)

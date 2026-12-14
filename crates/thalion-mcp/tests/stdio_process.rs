@@ -11,11 +11,15 @@ use std::{
 
 use serde_json::json;
 use thalion_core::{
+    context::compactor::BackgroundTask,
+    jobs::{JobKind, JobRunner, JobStatus},
     permission::{CallOrigin, DefaultPermissionService, PermissionService, UserAnswer},
     provider::ToolCall,
-    tool::{CancelToken, ToolCtx, ToolErrorCode},
+    tool::{CancelToken, ToolCtx, ToolErrorCode, new_tool_id},
 };
-use thalion_mcp::{DirectoryBinding, StdioDirectoryPool, StdioDirectoryView, StdioLaunch};
+use thalion_mcp::{
+    DirectoryBinding, PublicMcpRefreshJob, StdioDirectoryPool, StdioDirectoryView, StdioLaunch,
+};
 use thalion_tools::{FileCheckpointStore, InvocationStatus, ToolRegistry};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -142,6 +146,11 @@ async fn main() -> io::Result<()> {
         crash_burst_stops_retrying(),
         shutdown_stops_a_pending_retry_and_all_active_slots(),
         cold_start_returns_cached_labels_before_native_refresh(),
+        public_cache_reads_are_passive_and_closed_slots_are_hidden(),
+        public_refresh_job_cancels_and_resumes_the_same_worker(),
+        refresh_jobs_fail_closed_without_disclosing_targets(),
+        refresh_job_waits_through_a_reconnected_worker(),
+        refresh_job_fails_after_the_pool_reaches_its_crash_limit(),
         approved_calls_are_bound_to_the_live_attempt(false),
         approved_calls_are_bound_to_the_live_attempt(true),
     )?;
@@ -422,6 +431,437 @@ async fn cold_start_returns_cached_labels_before_native_refresh() -> io::Result<
     )
 }
 
+async fn public_cache_reads_are_passive_and_closed_slots_are_hidden() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let starts = path.join("public-starts");
+    let binding = fixture(&starts, "public-local-marker", "healthy")?;
+    let uncached = StdioDirectoryPool::new([binding.clone()])
+        .ok_or_else(|| io::Error::other("invalid public cache fixture"))?;
+    assert!(
+        uncached
+            .cached_public_directory("public-local-marker")
+            .await
+            .is_none()
+    );
+    assert!(!starts.exists());
+
+    let missing = StdioDirectoryPool::new([binding.clone()])
+        .and_then(|pool| pool.with_public_cache(&path, &["public-local-marker"]))
+        .ok_or_else(|| io::Error::other("invalid cached fixture"))?;
+    assert!(
+        missing
+            .cached_public_directory("public-local-marker")
+            .await
+            .is_none()
+    );
+    assert!(!starts.exists());
+    assert!(missing.close("public-local-marker").await);
+    assert!(
+        missing
+            .cached_public_directory("public-local-marker")
+            .await
+            .is_none()
+    );
+    assert!(!starts.exists());
+
+    fs::write(path.join("mcp-public-directory-v1.db"), b"not a database")?;
+    let corrupt = StdioDirectoryPool::new([binding])
+        .and_then(|pool| pool.with_public_cache(&path, &["public-local-marker"]))
+        .ok_or_else(|| io::Error::other("invalid corrupt-cache fixture"))?;
+    assert!(
+        corrupt
+            .cached_public_directory("public-local-marker")
+            .await
+            .is_none()
+    );
+    assert!(!starts.exists());
+    announce("MCP stdio cache: passive reads ignore missing, corrupt, and closed cache slots.")
+}
+
+async fn public_refresh_job_cancels_and_resumes_the_same_worker() -> io::Result<()> {
+    const LOCAL_ID: &str = "public-local-marker";
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let home = path.join("runtime");
+    let seed_starts = path.join("seed-starts");
+    let seed = cached_public_pool(&path, &seed_starts, "healthy")?;
+    let Some(StdioDirectoryView::Live(prior)) =
+        timeout(LIMIT, seed.initial_directory(LOCAL_ID)).await?
+    else {
+        return Err(io::Error::other("initial directory was not live"));
+    };
+    assert_eq!(prior.as_ref(), ["public-local-marker__lookup"]);
+    assert!(seed.close_all().await);
+    assert_reaped(&parse_pids(&fs::read_to_string(&seed_starts)?)?).await?;
+
+    let starts = path.join("refresh-starts");
+    let pool = Arc::new(cached_public_pool(&path, &starts, "refresh-gate")?);
+    let path_marker = path.to_string_lossy().into_owned();
+    let window_one = pool
+        .cached_public_directory(LOCAL_ID)
+        .await
+        .ok_or_else(|| io::Error::other("missing cached public directory"))?;
+    assert_eq!(window_one.as_ref(), ["public-local-marker__lookup"]);
+    assert!(!starts.exists());
+
+    let target_text = new_tool_id();
+    let target = target_text.parse().map_err(io::Error::other)?;
+    let make_handler = || {
+        PublicMcpRefreshJob::new(pool.clone(), [(target_text.clone(), LOCAL_ID.to_owned())])
+            .ok_or_else(|| io::Error::other("invalid public refresh target map"))
+    };
+    let mut runner = JobRunner::open_at(&home, make_handler()?)
+        .map_err(|error| io::Error::other(format!("open live refresh runner: {error:?}")))?;
+    let mut events = runner.subscribe();
+    let cancelled_id = runner
+        .enqueue(JobKind::McpRefresh, target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    let running = wait_for_running(&runner, &cancelled_id).await?;
+    wait_for_file(&starts.with_extension("entered")).await?;
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].id, cancelled_id);
+    assert_eq!(running[0].kind, "mcp_refresh");
+    assert_eq!(running[0].progress, "50%");
+    let rendered = format!("{running:?}");
+    for private in [
+        LOCAL_ID,
+        target_text.as_str(),
+        "refresh-starts",
+        "refresh-gate",
+        path_marker.as_str(),
+    ] {
+        assert!(!rendered.contains(private));
+    }
+    let event = timeout(LIMIT, async {
+        loop {
+            let event = events.recv().await.map_err(io::Error::other)?;
+            if event.id.to_string() == cancelled_id {
+                return Ok::<_, io::Error>(event);
+            }
+        }
+    })
+    .await??;
+    let rendered_event = format!("{event:?}");
+    for private in [
+        LOCAL_ID,
+        target_text.as_str(),
+        "refresh-starts",
+        "refresh-gate",
+        path_marker.as_str(),
+    ] {
+        assert!(!rendered_event.contains(private));
+    }
+    let sqlite = fs::read(home.join("thalion.db"))?;
+    for private in [
+        LOCAL_ID,
+        "refresh-starts",
+        "refresh-gate",
+        path_marker.as_str(),
+    ] {
+        assert!(
+            !sqlite
+                .windows(private.len())
+                .any(|window| window == private.as_bytes())
+        );
+    }
+
+    let cancel_started = Instant::now();
+    assert!(
+        timeout(
+            Duration::from_secs(1),
+            runner.cancel(cancelled_id.parse().map_err(io::Error::other)?)
+        )
+        .await?
+        .map_err(io::Error::other)?
+    );
+    assert!(cancel_started.elapsed() < Duration::from_secs(1));
+    wait_for_status(&runner, &cancelled_id, JobStatus::Cancelled).await?;
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 1);
+
+    let paused_id = runner
+        .enqueue(JobKind::McpRefresh, target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    wait_for_running(&runner, &paused_id).await?;
+    runner.shutdown().await.map_err(io::Error::other)?;
+
+    let mut resumed = JobRunner::open_at(&home, make_handler()?)
+        .map_err(|error| io::Error::other(format!("reopen live refresh runner: {error:?}")))?;
+    wait_for_status(&resumed, &paused_id, JobStatus::Paused).await?;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 1);
+    assert_eq!(
+        resumed
+            .list()
+            .await
+            .map_err(io::Error::other)?
+            .iter()
+            .find(|job| job.id.to_string() == paused_id)
+            .map(|job| job.status),
+        Some(JobStatus::Paused)
+    );
+    assert!(
+        resumed
+            .resume(paused_id.parse().map_err(io::Error::other)?)
+            .await
+            .map_err(io::Error::other)?
+    );
+    wait_for_running(&resumed, &paused_id).await?;
+    fs::write(starts.with_extension("release"), [])?;
+    wait_for_status(&resumed, &paused_id, JobStatus::Succeeded).await?;
+    assert_eq!(window_one.as_ref(), ["public-local-marker__lookup"]);
+    let window_two = pool
+        .cached_public_directory(LOCAL_ID)
+        .await
+        .ok_or_else(|| io::Error::other("missing refreshed empty directory"))?;
+    assert!(window_two.is_empty());
+    let reopened_starts = path.join("reopened-starts");
+    let reopened = cached_public_pool(&path, &reopened_starts, "refresh-gate")?;
+    assert!(
+        reopened
+            .cached_public_directory(LOCAL_ID)
+            .await
+            .is_some_and(|labels| labels.is_empty())
+    );
+    assert!(!reopened_starts.exists());
+    assert!(reopened.close(LOCAL_ID).await);
+    assert!(pool.forget_public_directory(LOCAL_ID).await);
+    assert!(pool.cached_public_directory(LOCAL_ID).await.is_none());
+    assert!(pool.close_all().await);
+    resumed.shutdown().await.map_err(io::Error::other)?;
+    assert_reaped(&parse_pids(&fs::read_to_string(&starts)?)?).await?;
+    assert_eq!(fs::read_to_string(&starts)?.lines().count(), 1);
+    announce(
+        "MCP stdio job: cancellation, shutdown, and resume reused one worker and refreshed only future windows.",
+    )
+}
+
+async fn refresh_jobs_fail_closed_without_disclosing_targets() -> io::Result<()> {
+    const LOCAL_ID: &str = "private-local-marker";
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let home = path.join("runtime");
+    let starts = path.join("private-command-marker");
+    let pool = Arc::new(cached_public_pool_for(&path, &starts, "healthy", LOCAL_ID)?);
+    let target_text = new_tool_id();
+    let target = target_text.parse().map_err(io::Error::other)?;
+    let unknown_target = new_tool_id().parse().map_err(io::Error::other)?;
+    let handler = PublicMcpRefreshJob::new(pool.clone(), [(target_text, LOCAL_ID.to_owned())])
+        .ok_or_else(|| io::Error::other("invalid public refresh target map"))?;
+    let mut runner = JobRunner::open_at(&home, handler)
+        .map_err(|error| io::Error::other(format!("open failure refresh runner: {error:?}")))?;
+    let mut events = runner.subscribe();
+
+    let wrong_kind = runner
+        .enqueue(JobKind::Compact, target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    wait_for_status(&runner, &wrong_kind, JobStatus::Failed).await?;
+    let unknown = runner
+        .enqueue(JobKind::McpRefresh, unknown_target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    wait_for_status(&runner, &unknown, JobStatus::Failed).await?;
+    assert!(!starts.exists());
+
+    assert!(pool.close(LOCAL_ID).await);
+    let closed = runner
+        .enqueue(JobKind::McpRefresh, target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    wait_for_status(&runner, &closed, JobStatus::Failed).await?;
+    let database = fs::read(home.join("thalion.db"))?;
+    let path_marker = path.to_string_lossy().into_owned();
+    for private in [LOCAL_ID, "private-command-marker", path_marker.as_str()] {
+        assert!(
+            !database
+                .windows(private.len())
+                .any(|window| window == private.as_bytes())
+        );
+    }
+    let mut received = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        received.push(format!("{event:?}"));
+    }
+    assert!(!received.is_empty());
+    for event in received {
+        for private in [LOCAL_ID, "private-command-marker", path_marker.as_str()] {
+            assert!(!event.contains(private));
+        }
+    }
+    assert!(pool.forget_public_directory(LOCAL_ID).await);
+    assert!(pool.cached_public_directory(LOCAL_ID).await.is_none());
+    let forgotten = runner
+        .enqueue(JobKind::McpRefresh, target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    wait_for_status(&runner, &forgotten, JobStatus::Failed).await?;
+    assert!(pool.close_all().await);
+    runner.shutdown().await.map_err(io::Error::other)?;
+    assert!(!starts.exists());
+    announce(
+        "MCP stdio job: wrong kind, unknown target, closed slot, and forgotten cache fail with fixed outcomes.",
+    )
+}
+
+async fn refresh_job_waits_through_a_reconnected_worker() -> io::Result<()> {
+    const LOCAL_ID: &str = "reconnecting-public";
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let home = path.join("runtime");
+    let starts = path.join("reconnect-command-marker");
+    let pool = Arc::new(cached_public_pool_for(
+        &path,
+        &starts,
+        "refresh-retry",
+        LOCAL_ID,
+    )?);
+    let target_text = new_tool_id();
+    let target = target_text.parse().map_err(io::Error::other)?;
+    let handler = PublicMcpRefreshJob::new(pool.clone(), [(target_text, LOCAL_ID.to_owned())])
+        .ok_or_else(|| io::Error::other("invalid reconnect target map"))?;
+    let mut runner = JobRunner::open_at(&home, handler).map_err(io::Error::other)?;
+    let id = runner
+        .enqueue(JobKind::McpRefresh, target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    wait_for_status_within(&runner, &id, JobStatus::Succeeded, Duration::from_secs(5)).await?;
+    let pids = parse_pids(&fs::read_to_string(&starts)?)?;
+    assert_eq!(pids.len(), 2);
+    assert_reaped(&pids[..1]).await?;
+    assert!(pool.close_all().await);
+    runner.shutdown().await.map_err(io::Error::other)?;
+    assert_reaped(&pids).await?;
+    assert_eq!(parse_pids(&fs::read_to_string(&starts)?)?, pids);
+    announce(
+        "MCP stdio job: a refresh survives one disconnected process and succeeds after bounded reconnect.",
+    )
+}
+
+async fn refresh_job_fails_after_the_pool_reaches_its_crash_limit() -> io::Result<()> {
+    const LOCAL_ID: &str = "crashing-public";
+    let root = tempfile::tempdir()?;
+    let path = fs::canonicalize(root.path())?;
+    let home = path.join("runtime");
+    let starts = path.join("crash-command-marker");
+    let pool = Arc::new(cached_public_pool_for(
+        &path,
+        &starts,
+        "crash-burst",
+        LOCAL_ID,
+    )?);
+    let target_text = new_tool_id();
+    let target = target_text.parse().map_err(io::Error::other)?;
+    let handler = PublicMcpRefreshJob::new(pool.clone(), [(target_text, LOCAL_ID.to_owned())])
+        .ok_or_else(|| io::Error::other("invalid public refresh target map"))?;
+    let mut runner = JobRunner::open_at(&home, handler)
+        .map_err(|error| io::Error::other(format!("open crash refresh runner: {error:?}")))?;
+    let id = runner
+        .enqueue(JobKind::McpRefresh, target)
+        .await
+        .map_err(io::Error::other)?
+        .to_string();
+    wait_for_status_within(&runner, &id, JobStatus::Failed, Duration::from_secs(25)).await?;
+    let pids = parse_pids(&fs::read_to_string(&starts)?)?;
+    assert_eq!(pids.len(), 5);
+    assert_reaped(&pids).await?;
+    let database = fs::read(home.join("thalion.db"))?;
+    for private in [LOCAL_ID, "crash-command-marker"] {
+        assert!(
+            !database
+                .windows(private.len())
+                .any(|window| window == private.as_bytes())
+        );
+    }
+    assert!(pool.close_all().await);
+    runner.shutdown().await.map_err(io::Error::other)?;
+    assert_eq!(parse_pids(&fs::read_to_string(&starts)?)?, pids);
+    announce(
+        "MCP stdio job: five failed process attempts produce one fixed failed job and no child remains.",
+    )
+}
+
+fn cached_public_pool(
+    home: &Path,
+    starts: &Path,
+    behavior: &str,
+) -> io::Result<StdioDirectoryPool> {
+    cached_public_pool_for(home, starts, behavior, "public-local-marker")
+}
+
+fn cached_public_pool_for(
+    home: &Path,
+    starts: &Path,
+    behavior: &str,
+    local_id: &str,
+) -> io::Result<StdioDirectoryPool> {
+    StdioDirectoryPool::new([fixture(starts, local_id, behavior)?])
+        .and_then(|pool| pool.with_public_cache(home, &[local_id]))
+        .ok_or_else(|| io::Error::other("invalid public cache pool"))
+}
+
+async fn wait_for_running(runner: &JobRunner, id: &str) -> io::Result<Vec<BackgroundTask>> {
+    timeout(LIMIT, async {
+        loop {
+            let running = runner.running().await.map_err(io::Error::other)?;
+            if running
+                .iter()
+                .any(|job| job.id == id && job.progress == "50%")
+            {
+                return Ok(running);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+async fn wait_for_file(path: &Path) -> io::Result<()> {
+    timeout(LIMIT, async {
+        loop {
+            if path.try_exists()? {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+async fn wait_for_status(runner: &JobRunner, id: &str, status: JobStatus) -> io::Result<()> {
+    wait_for_status_within(runner, id, status, LIMIT).await
+}
+
+async fn wait_for_status_within(
+    runner: &JobRunner,
+    id: &str,
+    status: JobStatus,
+    limit: Duration,
+) -> io::Result<()> {
+    timeout(limit, async {
+        loop {
+            let jobs = runner.list().await.map_err(io::Error::other)?;
+            if jobs
+                .iter()
+                .any(|job| job.id.to_string() == id && job.status == status)
+            {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
 async fn pooled_directory_retries_and_stops(behavior: &str, limit: Duration) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let starts = fs::canonicalize(root.path())?.join("starts");
@@ -551,7 +991,7 @@ fn serve(starts: &Path, behavior: &str) -> io::Result<()> {
         .open(starts)?;
     writeln!(log, "{}", process::id())?;
     drop(log);
-    if behavior == "crash-burst" || (first && behavior == "exit") {
+    if behavior == "crash-burst" || (first && matches!(behavior, "exit" | "refresh-retry")) {
         return Ok(());
     }
     if first && behavior == "inherited-pipe" {
@@ -589,7 +1029,18 @@ fn serve(starts: &Path, behavior: &str) -> io::Result<()> {
             Some("server/discover") => json!({"serverInfo": {"name": "fixture", "version": "1"},
                 "capabilities": {"tools": {}}}),
             Some("tools/list") => {
-                if behavior == "cache-empty-after-gate" {
+                if behavior == "refresh-gate" {
+                    fs::write(starts.with_extension("entered"), [])?;
+                    let release = starts.with_extension("release");
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    while !release.try_exists()? {
+                        if Instant::now() >= deadline {
+                            return Err(io::Error::other("missing refresh release"));
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    json!({"tools": []})
+                } else if behavior == "cache-empty-after-gate" {
                     let release = starts.with_extension("release");
                     let deadline = Instant::now() + Duration::from_secs(9);
                     while !release.try_exists()? {
