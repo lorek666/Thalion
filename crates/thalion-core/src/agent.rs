@@ -12,6 +12,7 @@ use crate::context::compactor::MAX_CONSECUTIVE_COMPACTIONS;
 use crate::event::{
     AssistantMessage, ErrorEvent, Event, LimitReached, SessionStarted, TaskFinished, UserMessage,
 };
+use crate::jobs::RunningJobsSource;
 use crate::permission::{PermissionService, approval_digest};
 use crate::provider::{Provider, ProviderErrorKind, StopReason, ToolCall};
 use crate::session::{LimitKind, Message, Part, Role, TaskEndKind, TaskOutcome};
@@ -102,6 +103,7 @@ pub struct Agent<'a> {
     dispatcher: &'a dyn ToolDispatcher,
     permission: &'a dyn PermissionService,
     approver: &'a dyn Approver,
+    running_jobs: Option<&'a dyn RunningJobsSource>,
 }
 
 impl<'a> Agent<'a> {
@@ -117,7 +119,14 @@ impl<'a> Agent<'a> {
             dispatcher,
             permission,
             approver,
+            running_jobs: None,
         }
+    }
+
+    /// Attach a read-only source of safe running-job projections for compaction.
+    pub fn with_running_jobs_source(mut self, source: &'a dyn RunningJobsSource) -> Self {
+        self.running_jobs = Some(source);
+        self
     }
 
     /// Compact the existing safe projection once without adding a chat turn,
@@ -139,6 +148,7 @@ impl<'a> Agent<'a> {
             deadline,
             task_start: history.messages().len(),
             reference_only: false,
+            running_jobs: self.running_jobs,
         };
         let mut counter = Accounting::new(&settings.limits);
         let mut context = ContextRun::new(self.provider, &settings.model, history);
@@ -219,6 +229,7 @@ impl<'a> Agent<'a> {
                 deadline: interrupt.deadline,
                 task_start,
                 reference_only: state.reference_only,
+                running_jobs: self.running_jobs,
             };
             let specs = if state.reference_only {
                 Vec::new()
@@ -250,6 +261,7 @@ impl<'a> Agent<'a> {
             deadline: interrupt.deadline,
             task_start,
             reference_only,
+            running_jobs: self.running_jobs,
         };
         if matches!(end, Stop::Completed) && interrupt.current().is_none() && !reference_only {
             context.install_ready_at_end(

@@ -1790,7 +1790,7 @@ fn create_missing_directories(
 }
 
 mod checkpoints;
-pub use checkpoints::{FileCheckpointStore, RecoveryReport};
+pub use checkpoints::{CheckpointGcJob, CheckpointRetention, FileCheckpointStore, RecoveryReport};
 
 mod movement;
 use movement::{MoveFailure, STAGED_ENTRY, move_preserving_permissions};

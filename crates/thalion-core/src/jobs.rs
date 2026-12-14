@@ -46,6 +46,13 @@ pub trait JobHandler: Send + Sync + 'static {
     async fn run(&self, execution: JobExecution) -> JobRunOutcome;
 }
 
+/// Read-only source for the safe running-job projection used by compaction.
+#[async_trait]
+pub trait RunningJobsSource: Send + Sync {
+    /// Return identifiers, registered kinds, and formatted progress only.
+    async fn running_jobs(&self) -> Result<Vec<BackgroundTask>, JobError>;
+}
+
 /// The attempt-specific context supplied to a [`JobHandler`].
 #[derive(Clone)]
 pub struct JobExecution {
@@ -210,6 +217,13 @@ impl JobRunner {
             .send(make(reply))
             .map_err(|_| JobError::Unavailable)?;
         result.await.map_err(|_| JobError::Unavailable)?
+    }
+}
+
+#[async_trait]
+impl RunningJobsSource for JobRunner {
+    async fn running_jobs(&self) -> Result<Vec<BackgroundTask>, JobError> {
+        self.running().await
     }
 }
 impl Drop for JobRunner {

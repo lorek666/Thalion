@@ -11,7 +11,8 @@ mod workspace;
 pub use command::register_command_tool;
 pub use files::project::{ProjectMemory, load_project_memory};
 pub use files::{
-    FileCheckpointStore, RecoveryReport, register_file_tools, register_organizer_tools,
+    CheckpointGcJob, CheckpointRetention, FileCheckpointStore, RecoveryReport, register_file_tools,
+    register_organizer_tools,
 };
 #[cfg(feature = "offline-eval")]
 #[doc(hidden)]

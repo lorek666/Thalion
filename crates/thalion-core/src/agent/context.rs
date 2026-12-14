@@ -12,6 +12,7 @@ use crate::context::compactor::{
     CompactionError, CompactionGuard, CompactionRequest, CompactionStatus, PreparedCompaction,
 };
 use crate::event::{Compacted, Event};
+use crate::jobs::RunningJobsSource;
 use crate::prompt::layout::PromptLayout;
 use crate::provider::{
     ChatRequest, ModelCapabilities, Provider, ProviderErrorKind, StopReason, StreamEvent, ToolSpec,
@@ -80,6 +81,7 @@ pub(super) struct Frame<'a> {
     pub(super) deadline: Option<Instant>,
     pub(super) task_start: usize,
     pub(super) reference_only: bool,
+    pub(super) running_jobs: Option<&'a dyn RunningJobsSource>,
 }
 
 struct Plan {
@@ -260,7 +262,7 @@ impl<'a> ContextRun<'a> {
                 && self.pending.is_none()
                 && counter.steps.saturating_add(1) < counter.limits.max_steps;
             if required || can_warm {
-                match self.plan(history, frame, specs) {
+                match self.plan(history, frame, specs).await {
                     Ok(Some(plan)) if required => {
                         let job = self.start(plan, frame, counter.model_call()?);
                         let candidate = settle(job, history, counter, frame).await?;
@@ -300,7 +302,7 @@ impl<'a> ContextRun<'a> {
         if let Some(stop) = interrupt.current() {
             return Err(stop);
         }
-        let Some(plan) = self.plan(history, frame, specs)? else {
+        let Some(plan) = self.plan(history, frame, specs).await? else {
             return Ok(self.compact_results(history, frame, specs, false));
         };
         let (_, before) = self.build(
@@ -325,8 +327,8 @@ impl<'a> ContextRun<'a> {
         Ok(None)
     }
 
-    fn plan(
-        &self,
+    async fn plan(
+        &mut self,
         history: &SessionHistory,
         frame: &Frame<'_>,
         specs: &[ToolSpec],
@@ -337,11 +339,31 @@ impl<'a> ContextRun<'a> {
             specs,
             "",
         );
-        let mut prepared = match PreparedCompaction::new(CompactionRequest::new(&safe, &[])) {
-            Ok(prepared) => prepared,
-            Err(CompactionError::NothingToCompact) => return Ok(None),
-            Err(_) => return Err(Stop::Error(ProviderErrorKind::Unsupported)),
+        let running_jobs = match frame.running_jobs {
+            Some(source) => match (Interrupt {
+                cancel: &frame.ctx.cancel,
+                deadline: frame.deadline,
+            })
+            .wait(source.running_jobs())
+            .await?
+            {
+                Ok(jobs) => jobs,
+                Err(_) => {
+                    tracing::warn!("running job manifest unavailable; omitting it from compaction");
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
         };
+        let mut prepared =
+            match PreparedCompaction::new(CompactionRequest::new(&safe, &running_jobs)) {
+                Ok(prepared) => prepared,
+                Err(CompactionError::NothingToCompact) => return Ok(None),
+                Err(_) => return Err(Stop::Error(ProviderErrorKind::Unsupported)),
+            };
+        if frame.running_jobs.is_some() {
+            prepared.use_authoritative_background_tasks();
+        }
         let budget = self.bound(&mut prepared.prompt);
         if budget.blocked() || prepared.prompt.max_output == 0 {
             return Err(overflow());

@@ -1,32 +1,194 @@
 use std::collections::BTreeSet;
 use std::io;
-use std::time::{Duration, SystemTime};
+use std::{
+    sync::{Arc, TryLockError},
+    thread,
+    time::{Duration, SystemTime},
+};
 
 use super::journal::{self, Journal, Record};
 use super::{FileCheckpointStore, sync_directory};
-use thalion_core::tool::EffectState;
+use thalion_core::tool::{CancelToken, EffectState};
 
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_BYTES: u64 = 1_000_000_000;
+type ProgressObserver = dyn Fn(f64, &CancelToken) + Send + Sync;
+
+/// Retention thresholds for checkpoint cleanup.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckpointRetention {
+    /// Remove safe checkpoints at least this old.
+    pub max_age: Duration,
+    /// Keep eligible checkpoint data at or below this size where possible.
+    pub max_bytes: u64,
+}
+
+impl Default for CheckpointRetention {
+    fn default() -> Self {
+        Self {
+            max_age: MAX_AGE,
+            max_bytes: MAX_BYTES,
+        }
+    }
+}
+
+/// A cancellable adapter that runs checkpoint cleanup off the async executor.
+pub struct CheckpointGcJob {
+    store: Arc<FileCheckpointStore>,
+    active: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    retention: CheckpointRetention,
+    now: Option<SystemTime>,
+    observer: Option<Arc<ProgressObserver>>,
+}
+
+impl CheckpointGcJob {
+    /// Build a handler using the live active-task source and default retention.
+    pub fn new(
+        store: Arc<FileCheckpointStore>,
+        active: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            store,
+            active: Arc::new(active),
+            retention: CheckpointRetention::default(),
+            now: None,
+            observer: None,
+        }
+    }
+
+    /// Override retention thresholds, primarily for bounded tests.
+    pub fn with_retention(mut self, retention: CheckpointRetention) -> Self {
+        self.retention = retention;
+        self
+    }
+
+    /// Supply a stable clock for deterministic cleanup.
+    pub fn with_time(mut self, now: SystemTime) -> Self {
+        self.now = Some(now);
+        self
+    }
+
+    /// Observe progress from the blocking worker, for hosts and controlled tests.
+    pub fn with_progress_observer(
+        mut self,
+        observer: impl Fn(f64, &CancelToken) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+}
+
+#[async_trait::async_trait]
+impl thalion_core::jobs::JobHandler for CheckpointGcJob {
+    async fn run(
+        &self,
+        execution: thalion_core::jobs::JobExecution,
+    ) -> thalion_core::jobs::JobRunOutcome {
+        use thalion_core::jobs::{JobKind, JobRunOutcome};
+        if execution.kind() != JobKind::CheckpointGc {
+            return JobRunOutcome::Failed;
+        }
+        let store = self.store.clone();
+        let active = self.active.clone();
+        let retention = self.retention;
+        let now = self.now.unwrap_or_else(SystemTime::now);
+        let cancel = execution.cancel_token();
+        let observer = self.observer.clone();
+        match tokio::task::spawn_blocking(move || {
+            let mut report = |value| {
+                execution.report_progress(value);
+                if let Some(observer) = &observer {
+                    observer(value, &cancel);
+                }
+            };
+            store.collect_garbage(now, &active(), retention, &cancel, &mut report)
+        })
+        .await
+        {
+            Ok(Ok(true)) => JobRunOutcome::Succeeded,
+            Ok(Ok(false)) => JobRunOutcome::Cancelled,
+            Ok(Err(_)) | Err(_) => JobRunOutcome::Failed,
+        }
+    }
+}
 
 impl FileCheckpointStore {
     pub(super) fn prune(&self, now: SystemTime, active: Option<&str>) -> io::Result<()> {
+        let active = active.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        self.collect_locked(
+            now,
+            &active,
+            CheckpointRetention::default(),
+            None,
+            |_| {},
+            false,
+        )
+        .map(|_| ())
+    }
+
+    /// Remove safe expired or excess checkpoints. Returns false when cancelled.
+    pub fn collect_garbage(
+        &self,
+        now: SystemTime,
+        active_tasks: &[String],
+        retention: CheckpointRetention,
+        cancel: &CancelToken,
+        mut progress: impl FnMut(f64),
+    ) -> io::Result<bool> {
+        let _guard = loop {
+            if cancel.is_cancelled() {
+                return Ok(false);
+            }
+            match self.state.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(5)),
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err(io::Error::other("checkpoint store lock was poisoned"));
+                }
+            }
+        };
+        self.collect_locked(
+            now,
+            active_tasks,
+            retention,
+            Some(cancel),
+            &mut progress,
+            true,
+        )
+    }
+
+    fn collect_locked(
+        &self,
+        now: SystemTime,
+        active_tasks: &[String],
+        retention: CheckpointRetention,
+        cancel: Option<&CancelToken>,
+        mut progress: impl FnMut(f64),
+        strict: bool,
+    ) -> io::Result<bool> {
         let mut candidates = Vec::new();
         let mut total = 0u64;
         for task in self.task_ids()? {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Ok(false);
+            }
             use cap_fs_ext::DirExt;
             let dir = self.root.open_dir_nofollow(&task)?;
-            let size = dir.entries()?.try_fold(0u64, |size, entry| {
+            let mut size = 0u64;
+            for entry in dir.entries()? {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Ok(false);
+                }
                 let entry = entry?;
                 let len = if entry.file_type()?.is_file() {
                     entry.metadata()?.len()
                 } else {
                     0
                 };
-                Ok::<_, io::Error>(size.saturating_add(len))
-            })?;
+                size = size.saturating_add(len);
+            }
             total = total.saturating_add(size);
-            if active == Some(task.as_str()) {
+            if active_tasks.iter().any(|active| active == &task) {
                 continue;
             }
             // Retention covers the entire application home. It only needs journal
@@ -48,7 +210,7 @@ impl FileCheckpointStore {
                 continue;
             }
             let journal = Journal::parse(records.collect(), end)?;
-            if active.is_some() {
+            if strict || !active_tasks.is_empty() {
                 // A concurrent tool may have saved its backups and still be
                 // collecting the rest of its intent. Keep these until restart.
                 let claimed: BTreeSet<_> = journal
@@ -63,7 +225,7 @@ impl FileCheckpointStore {
             if journal.calls.iter().any(|call| {
                 call.effect.as_ref().is_none_or(|(state, _)| {
                     *state == EffectState::Unknown
-                        && (call.tool != "run_command" || recovered.contains(&call.id))
+                        && (strict || call.tool != "run_command" || recovered.contains(&call.id))
                 }) || call
                     .undo_started
                     .keys()
@@ -77,8 +239,17 @@ impl FileCheckpointStore {
             candidates.push((updated, task, size));
         }
         candidates.sort_unstable();
-        for (updated, task, size) in candidates {
-            if total > MAX_BYTES || now.duration_since(updated).is_ok_and(|age| age >= MAX_AGE) {
+        progress(0.0);
+        let count = candidates.len().max(1) as f64;
+        for (index, (updated, task, size)) in candidates.into_iter().enumerate() {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Ok(false);
+            }
+            if total > retention.max_bytes
+                || now
+                    .duration_since(updated)
+                    .is_ok_and(|age| age >= retention.max_age)
+            {
                 self.root.remove_dir_all(&task)?;
                 sync_directory(&self.root)?;
                 self.checkpoint_index()?
@@ -86,8 +257,14 @@ impl FileCheckpointStore {
                     .map_err(io::Error::other)?;
                 total = total.saturating_sub(size);
             }
+            progress((index + 1) as f64 / count);
         }
-        sync_directory(&self.root)
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Ok(false);
+        }
+        sync_directory(&self.root)?;
+        progress(1.0);
+        Ok(true)
     }
 }
 
