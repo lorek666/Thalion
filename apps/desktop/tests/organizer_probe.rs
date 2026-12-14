@@ -153,6 +153,31 @@ fn verify_checkpoint(folder: &Path, name: &str, partial: bool) -> std::io::Resul
         || fs::read(displaced)? == NEW_PDF)
 }
 
+fn verify_parallel_reads(folder: &Path) -> std::io::Result<bool> {
+    if folder.read_dir()?.collect::<Result<Vec<_>, _>>()?.len() != 9 {
+        return Ok(false);
+    }
+    for (index, file) in FILES.iter().enumerate() {
+        let path = folder.join(file);
+        if !fs::symlink_metadata(&path)?.is_file() || fs::read(path)? != [0, 255, index as u8] {
+            return Ok(false);
+        }
+    }
+    for letter in ['a', 'b', 'c', 'd'] {
+        let directory = folder.join(format!("parallel-{letter}"));
+        if !fs::symlink_metadata(&directory)?.is_dir()
+            || fs::read_dir(&directory)?
+                .collect::<Result<Vec<_>, _>>()?
+                .len()
+                != 1
+            || fs::read(directory.join(format!("marker-{letter}.txt")))? != b"fixture"
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<(), String> {
     let project = folder.join("THALION.md");
     let reference = project_reference();
@@ -183,6 +208,7 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
     }
     let diagnostics = phase.starts_with("organizer-diagnostics-");
     let partial = phase == "organizer-partial-undo";
+    let parallel_reads = phase == "organizer-parallel-reads";
     let checkpoints: &[&str] = if diagnostics {
         &[
             "before-export",
@@ -193,6 +219,8 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
             "export-occupied",
             "export-saved",
         ]
+    } else if parallel_reads {
+        &[]
     } else if partial {
         &[
             "before-refuse",
@@ -223,7 +251,11 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
                 name == "export-staged",
             )
         } else {
-            verify_checkpoint(folder, name, partial)
+            if parallel_reads {
+                verify_parallel_reads(folder)
+            } else {
+                verify_checkpoint(folder, name, partial)
+            }
         }
     };
     let mut previous = None;

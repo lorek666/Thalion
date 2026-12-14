@@ -201,12 +201,11 @@ fn charge(
                 && write <= input - read
                 && total >= read.saturating_add(u.output.unwrap_or_default()) =>
         {
-            total.saturating_sub(read).saturating_add(read.div_ceil(10))
+            total.saturating_sub(read)
         }
-        CacheInputAccounting::Uncached if u.input.is_some() && u.total.is_none() => input
-            .saturating_add(write)
-            .saturating_add(read.div_ceil(10))
-            .saturating_add(output),
+        CacheInputAccounting::Uncached if u.input.is_some() && u.total.is_none() => {
+            input.saturating_add(write).saturating_add(output)
+        }
         CacheInputAccounting::Uncached
             if total
                 >= input
@@ -215,7 +214,7 @@ fn charge(
                     .saturating_add(u.output.unwrap_or_default())
                 && total != u64::MAX =>
         {
-            total.saturating_sub(read).saturating_add(read.div_ceil(10))
+            total.saturating_sub(read)
         }
         _ => total,
     }
@@ -380,7 +379,7 @@ impl ModelMeter {
 mod metering_tests {
     use super::*;
     #[test]
-    fn cached_reads_are_discounted_once_and_writes_count_in_full() {
+    fn cached_reads_are_excluded_and_writes_count_in_full() {
         let mut u = Usage {
             input: Some(1000),
             cached_input: Some(800),
@@ -389,12 +388,12 @@ mod metering_tests {
             total: Some(1040),
             ..Usage::default()
         };
-        assert_eq!(charge(&u, CacheInputAccounting::Inclusive, 900, 90), 320);
+        assert_eq!(charge(&u, CacheInputAccounting::Inclusive, 900, 90), 240);
         assert_eq!(charge(&u, CacheInputAccounting::Unknown, 900, 90), 1040);
         u.input = Some(150);
-        assert_eq!(charge(&u, CacheInputAccounting::Uncached, 900, 90), 320);
+        assert_eq!(charge(&u, CacheInputAccounting::Uncached, 900, 90), 240);
         u.total = None;
-        assert_eq!(charge(&u, CacheInputAccounting::Uncached, 900, 90), 320);
+        assert_eq!(charge(&u, CacheInputAccounting::Uncached, 900, 90), 240);
         assert_eq!(
             charge(&Usage::default(), CacheInputAccounting::Unknown, 900, 90),
             990

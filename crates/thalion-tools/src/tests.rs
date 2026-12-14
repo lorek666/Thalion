@@ -102,6 +102,10 @@ impl PermissionService for RejectWrites {
         _answer: UserAnswer,
     ) {
     }
+
+    fn mark_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
+
+    fn clear_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
 }
 
 #[cfg(unix)]
@@ -141,6 +145,10 @@ impl PermissionService for AllowAll {
         _answer: UserAnswer,
     ) {
     }
+
+    fn mark_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
+
+    fn clear_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
 }
 
 struct InvalidSchemaTool;
@@ -913,6 +921,8 @@ async fn file_read_keeps_the_approved_document_when_its_alias_is_removed() {
             Decision::Allow
         }
         fn record_answer(&self, _: &CallOrigin<'_>, _: &str, _: &str, _: UserAnswer) {}
+        fn mark_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
+        fn clear_untrusted_service_data(&self, _: &CallOrigin<'_>) {}
     }
     let workspace = tempfile::tempdir().unwrap();
     #[cfg(target_os = "linux")]

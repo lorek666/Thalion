@@ -1,5 +1,6 @@
 //! A model response and its ordered, permission-gated tool batch.
 use super::*;
+use crate::permission::CallOrigin;
 use crate::provider::ToolSpec;
 use crate::tool::ReadLedger;
 use model::ModelObservation;
@@ -109,13 +110,23 @@ impl Agent<'_> {
             );
             accounting.observe(model.tokens);
             context.stop_pending(history, frame, accounting).await;
-            if overflow
-                && !retried
-                && accounting.check().is_ok()
-                && context.recover(history, frame, accounting, specs).await?
-            {
-                retried = true;
-                continue;
+            if overflow && !retried {
+                let reserved_step = accounting.steps;
+                accounting.steps = accounting.steps.saturating_sub(1);
+                if accounting.check().is_ok() {
+                    match context.recover(history, frame, accounting, specs).await {
+                        Ok(true) => {
+                            retried = true;
+                            continue;
+                        }
+                        Ok(false) => {}
+                        Err(stop) => {
+                            accounting.steps = reserved_step;
+                            return Err(stop);
+                        }
+                    }
+                }
+                accounting.steps = reserved_step;
             }
             let stop = result
                 .as_ref()
@@ -214,14 +225,18 @@ impl Step {
         };
         let mut stop = self.stop;
         // A read and an edit proposed together cannot authorize one another.
-        if history.omit_before < history.messages.len().saturating_sub(1) {
-            state.pending_reads.publish_to(&frame.ctx.ledger);
-        }
-        state.pending_reads = Arc::default();
-        let read_ctx = ToolCtx {
-            ledger: state.pending_reads.clone(),
-            ..frame.ctx.clone()
-        };
+        let visible_reads = history
+            .messages_for_request(frame.task_start, false)
+            .visible_read_results;
+        state
+            .pending_reads
+            .retain_visible_results(&frame.ctx.task_id, &visible_reads);
+        state.pending_reads.publish_to(&frame.ctx.ledger);
+        frame
+            .ctx
+            .ledger
+            .retain_visible_results(&frame.ctx.task_id, &visible_reads);
+        state.pending_reads = Arc::new(frame.ctx.ledger.staging());
         let width = if self
             .calls
             .iter()
@@ -232,8 +247,23 @@ impl Step {
             1
         };
         for batch in self.calls.chunks(width) {
-            let mut tasks = Vec::new();
+            let mut contexts = Vec::with_capacity(batch.len());
+            let mut read_ledgers = Vec::with_capacity(batch.len());
             for call in batch {
+                let read_ledger =
+                    (call.name == "read_file").then(|| Arc::new(state.pending_reads.staging()));
+                contexts.push(if let Some(ledger) = &read_ledger {
+                    ToolCtx {
+                        ledger: Arc::clone(ledger),
+                        ..frame.ctx.clone()
+                    }
+                } else {
+                    frame.ctx.clone()
+                });
+                read_ledgers.push(read_ledger);
+            }
+            let mut tasks = Vec::new();
+            for (call, ctx) in batch.iter().zip(&contexts) {
                 tools::announce(
                     frame.events,
                     call,
@@ -244,15 +274,12 @@ impl Step {
                 if stop.is_none() && state.repeat.hit(call) {
                     stop = Some(Stop::Repeated);
                 }
-                let ctx = if call.name == "read_file" {
-                    &read_ctx
-                } else {
-                    frame.ctx
-                };
                 tasks.push(self.invoke(agent, frame, call, ctx, state.reference_only, stop));
             }
             let results = futures::future::join_all(tasks).await;
-            for (call, (result, trace)) in batch.iter().zip(results) {
+            for ((call, (result, trace)), read_ledger) in
+                batch.iter().zip(results).zip(read_ledgers)
+            {
                 if call.name == SEARCH
                     && !result.is_error
                     && let Some(query) = call.args["query"].as_str()
@@ -263,12 +290,28 @@ impl Step {
                 }
                 if call.name.contains("__") && !result.is_error {
                     history.mark_service_result(frame.task_start);
+                    agent.permission.mark_untrusted_service_data(&CallOrigin {
+                        session_id: &frame.ctx.session_id,
+                        task_id: &frame.ctx.task_id,
+                        workspace: &frame.ctx.workspace,
+                    });
                 }
                 let public = is_public_reference_tool(&call.name);
                 state.reference_only |= public;
                 history.telemetry.spans.push(trace);
                 let artifact_id = result.artifact_id.clone();
-                history.push_tool_observation(tool_message(call, result), artifact_id, public);
+                let read_result_id =
+                    (call.name == "read_file" && !result.is_error).then(crate::tool::new_tool_id);
+                history.push_tool_observation(
+                    tool_message(call, result),
+                    artifact_id,
+                    public,
+                    read_result_id.clone(),
+                );
+                if let (Some(ledger), Some(result_id)) = (read_ledger, read_result_id) {
+                    ledger.rekey_result(&call.id, &result_id);
+                    ledger.publish_to(&state.pending_reads);
+                }
             }
         }
         stop.or_else(|| interrupt.current())

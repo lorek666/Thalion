@@ -365,6 +365,7 @@ impl<'a> ContextRun<'a> {
         let RequestProjection {
             mut messages,
             current_turn_at,
+            ..
         } = projection;
         let current = messages.split_off(current_turn_at);
         let mut layout = PromptLayout::new(

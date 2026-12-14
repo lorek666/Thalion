@@ -34,6 +34,19 @@ impl Approver for Answer {
     }
 }
 
+#[derive(Default)]
+struct RecordingApprover {
+    tools: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Approver for RecordingApprover {
+    async fn approve(&self, request: &ApprovalRequest) -> UserAnswer {
+        self.tools.lock().unwrap().push(request.tool.clone());
+        UserAnswer::ApprovedForSession
+    }
+}
+
 fn request() -> TaskRequest {
     TaskRequest {
         model: "fixture".into(),
@@ -2278,6 +2291,7 @@ async fn overflow_retries_once_after_shrinking_without_repeating_reads_or_mutati
         let agent = Agent::new(&provider, &local, &perm, &Answer(UserAnswer::Refused));
         let mut history = SessionHistory::default();
         let mut task = request();
+        task.limits.max_steps = 3;
         task.limits.max_tokens = 64000;
         let finish = agent.run_task(&mut history, task, &ctx, |_| {}).await;
         assert_eq!(
@@ -2287,6 +2301,10 @@ async fn overflow_retries_once_after_shrinking_without_repeating_reads_or_mutati
             } else {
                 TaskOutcome::Completed
             }
+        );
+        assert_eq!(
+            finish.steps, 3,
+            "the failed overflow reservation is reused by its retry"
         );
         let requests = provider.requests();
         assert_eq!(requests.len(), 4);
@@ -2320,6 +2338,201 @@ async fn overflow_retries_once_after_shrinking_without_repeating_reads_or_mutati
             2
         );
     }
+}
+
+#[tokio::test]
+async fn a_compacted_file_read_cannot_authorize_a_later_full_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let original = "readable marker from the first file\n".repeat(180);
+    fs::write(ctx.workspace.join("first.txt"), &original).unwrap();
+    fs::write(ctx.workspace.join("second.txt"), "visible second file").unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "read-first",
+                "read_file",
+                json!({"path":"first.txt"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "read-second",
+                "read_file",
+                json!({"path":"second.txt"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        Reply::Error(ProviderError::ContextOverflow),
+        reply(
+            vec![proposed(
+                "blind-write",
+                "write_file",
+                json!({"path":"first.txt","content":"blind replacement"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+
+    let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 5);
+    let retried_results = results(&requests[3].messages);
+    assert!(
+        retried_results.iter().any(|(id, text, _)| {
+            *id == "read-first" && text.contains("Earlier output omitted")
+        })
+    );
+    assert!(
+        retried_results
+            .iter()
+            .any(|(id, text, _)| { *id == "read-second" && text.contains("visible second file") })
+    );
+    assert!(
+        fs::read(ctx.workspace.join("first.txt")).unwrap() == original.as_bytes(),
+        "a hidden file result must not authorize a blind overwrite"
+    );
+    let write_result = results(history.messages())
+        .into_iter()
+        .find(|(id, _, _)| *id == "blind-write")
+        .expect("the blind overwrite proposal has a result");
+    assert!(write_result.2);
+    assert!(write_result.1.contains("Read the entire file again"));
+}
+
+#[tokio::test]
+async fn a_partial_file_read_cannot_authorize_a_full_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let original = "visible only through the archived result\n".repeat(700);
+    fs::write(ctx.workspace.join("large.txt"), &original).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "read-large",
+                "read_file",
+                json!({"path":"large.txt"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "blind-write",
+                "write_file",
+                json!({"path":"large.txt","content":"blind replacement"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+
+    let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    let requests = provider.requests();
+    let read_result = results(&requests[1].messages);
+    assert_eq!(read_result.len(), 1);
+    assert!(
+        read_result[0].1.contains("Displayed lines")
+            && read_result[0].1.contains("Continue with offset"),
+        "the read must explicitly show that more file content remains"
+    );
+    assert_eq!(
+        fs::read(ctx.workspace.join("large.txt")).unwrap(),
+        original.as_bytes(),
+        "an archive pointer does not prove the model saw the file body"
+    );
+    let write_result = results(history.messages())
+        .into_iter()
+        .find(|(id, _, _)| *id == "blind-write")
+        .expect("the blind overwrite proposal has a result");
+    assert!(write_result.2);
+    assert!(write_result.1.contains("Read the entire file again"));
+}
+
+#[tokio::test]
+async fn a_staged_old_read_does_not_replace_the_snapshot_after_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    fs::write(ctx.workspace.join("note.txt"), "original line\n").unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "initial-read",
+                "read_file",
+                json!({"path":"note.txt"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![
+                proposed("staged-read", "read_file", json!({"path":"note.txt"})),
+                proposed(
+                    "edit",
+                    "edit_file",
+                    json!({"path":"note.txt","old_string":"original line","new_string":"edited line"}),
+                ),
+            ],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "write-after-edit",
+                "write_file",
+                json!({"path":"note.txt","content":"final line\n"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let permission = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permission,
+        &Answer(UserAnswer::Approved),
+    );
+    let mut history = SessionHistory::default();
+
+    let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    let write_result = results(history.messages())
+        .into_iter()
+        .find(|(id, _, _)| *id == "write-after-edit")
+        .expect("the write after the edit has a result");
+    assert!(
+        !write_result.2,
+        "a stale staged read incorrectly rejected a write after the edit: {}",
+        write_result.1
+    );
+    assert_eq!(
+        fs::read(ctx.workspace.join("note.txt")).unwrap(),
+        b"final line\n"
+    );
 }
 
 #[tokio::test]
@@ -2560,7 +2773,7 @@ async fn model_calibration_is_bounded_and_does_not_cross_models() {
 }
 
 #[tokio::test]
-async fn concurrent_reads_really_overlap_and_preserve_proposal_order() {
+async fn four_concurrent_reads_really_overlap_and_preserve_proposal_order() {
     use thalion_core::agent::{Dispatch, ToolDispatcher, ToolEventSink};
     use thalion_core::provider::ToolSpec;
     struct Reads(tokio::sync::Barrier);
@@ -2595,16 +2808,16 @@ async fn concurrent_reads_really_overlap_and_preserve_proposal_order() {
     let ctx = context(&dir, "session", "task");
     let provider = MockProvider::new([
         reply(
-            vec![
-                proposed("first", "read_file", json!({"path":"a"})),
-                proposed("second", "read_file", json!({"path":"b"})),
-            ],
+            ["first", "second", "third", "fourth"]
+                .into_iter()
+                .map(|id| proposed(id, "read_file", json!({"path":id})))
+                .collect(),
             StopReason::ToolUse,
         ),
         final_reply(),
     ]);
     let mut history = SessionHistory::default();
-    let reads = Reads(tokio::sync::Barrier::new(2));
+    let reads = Reads(tokio::sync::Barrier::new(4));
     let perm = DefaultPermissionService::new();
     let agent = Agent::new(&provider, &reads, &perm, &Answer(UserAnswer::Refused));
     let end = tokio::time::timeout(
@@ -2616,7 +2829,83 @@ async fn concurrent_reads_really_overlap_and_preserve_proposal_order() {
     assert_eq!(end.outcome, TaskOutcome::Completed);
     assert_eq!(
         results(&provider.requests()[1].messages),
-        [("first", "first", false), ("second", "second", false)]
+        [
+            ("first", "first", false),
+            ("second", "second", false),
+            ("third", "third", false),
+            ("fourth", "fourth", false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn four_parallel_reads_reach_the_desktop_task_without_tool_event_order_assumptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        fs::write(ctx.workspace.join(name), name).unwrap();
+    }
+    let provider = MockProvider::new([
+        reply(
+            ["a.txt", "b.txt", "c.txt", "d.txt"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    proposed(&format!("read-{index}"), "read_file", json!({"path":path}))
+                })
+                .collect(),
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let registry = registry();
+    let permissions = DefaultPermissionService::new();
+    let agent = Agent::new(
+        &provider,
+        &registry,
+        &permissions,
+        &Answer(UserAnswer::Refused),
+    );
+    let mut history = SessionHistory::default();
+    let event_pairs = Arc::new(Mutex::new(BTreeMap::<String, Vec<&'static str>>::new()));
+    let observed_pairs = Arc::clone(&event_pairs);
+    let finish = agent
+        .run_task(&mut history, request(), &ctx, move |event| match event {
+            Event::ToolStarted(started) => observed_pairs
+                .lock()
+                .unwrap()
+                .entry(started.tool_call_id.clone())
+                .or_default()
+                .push("started"),
+            Event::ToolFinished(finished) => observed_pairs
+                .lock()
+                .unwrap()
+                .entry(finished.tool_call_id.clone())
+                .or_default()
+                .push("finished"),
+            _ => {}
+        })
+        .await;
+
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    assert_eq!(
+        results(&provider.requests()[1].messages)
+            .into_iter()
+            .map(|(_, text, _)| text.split('\n').next().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        [
+            "     1\ta.txt",
+            "     1\tb.txt",
+            "     1\tc.txt",
+            "     1\td.txt"
+        ]
+    );
+    let event_pairs = event_pairs.lock().unwrap();
+    assert_eq!(event_pairs.len(), 4);
+    assert!(
+        event_pairs
+            .values()
+            .all(|events| events == &["started", "finished"])
     );
 }
 
@@ -2667,6 +2956,59 @@ async fn mcp_text_is_tagged_and_not_replayed_as_new_task_authority() {
     );
     let later = serde_json::to_string(&requests[2]).unwrap();
     assert!(!later.contains("fixture library") && !later.contains("derived noon answer"));
+}
+
+#[tokio::test]
+async fn mcp_result_requires_per_call_confirmation_for_later_writes_despite_session_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let mut local = registry();
+    local
+        .register(Arc::new(PublicPageFixture("calendar__lookup")))
+        .unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed(
+                "remote",
+                "calendar__lookup",
+                json!({"url":"sample"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "write-a",
+                "write_file",
+                json!({"path":"first.txt","content":"first"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "write-b",
+                "write_file",
+                json!({"path":"second.txt","content":"second"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let permissions = DefaultPermissionService::new();
+    let approver = RecordingApprover::default();
+    let agent = Agent::new(&provider, &local, &permissions, &approver);
+    let mut history = SessionHistory::default();
+    let finish = agent.run_task(&mut history, request(), &ctx, |_| {}).await;
+
+    assert_eq!(finish.outcome, TaskOutcome::Completed);
+    assert_eq!(fs::read(ctx.workspace.join("first.txt")).unwrap(), b"first");
+    assert_eq!(
+        fs::read(ctx.workspace.join("second.txt")).unwrap(),
+        b"second"
+    );
+    assert_eq!(
+        *approver.tools.lock().unwrap(),
+        ["calendar__lookup", "write_file", "write_file"]
+    );
 }
 
 #[tokio::test]
@@ -2740,4 +3082,133 @@ async fn artifact_page_reports_the_actual_utf8_continuation_offset_to_the_model(
     assert_eq!(page["untrusted_tool_result"]["artifact_id"], id);
     assert_eq!(page["untrusted_tool_result"]["next_offset"], 5);
     assert_eq!(page["untrusted_tool_result"]["content"], "😀q");
+}
+
+#[tokio::test]
+async fn omitted_read_cannot_survive_via_an_edit_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let path = ctx.workspace.join("note.txt");
+    let tail = "unchanged payload\n".repeat(1_000);
+    fs::write(&path, format!("start\n{tail}")).unwrap();
+    let provider = MockProvider::new([
+        reply(
+            vec![proposed("a", "read_file", json!({"path":"note.txt"}))],
+            StopReason::ToolUse,
+        ),
+        reply(
+            vec![proposed(
+                "b",
+                "edit_file",
+                json!({"path":"note.txt","old_string":"start","new_string":"edited"}),
+            )],
+            StopReason::ToolUse,
+        ),
+        Reply::Error(ProviderError::ContextOverflow),
+        reply(
+            vec![
+                proposed(
+                    "c",
+                    "edit_file",
+                    json!({"path":"note.txt","old_string":"edited","new_string":"guessed"}),
+                ),
+                proposed(
+                    "d",
+                    "write_file",
+                    json!({"path":"note.txt","content":"blind replacement"}),
+                ),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(end.outcome, TaskOutcome::Completed);
+    let wire = provider.requests();
+    assert!(
+        results(&wire[3].messages)[0]
+            .1
+            .contains("Earlier output omitted")
+    );
+    let responses = results(history.messages());
+    assert!(!responses[1].2);
+    assert!(
+        responses[2].2 && responses[3].2,
+        "an edit alone cannot stand in for its omitted source: {responses:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("edited\n{tail}")
+    );
+}
+
+#[tokio::test]
+async fn omitted_read_loses_only_its_own_page_even_if_provider_reuses_an_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir, "session", "task");
+    let path = ctx.workspace.join("note.txt");
+    let first = format!("first {}\n", "payload ".repeat(125));
+    fs::write(&path, format!("{first}second\n")).unwrap();
+    let page = |offset| {
+        reply(
+            vec![proposed(
+                "reused",
+                "read_file",
+                json!({"path":"note.txt","offset":offset,"limit":1}),
+            )],
+            StopReason::ToolUse,
+        )
+    };
+    let provider = MockProvider::new([
+        page(1),
+        page(2),
+        Reply::Error(ProviderError::ContextOverflow),
+        reply(
+            vec![
+                proposed(
+                    "blind",
+                    "edit_file",
+                    json!({"path":"note.txt","old_string":"first","new_string":"wrong"}),
+                ),
+                proposed(
+                    "seen",
+                    "edit_file",
+                    json!({"path":"note.txt","old_string":"second","new_string":"right"}),
+                ),
+            ],
+            StopReason::ToolUse,
+        ),
+        final_reply(),
+    ]);
+    let mut history = SessionHistory::default();
+    let end = Agent::new(
+        &provider,
+        &registry(),
+        &DefaultPermissionService::new(),
+        &Answer(UserAnswer::Approved),
+    )
+    .run_task(&mut history, request(), &ctx, |_| {})
+    .await;
+    assert_eq!(end.outcome, TaskOutcome::Completed);
+    let wire = provider.requests();
+    let retry = results(&wire[3].messages);
+    assert!(retry[0].1.contains("Earlier output omitted") && retry[1].1.contains("second"));
+    let responses = results(history.messages());
+    assert!(
+        responses[2].2,
+        "reusing a call id must not retain a hidden page"
+    );
+    assert!(!responses[3].2);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{first}right\n")
+    );
 }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thalion_core::agent::SessionHistory;
+use thalion_core::session::LimitKind;
 use thalion_core::session::cli_scoped_session_id;
 use thalion_core::store::{AppendedMessage, Store};
 use thalion_core::telemetry::redact;
@@ -28,6 +29,8 @@ pub(crate) struct Pointer {
     nonce: String,
     last_seq: u64,
     last_message_id: String,
+    #[serde(default)]
+    pub pending_limit: Option<LimitKind>,
 }
 
 #[derive(Clone)]
@@ -145,7 +148,7 @@ impl Scope {
         home: &Path,
         identity: &SessionIdentity,
         pair: &[AppendedMessage],
-    ) -> io::Result<()> {
+    ) -> io::Result<Pointer> {
         let [user, assistant] = pair else {
             return Err(invalid());
         };
@@ -167,42 +170,80 @@ impl Scope {
             nonce: identity.nonce.clone(),
             last_seq: last.seq,
             last_message_id: last.id.clone(),
+            pending_limit: None,
         };
         let (scope, home) = (self.clone(), home.to_owned());
+        let persisted = proof.clone();
+        tokio::task::spawn_blocking(move || write_pointer(&scope, &home, &persisted))
+            .await
+            .map_err(io::Error::other)??;
+        Ok(proof)
+    }
+
+    pub async fn set_limit_notice(
+        &self,
+        home: &Path,
+        expected: &Pointer,
+        limit: Option<LimitKind>,
+    ) -> io::Result<Pointer> {
+        let (scope, home, expected) = (self.clone(), home.to_owned(), expected.clone());
         tokio::task::spawn_blocking(move || {
-            let directory = home.join(POINTER_DIR);
-            match fs::create_dir(&directory) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-            check_directory(&directory)?;
             let path = scope.path(&home);
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) if !metadata.is_file() => return Err(invalid()),
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file() || metadata.len() > MAX_PROOF_BYTES {
+                return Err(invalid());
             }
-            let temporary = directory.join(new_tool_id());
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temporary)?;
-            let outcome = (|| {
-                file.write_all(&serde_json::to_vec(&proof).map_err(io::Error::other)?)?;
-                file.sync_all()?;
-                drop(file);
-                fs::rename(&temporary, path)
-            })();
-            if outcome.is_err() {
-                let _ = fs::remove_file(temporary);
+            let mut bytes = Vec::new();
+            File::open(&path)?
+                .take(MAX_PROOF_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PROOF_BYTES {
+                return Err(invalid());
             }
-            outcome
+            let current: Pointer = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            if current != expected {
+                return Err(invalid());
+            }
+            let mut updated = current;
+            updated.pending_limit = limit;
+            write_pointer(&scope, &home, &updated)?;
+            Ok(updated)
         })
         .await
         .map_err(io::Error::other)?
     }
+}
+
+fn write_pointer(scope: &Scope, home: &Path, proof: &Pointer) -> io::Result<()> {
+    let directory = home.join(POINTER_DIR);
+    match fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    check_directory(&directory)?;
+    let path = scope.path(home);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => return Err(invalid()),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let temporary = directory.join(new_tool_id());
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)?;
+    let outcome = (|| {
+        file.write_all(&serde_json::to_vec(proof).map_err(io::Error::other)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    outcome
 }
 
 fn check_directory(path: &Path) -> io::Result<()> {
@@ -229,6 +270,7 @@ mod t18_scope_tests {
     use super::*;
     use crate::interactive::{ChatLaunch, ChatMode, chat};
     use thalion_core::provider::{StopReason, StreamEvent};
+    use thalion_core::session::LimitKind;
     use thalion_providers::mock::{MockProvider, Reply};
 
     #[tokio::test]
@@ -289,6 +331,89 @@ mod t18_scope_tests {
         assert!(south.load(&home, &workspace, "mock", "mock").await.is_err());
         let (again, _) = north.load(&home, &workspace, "mock", "mock").await?;
         assert_eq!(again, north_saved);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn t18_resume_restores_a_pending_limit_notice_then_clears_it_after_completion()
+    -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let local = directory.path().join("workspace");
+        fs::create_dir(&local)?;
+        let workspace = crate::cli::canonicalize_path(&local)?;
+        let home = directory.path().join("home");
+        let scope = Scope::new(&workspace, "ordinary-limit-fixture-provider-slot", "mock")?;
+        let first = MockProvider::new([Reply::Stream(vec![
+            Ok(StreamEvent::TextDelta("Saved the earlier answer.".into())),
+            Ok(StreamEvent::Done(StopReason::EndTurn)),
+        ])]);
+        chat(ChatLaunch {
+            provider: &first,
+            workspace: workspace.clone(),
+            home: home.clone(),
+            model: "mock".into(),
+            first: "Keep this completed answer.".into(),
+            one_shot: true,
+            mode: ChatMode::OfflineMock,
+            locale: "en",
+            scope: scope.clone(),
+            proof: None,
+        })
+        .await?;
+        let (saved, _) = scope.load(&home, &workspace, "mock", "mock").await?;
+        let interrupted = MockProvider::new([Reply::Stream(vec![
+            Ok(StreamEvent::TextDelta(
+                "Do not resume this incomplete answer.".into(),
+            )),
+            Ok(StreamEvent::Usage(thalion_core::provider::Usage {
+                total: Some(200_000),
+                ..Default::default()
+            })),
+            Ok(StreamEvent::Done(StopReason::EndTurn)),
+        ])]);
+        chat(ChatLaunch {
+            provider: &interrupted,
+            workspace: workspace.clone(),
+            home: home.clone(),
+            model: "mock".into(),
+            first: "Exhaust the budget.".into(),
+            one_shot: true,
+            mode: ChatMode::OfflineMock,
+            locale: "en",
+            scope: scope.clone(),
+            proof: Some(saved.clone()),
+        })
+        .await?;
+        let (limited, tail) = scope.load(&home, &workspace, "mock", "mock").await?;
+        assert_eq!(limited.last_message_id, saved.last_message_id);
+        assert_eq!(tail.messages().len(), 2);
+        assert_eq!(interrupted.requests().len(), 1);
+        assert_eq!(limited.pending_limit, Some(LimitKind::Tokens));
+
+        let resumed = MockProvider::new([Reply::Stream(vec![
+            Ok(StreamEvent::TextDelta("Continued safely.".into())),
+            Ok(StreamEvent::Done(StopReason::EndTurn)),
+        ])]);
+        chat(ChatLaunch {
+            provider: &resumed,
+            workspace: workspace.clone(),
+            home: home.clone(),
+            model: "mock".into(),
+            first: "Continue from the saved answer.".into(),
+            one_shot: true,
+            mode: ChatMode::OfflineMock,
+            locale: "en",
+            scope: scope.clone(),
+            proof: Some(limited),
+        })
+        .await?;
+        assert!(
+            resumed.requests()[0]
+                .dynamic_environment
+                .contains("{\"thalion.limit_reached\":\"tokens\"}")
+        );
+        let (after_completion, _) = scope.load(&home, &workspace, "mock", "mock").await?;
+        assert_eq!(after_completion.pending_limit, None);
         Ok(())
     }
 }

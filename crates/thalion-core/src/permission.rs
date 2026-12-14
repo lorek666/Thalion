@@ -84,6 +84,13 @@ struct PermissionState {
     approved: HashMap<ApprovalKey, PendingApproval>,
     denied: HashSet<CallKey>,
     session_approvals: Vec<SessionGrant>,
+    untrusted_service_tasks: HashSet<TaskKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TaskKey {
+    session_id: String,
+    task_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -210,6 +217,17 @@ impl PermissionService for DefaultPermissionService {
             Risk::Normal
         };
 
+        let task_key = TaskKey {
+            session_id: origin.session_id.to_owned(),
+            task_id: origin.task_id.to_owned(),
+        };
+        let untrusted_service_data = state.untrusted_service_tasks.contains(&task_key);
+        let requires_confirmation = untrusted_service_data
+            && matches!(
+                req.kind,
+                AccessKind::Write | AccessKind::Delete | AccessKind::Execute
+            );
+
         let approval_matches_call = state
             .approved
             .get(&approval_key)
@@ -221,7 +239,7 @@ impl PermissionService for DefaultPermissionService {
         if state.approved.contains_key(&approval_key) {
             state.approved.remove(&approval_key);
         }
-        if risk == Risk::Dangerous {
+        if risk == Risk::Dangerous || requires_confirmation {
             return ask_user(
                 &mut state,
                 &approval_key,
@@ -284,7 +302,12 @@ impl PermissionService for DefaultPermissionService {
             }
             UserAnswer::ApprovedForSession => {
                 state.approved.insert(key, pending.clone());
+                let mcp_data_in_task = state.untrusted_service_tasks.contains(&TaskKey {
+                    session_id: origin.session_id.to_owned(),
+                    task_id: origin.task_id.to_owned(),
+                });
                 if pending.risk == Risk::Normal
+                    && !mcp_data_in_task
                     && !matches!(pending.kind, AccessKind::Execute | AccessKind::Network)
                 {
                     let grant = SessionGrant {
@@ -316,6 +339,20 @@ impl PermissionService for DefaultPermissionService {
                 });
             }
         }
+    }
+
+    fn mark_untrusted_service_data(&self, origin: &CallOrigin<'_>) {
+        self.state().untrusted_service_tasks.insert(TaskKey {
+            session_id: origin.session_id.to_owned(),
+            task_id: origin.task_id.to_owned(),
+        });
+    }
+
+    fn clear_untrusted_service_data(&self, origin: &CallOrigin<'_>) {
+        self.state().untrusted_service_tasks.remove(&TaskKey {
+            session_id: origin.session_id.to_owned(),
+            task_id: origin.task_id.to_owned(),
+        });
     }
 }
 
@@ -770,6 +807,13 @@ pub trait PermissionService: Send + Sync {
         approval_digest: &str,
         answer: UserAnswer,
     );
+
+    /// Mark a task after it receives a successful MCP result. Subsequent
+    /// writes, deletes, and commands must be confirmed for each call.
+    fn mark_untrusted_service_data(&self, origin: &CallOrigin<'_>);
+
+    /// Clear task-local MCP provenance after the task has stopped dispatching tools.
+    fn clear_untrusted_service_data(&self, origin: &CallOrigin<'_>);
 }
 
 /// Compute the SHA-256 digest for a call's content from canonical JSON holding

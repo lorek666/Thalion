@@ -885,6 +885,98 @@ fn one_time_approval_is_bound_to_the_approved_call_id() {
 }
 
 #[test]
+fn mcp_task_data_forces_each_write_delete_and_command_through_permission_service() {
+    let workspace = Workspace::new();
+    let service = DefaultPermissionService::with_sandbox_available(true);
+    let origin = workspace.origin("session-1", "task-1");
+    let path = workspace.root.join("notes.txt");
+    let first = call(
+        "write-a",
+        "write_file",
+        json!({"path":"notes.txt","content":"first"}),
+    );
+    let digest = ask_digest(decision_for(
+        &service,
+        &workspace,
+        &first,
+        AccessKind::Write,
+        std::slice::from_ref(&path),
+        None,
+    ))
+    .expect("initial write asks");
+    service.record_answer(&origin, &first.id, &digest, UserAnswer::ApprovedForSession);
+    assert_eq!(
+        decision_for(
+            &service,
+            &workspace,
+            &first,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::Allow
+    );
+
+    service.mark_untrusted_service_data(&origin);
+    let second = call(
+        "write-b",
+        "write_file",
+        json!({"path":"notes.txt","content":"second"}),
+    );
+    assert!(matches!(
+        decision_for(
+            &service,
+            &workspace,
+            &second,
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::AskUser { .. }
+    ));
+    assert!(matches!(
+        decision_for(
+            &service,
+            &workspace,
+            &call("delete", "delete_file", json!({"path":"notes.txt"})),
+            AccessKind::Delete,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::AskUser { .. }
+    ));
+    assert!(matches!(
+        decision_for(
+            &service,
+            &workspace,
+            &call("command", "run_command", json!({"argv":["echo","ok"]})),
+            AccessKind::Execute,
+            &[],
+            Some(vec!["echo", "ok"]),
+        ),
+        Decision::AskUser { .. }
+    ));
+
+    service.clear_untrusted_service_data(&origin);
+    assert_eq!(
+        decision_for(
+            &service,
+            &workspace,
+            &call(
+                "write-c",
+                "write_file",
+                json!({"path":"notes.txt","content":"third"}),
+            ),
+            AccessKind::Write,
+            std::slice::from_ref(&path),
+            None,
+        ),
+        Decision::Allow,
+        "task-local confirmation requirements do not escape into a later task"
+    );
+}
+
+#[test]
 fn one_time_approval_allows_the_original_call_once() {
     let workspace = Workspace::new();
     let service = DefaultPermissionService::with_sandbox_available(true);
@@ -1424,4 +1516,36 @@ fn paths_outside_the_workspace_are_denied_even_when_access_is_read_only() {
         ),
         Decision::Deny(DenyReason::OutsideWorkspace)
     );
+}
+
+#[test]
+fn mcp_scoped_approval_does_not_create_a_session_grant_for_a_future_task() {
+    let workspace = Workspace::new();
+    let service = DefaultPermissionService::new();
+    let origin = workspace.origin("session-1", "task-1");
+    let path = workspace.root.join("notes.txt");
+    let mutation = call(
+        "write",
+        "write_file",
+        json!({"path":"notes.txt","content":"a"}),
+    );
+    let req = request(AccessKind::Write, &[path], None);
+    service.mark_untrusted_service_data(&origin);
+    let digest = ask_digest(service.decide(&origin, &mutation, SCHEMA, &req)).unwrap();
+    service.record_answer(
+        &origin,
+        &mutation.id,
+        &digest,
+        UserAnswer::ApprovedForSession,
+    );
+    assert_eq!(
+        service.decide(&origin, &mutation, SCHEMA, &req),
+        Decision::Allow
+    );
+    service.clear_untrusted_service_data(&origin);
+    let next = workspace.origin("session-1", "task-2");
+    assert!(matches!(
+        service.decide(&next, &mutation, SCHEMA, &req),
+        Decision::AskUser { .. }
+    ));
 }
