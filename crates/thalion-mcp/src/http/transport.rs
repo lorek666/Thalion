@@ -17,7 +17,9 @@ use rmcp::{
 };
 use sse_stream::{Sse, SseStream};
 
+use crate::McpSecretToken;
 use crate::calls::DEFAULT_CALL_TIMEOUT;
+use crate::pool::DirectorySnapshot;
 
 const SESSION: &str = "mcp-session-id";
 const JSON: &str = "application/json";
@@ -31,15 +33,34 @@ pub(super) struct DirectoryHttpClient {
     client: Client,
     endpoint: Url,
     bytes: NonZeroUsize,
+    credential: Option<McpSecretToken>,
+    snapshot: tokio::sync::watch::Sender<DirectorySnapshot>,
 }
 
 impl DirectoryHttpClient {
-    pub(super) fn new(client: Client, endpoint: Url, bytes: NonZeroUsize) -> Self {
+    pub(super) fn new(
+        client: Client,
+        endpoint: Url,
+        bytes: NonZeroUsize,
+        credential: Option<McpSecretToken>,
+        snapshot: tokio::sync::watch::Sender<DirectorySnapshot>,
+    ) -> Self {
         Self {
             client,
             endpoint,
             bytes,
+            credential,
+            snapshot,
         }
+    }
+
+    fn http_failure(&self, status: StatusCode, has_session: bool) -> Failure {
+        if self.credential.is_some()
+            && matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+        {
+            DirectorySnapshot::invalidate(&self.snapshot);
+        }
+        http_failure(status, has_session)
     }
 
     fn request(
@@ -66,6 +87,12 @@ impl DirectoryHttpClient {
         }
         if let Some(session) = session {
             request = request.header(SESSION, session);
+        }
+        if let Some(token) = &self.credential {
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+                .map_err(|_| Failure::UnexpectedServerResponse("invalid credential".into()))?;
+            value.set_sensitive(true);
+            request = request.header(AUTHORIZATION, value);
         }
         Ok(request)
     }
@@ -122,7 +149,7 @@ impl StreamableHttpClient for DirectoryHttpClient {
             return Ok(StreamableHttpPostResponse::Accepted);
         }
         if !status.is_success() {
-            return Err(http_failure(status, session.is_some()));
+            return Err(self.http_failure(status, session.is_some()));
         }
         let session_id = response
             .headers()
@@ -192,7 +219,7 @@ impl StreamableHttpClient for DirectoryHttpClient {
         match status {
             StatusCode::METHOD_NOT_ALLOWED => Err(Failure::ServerDoesNotSupportDeleteSession),
             status if status.is_success() => Ok(()),
-            status => Err(http_failure(status, true)),
+            status => Err(self.http_failure(status, true)),
         }
     }
 
@@ -222,7 +249,7 @@ impl StreamableHttpClient for DirectoryHttpClient {
             .map_err(|error| Failure::Client(error.without_url()))?;
         match response.status() {
             StatusCode::METHOD_NOT_ALLOWED => Err(Failure::ServerDoesNotSupportSse),
-            status if !status.is_success() => Err(http_failure(status, true)),
+            status if !status.is_success() => Err(self.http_failure(status, true)),
             _ if has_type(&response, SSE) => Ok(self.stream(response)),
             _ => Err(Failure::UnexpectedContentType(None)),
         }
@@ -245,3 +272,6 @@ fn has_type(response: &Response, expected: &str) -> bool {
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(expected))
 }
+
+#[cfg(test)]
+mod tests;

@@ -22,6 +22,10 @@ use crate::{
     received::qualified_label,
 };
 
+mod authenticated;
+pub use authenticated::AuthenticatedHttpPool;
+type Persist = dyn Fn(&DirectoryBinding, Option<Vec<String>>) + Send + Sync;
+
 pub(crate) enum DirectorySnapshot {
     Pending,
     Ready(Arc<[String]>),
@@ -77,6 +81,7 @@ pub struct DirectoryPool {
     slots: BTreeMap<String, Slot>,
     open: Arc<Connector>,
     call_timeout: Option<Duration>,
+    persist: Option<Arc<Persist>>,
 }
 
 type ConnectAttempt = Pin<Box<dyn Future<Output = Option<DirectoryConnection>> + Send>>;
@@ -130,6 +135,7 @@ impl DirectoryPool {
             slots,
             open: Arc::new(open),
             call_timeout,
+            persist: None,
         })
     }
 
@@ -178,7 +184,12 @@ impl DirectoryPool {
         let slot = self.slots.get(local_id)?;
         slot.worker
             .get_or_init(|| {
-                DirectoryWorker::start(slot.binding.clone(), self.open.clone(), self.call_timeout)
+                DirectoryWorker::start(
+                    slot.binding.clone(),
+                    self.open.clone(),
+                    self.call_timeout,
+                    self.persist.clone(),
+                )
             })
             .as_ref()
     }
@@ -228,6 +239,7 @@ impl DirectoryWorker {
         binding: DirectoryBinding,
         open: Arc<Connector>,
         call_timeout: Option<Duration>,
+        persist: Option<Arc<Persist>>,
     ) -> Option<Self> {
         let (snapshot, _) = watch::channel(DirectorySnapshot::Pending);
         let (completion, finished) = watch::channel(None);
@@ -247,7 +259,13 @@ impl DirectoryWorker {
                         .enable_all()
                         .build()
                         .is_ok_and(|runtime| {
-                            runtime.block_on(Self::run(binding, open, &worker_snapshot, work))
+                            runtime.block_on(Self::run(
+                                binding,
+                                open,
+                                &worker_snapshot,
+                                work,
+                                persist,
+                            ))
                         })
                 });
                 DirectorySnapshot::invalidate(&worker_snapshot);
@@ -269,14 +287,16 @@ impl DirectoryWorker {
         open: Arc<Connector>,
         snapshot: &watch::Sender<DirectorySnapshot>,
         work: Option<mpsc::Receiver<calls::Call>>,
+        persist: Option<Arc<Persist>>,
     ) -> bool {
         let mut closure = snapshot.subscribe();
         let connection = tokio::select! {
             biased;
             () = DirectorySnapshot::wait_until_unavailable(&mut closure) => return true,
-            connection = timeout(DIRECTORY_TIMEOUT, open(binding, snapshot.clone())) => connection.ok().flatten(),
+            connection = timeout(DIRECTORY_TIMEOUT, open(binding.clone(), snapshot.clone())) => connection.ok().flatten(),
         };
         let Some(connection) = connection else {
+            Self::persist(&persist, &binding, None).await;
             return true;
         };
         let labels = tokio::select! {
@@ -284,7 +304,9 @@ impl DirectoryWorker {
             () = DirectorySnapshot::wait_until_unavailable(&mut closure) => None,
             labels = connection.directory() => labels,
         };
+        let has_snapshot = labels.is_some();
         if let Some(labels) = labels {
+            Self::persist(&persist, &binding, Some(labels.clone())).await;
             DirectorySnapshot::publish(snapshot, labels);
             if let Some(mut requests) = work {
                 tokio::select! {
@@ -297,6 +319,21 @@ impl DirectoryWorker {
             }
         }
         DirectorySnapshot::invalidate(snapshot);
-        connection.close().await
+        let clean = connection.close().await;
+        if !has_snapshot {
+            Self::persist(&persist, &binding, None).await;
+        }
+        clean
+    }
+
+    async fn persist(
+        persist: &Option<Arc<Persist>>,
+        binding: &DirectoryBinding,
+        labels: Option<Vec<String>>,
+    ) {
+        let (Some(persist), binding) = (persist.clone(), binding.clone()) else {
+            return;
+        };
+        let _ = tokio::task::spawn_blocking(move || persist(&binding, labels)).await;
     }
 }

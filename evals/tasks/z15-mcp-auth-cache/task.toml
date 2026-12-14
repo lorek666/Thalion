@@ -1,0 +1,6 @@
+id = "z15-mcp-auth-cache"
+category = "conversation"
+prompt = "Verify account-specific MCP credentials and cached tool labels remain private."
+max_steps = 2
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

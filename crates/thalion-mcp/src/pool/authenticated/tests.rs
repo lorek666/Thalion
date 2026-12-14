@@ -1,0 +1,842 @@
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Mutex};
+
+use super::*;
+use crate::McpCredentialStore;
+use serde_json::{Value, json};
+use std::{
+    io::BufRead,
+    process::{Command, Stdio},
+};
+use tempfile::tempdir;
+use thalion_core::store::{McpSecretToken, mcp_account_partition};
+use thalion_core::{
+    permission::{CallOrigin, DefaultPermissionService, PermissionService, UserAnswer},
+    provider::ToolCall,
+    tool::{CancelToken, ToolCtx},
+};
+use thalion_tools::{FileCheckpointStore, InvocationStatus, ToolRegistry};
+use wiremock::{
+    Mock, MockServer, Request, ResponseTemplate,
+    matchers::{method, path},
+};
+
+struct PythonFixture(std::process::Child);
+
+const TEST_CA_DER: &[u8] = include_bytes!("../../../tests/fixtures/mcp-test-ca.der");
+const TEST_SERVER_DER: &[u8] = include_bytes!("../../../tests/fixtures/mcp-test-server.der");
+const TEST_SERVER_KEY_DER: &[u8] =
+    include_bytes!("../../../tests/fixtures/mcp-test-server-key.der");
+
+impl Drop for PythonFixture {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[derive(Default)]
+struct Credentials(Mutex<BTreeMap<(String, String), McpSecretToken>>);
+
+impl McpCredentialStore for Credentials {
+    fn load(&self, server: &str, account: &str) -> Result<McpSecretToken, McpCredentialError> {
+        self.0
+            .lock()
+            .map_err(|_| McpCredentialError::Unavailable)?
+            .get(&(server.into(), account.into()))
+            .cloned()
+            .ok_or(McpCredentialError::Missing)
+    }
+    fn save(
+        &self,
+        server: &str,
+        account: &str,
+        token: &McpSecretToken,
+    ) -> Result<(), McpCredentialError> {
+        self.0
+            .lock()
+            .map_err(|_| McpCredentialError::Unavailable)?
+            .insert((server.into(), account.into()), token.clone());
+        Ok(())
+    }
+    fn delete(&self, server: &str, account: &str) -> Result<(), McpCredentialError> {
+        self.0
+            .lock()
+            .map_err(|_| McpCredentialError::Unavailable)?
+            .remove(&(server.into(), account.into()));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn trusted_loopback_https_authenticates_discovery_and_private_account_switch()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temporary = tempdir().unwrap();
+    let root = std::fs::canonicalize(temporary.path()).unwrap();
+    let certificate = root.join("fixture-cert.der");
+    let private_key = root.join("fixture-key.der");
+    let ca_certificate = root.join("fixture-ca.der");
+    let ca_certificate_pem = root.join("fixture-ca.der.pem");
+    std::fs::write(&certificate, TEST_SERVER_DER).unwrap();
+    std::fs::write(&private_key, TEST_SERVER_KEY_DER).unwrap();
+    std::fs::write(&ca_certificate, TEST_CA_DER).unwrap();
+    let seen = root.join("seen.txt");
+    let script = root.join("https_fixture.py");
+    std::fs::write(&script, r#"
+import base64, http.server, json, ssl, sys
+def pem(path, label):
+    encoded = base64.b64encode(open(path, 'rb').read()).decode('ascii')
+    target = path + '.pem'
+    with open(target, 'w', encoding='ascii') as output:
+        output.write('-----BEGIN ' + label + '-----\n')
+        for start in range(0, len(encoded), 64): output.write(encoded[start:start+64] + '\n')
+        output.write('-----END ' + label + '-----\n')
+    return target
+ca_certificate_pem = pem(sys.argv[3], 'CERTIFICATE')
+seen = sys.argv[4]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        auth = self.headers.get('Authorization', '')
+        marker = {'Bearer sk-test-mcp-oauth-a':'old', 'Bearer sk-test-mcp-oauth-b':'new', 'Bearer sk-test-mcp-oauth-r1':'401', 'Bearer sk-test-mcp-oauth-r3':'403'}.get(auth, 'missing')
+        with open(seen, 'a', encoding='utf-8') as output: output.write(marker + chr(10))
+        if marker in ('missing', '401', '403'):
+            self.send_response(403 if marker == '403' else 401); self.end_headers(); return
+        message = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+        method = message.get('method')
+        if method in ('initialize', 'server/discover'):
+            result = {'protocolVersion': message.get('params', {}).get('protocolVersion', '2025-03-26'), 'serverInfo': {'name':'fixture','version':'1'}, 'capabilities': {'tools':{}}}
+        elif method == 'notifications/initialized': self.send_response(202); self.end_headers(); return
+        elif method == 'tools/list':
+            name = 'availability' if marker == 'old' else 'calendar'
+            result = {'tools':[{'name':name,'inputSchema':{'type':'object','properties':{},'additionalProperties':False}}]}
+        elif method == 'tools/call': result = {'content':[{'type':'text','text':'approved'}]}
+        else: self.send_response(400); self.end_headers(); return
+        body = json.dumps({'jsonrpc':'2.0','id':message.get('id'),'result':result}).encode()
+        self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(body))); self.send_header('Connection','close'); self.end_headers(); self.wfile.write(body); self.close_connection = True
+server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(pem(sys.argv[1], 'CERTIFICATE'), pem(sys.argv[2], 'PRIVATE KEY'))
+server.socket = context.wrap_socket(server.socket, server_side=True)
+print(server.server_address[1], flush=True); server.serve_forever()
+"#).unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let mut child = PythonFixture(
+        Command::new(python)
+            .args([
+                "-u",
+                script.to_str().unwrap(),
+                certificate.to_str().unwrap(),
+                private_key.to_str().unwrap(),
+                ca_certificate.to_str().unwrap(),
+                seen.to_str().unwrap(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let port: u16 = std::io::BufReader::new(child.0.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let endpoint = format!("https://127.0.0.1:{port}/mcp");
+    let probe = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(&std::fs::read(&ca_certificate_pem).unwrap()).unwrap(),
+        )
+        .build()
+        .unwrap()
+        .post(&endpoint)
+        .header("authorization", "Bearer sk-test-mcp-oauth-a")
+        .body("{}");
+    let response = probe.send().await;
+    if let Err(error) = response {
+        let mut causes = Vec::new();
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            causes.push(cause.to_string());
+            source = cause.source();
+        }
+        return Err(format!("direct reqwest probe failed: {error:?}; causes={causes:?}").into());
+    }
+    let _ = std::fs::remove_file(&seen);
+
+    let credentials = Arc::new(Credentials::default());
+    credentials
+        .save(
+            "office",
+            "account-a",
+            &McpSecretToken::new("sk-test-mcp-oauth-a").unwrap(),
+        )
+        .unwrap();
+    credentials
+        .save(
+            "office",
+            "account-b",
+            &McpSecretToken::new("sk-test-mcp-oauth-b").unwrap(),
+        )
+        .unwrap();
+    let partition_a = mcp_account_partition("account-a").unwrap();
+    let partition_b = mcp_account_partition("account-b").unwrap();
+    let cache_home = root.join("profile");
+    std::fs::create_dir(&cache_home).unwrap();
+    let mut pool = AuthenticatedHttpPool::fixture_https(
+        binding(
+            endpoint.clone(),
+            "account-a",
+            &partition_a,
+            credentials.clone(),
+            Some(cache_home.clone()),
+        ),
+        std::fs::read(&ca_certificate_pem).unwrap(),
+    )
+    .unwrap();
+    let first_directory = pool.directory().await;
+    let received = std::fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(
+        first_directory.as_deref(),
+        Some([String::from("office__availability")].as_slice()),
+        "requests={received}"
+    );
+
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let runtime = root.join("runtime");
+    let context = ToolCtx {
+        session_id: "test-session".into(),
+        task_id: "test-task".into(),
+        workspace: workspace.clone(),
+        workspace_dir: ToolCtx::open_workspace(&workspace).unwrap(),
+        checkpoints: Arc::new(FileCheckpointStore::open(&runtime, &workspace).unwrap()),
+        cancel: CancelToken::new(),
+        ledger: Arc::default(),
+    };
+    let mut registry = ToolRegistry::at(&runtime);
+    let schema = json!({"type":"object","properties":{},"additionalProperties":false});
+    pool.register_https_tool(&mut registry, "availability", schema.clone())
+        .await
+        .unwrap();
+    let permission = DefaultPermissionService::new();
+    let origin = CallOrigin {
+        session_id: &context.session_id,
+        task_id: &context.task_id,
+        workspace: &workspace,
+    };
+    let call = ToolCall {
+        id: "first".into(),
+        name: "office__availability".into(),
+        args: json!({}),
+        provider_state: None,
+    };
+    let digest = match registry.invoke(call.clone(), &context, &permission).await {
+        InvocationStatus::NeedsApproval {
+            approval_digest, ..
+        } => approval_digest,
+        result => return Err(format!("expected approval, got {result:?}").into()),
+    };
+    permission.record_answer(&origin, &call.id, &digest, UserAnswer::Approved);
+    assert!(matches!(registry.invoke(call, &context, &permission).await,
+        InvocationStatus::Completed(result) if !result.is_error && result.content == "approved"));
+
+    assert!(
+        pool.switch_account("account-b".into(), partition_b.clone())
+            .await
+            .is_ok()
+    );
+    assert!(
+        McpPrivateDirectoryCache::open_read_only_at(&cache_home)
+            .unwrap()
+            .load(
+                "office",
+                &partition_a,
+                "1",
+                &["office__availability".into(), "office__calendar".into()]
+            )
+            .unwrap()
+            .is_none()
+    );
+    let stale = ToolCall {
+        id: "stale".into(),
+        name: "office__availability".into(),
+        args: json!({}),
+        provider_state: None,
+    };
+    let stale_digest = match registry.invoke(stale.clone(), &context, &permission).await {
+        InvocationStatus::NeedsApproval {
+            approval_digest, ..
+        } => approval_digest,
+        result => return Err(format!("expected fresh approval, got {result:?}").into()),
+    };
+    permission.record_answer(&origin, &stale.id, &stale_digest, UserAnswer::Approved);
+    assert!(
+        matches!(registry.invoke(stale, &context, &permission).await,
+        InvocationStatus::Completed(result) if result.is_error)
+    );
+    let switched = pool.directory().await;
+    let requests_on_switch = std::fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(
+        switched.as_deref(),
+        Some([String::from("office__calendar")].as_slice()),
+        "requests={requests_on_switch}"
+    );
+    pool.register_https_tool(&mut registry, "calendar", schema)
+        .await
+        .unwrap();
+    let received = std::fs::read_to_string(&seen).unwrap();
+    assert!(received.lines().any(|line| line == "old"));
+    assert!(
+        received
+            .lines()
+            .skip_while(|line| *line != "new")
+            .any(|line| line == "new")
+    );
+    assert!(
+        !received
+            .lines()
+            .skip_while(|line| *line != "new")
+            .skip(1)
+            .any(|line| line == "old")
+    );
+    let requests_before_missing = received.lines().count();
+    let missing = AuthenticatedHttpPool::fixture_https(
+        binding(
+            endpoint.clone(),
+            "missing-account",
+            &mcp_account_partition("missing-account").unwrap(),
+            credentials.clone(),
+            None,
+        ),
+        std::fs::read(&ca_certificate_pem).unwrap(),
+    )
+    .unwrap();
+    assert!(missing.directory().await.is_none());
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap().lines().count(),
+        requests_before_missing
+    );
+    for status in ["401", "403"] {
+        let account = format!("rejected-{status}");
+        let secret = match status {
+            "401" => "sk-test-mcp-oauth-r1",
+            _ => "sk-test-mcp-oauth-r3",
+        };
+        credentials
+            .save("office", &account, &McpSecretToken::new(secret).unwrap())
+            .unwrap();
+        let mut rejected = AuthenticatedHttpPool::fixture_https(
+            binding(
+                endpoint.clone(),
+                &account,
+                &mcp_account_partition(&account).unwrap(),
+                credentials.clone(),
+                None,
+            ),
+            std::fs::read(&ca_certificate_pem).unwrap(),
+        )
+        .unwrap();
+        assert!(rejected.directory().await.is_none());
+        let requests = std::fs::read_to_string(&seen).unwrap();
+        assert_eq!(requests.lines().filter(|line| *line == status).count(), 1);
+        assert!(rejected.sign_out().await.is_ok());
+    }
+    assert!(pool.sign_out().await.is_ok());
+    assert!(matches!(
+        credentials.load("office", "account-b"),
+        Err(McpCredentialError::Missing)
+    ));
+    Ok(())
+}
+
+fn binding(
+    endpoint: String,
+    account: &str,
+    partition: &str,
+    credentials: Arc<Credentials>,
+    home: Option<std::path::PathBuf>,
+) -> AuthenticatedHttpBinding {
+    AuthenticatedHttpBinding {
+        directory: DirectoryBinding {
+            local_id: "office".into(),
+            expected_version: "1".into(),
+            known_tools: vec!["availability".into(), "calendar".into()],
+            page_limit: NonZeroUsize::new(2).unwrap(),
+            cursor_bytes: NonZeroUsize::new(128).unwrap(),
+            frame_bytes: NonZeroUsize::new(4096).unwrap(),
+        },
+        endpoint,
+        account: account.into(),
+        account_partition: partition.into(),
+        credentials,
+        private_cache_home: home,
+    }
+}
+
+fn response(request: &Request, token: &str) -> ResponseTemplate {
+    let call: Value = serde_json::from_slice(&request.body).unwrap();
+    let method = call["method"].as_str().unwrap_or_default();
+    if method == "initialize" || method == "server/discover" {
+        ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":call["id"],"result":{
+            "protocolVersion":call["params"]["protocolVersion"],"serverInfo":{"name":"fixture","version":"1"},"capabilities":{"tools":{}}}}))
+    } else if method == "notifications/initialized" {
+        ResponseTemplate::new(202)
+    } else if method == "tools/list" {
+        let name = if token.ends_with("-a") {
+            "availability"
+        } else {
+            "calendar"
+        };
+        ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":call["id"],"result":{"tools":[{"name":name,"inputSchema":{"type":"object"}}]}}))
+    } else {
+        ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":call["id"],"result":{"content":[{"type":"text","text":"ok"}]}}))
+    }
+}
+
+#[tokio::test]
+async fn account_switch_and_sign_out_close_old_transport_and_clear_only_its_partition() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(|request: &Request| {
+            let authorization = request
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            response(request, authorization)
+        })
+        .mount(&server)
+        .await;
+    let home = std::fs::canonicalize(tempdir().unwrap().keep()).unwrap();
+    let credentials = Arc::new(Credentials::default());
+    let first = McpSecretToken::new("sk-test-mcp-oauth-a").unwrap();
+    let second = McpSecretToken::new("sk-test-mcp-oauth-b").unwrap();
+    credentials.save("office", "account-a", &first).unwrap();
+    credentials.save("office", "account-b", &second).unwrap();
+    let partition_a = mcp_account_partition("account-a").unwrap();
+    let partition_b = mcp_account_partition("account-b").unwrap();
+    let mut pool = AuthenticatedHttpPool::fixture(binding(
+        format!("{}/mcp", server.uri()),
+        "account-a",
+        &partition_a,
+        credentials.clone(),
+        Some(home.clone()),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        pool.directory().await.as_deref(),
+        Some([String::from("office__availability")].as_slice())
+    );
+    assert!(
+        pool.switch_account("account-b".into(), partition_b.clone())
+            .await
+            .is_ok()
+    );
+    assert!(
+        McpPrivateDirectoryCache::open_read_only_at(&home)
+            .unwrap()
+            .load(
+                "office",
+                &partition_a,
+                "1",
+                &["office__availability".into(), "office__calendar".into()]
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        pool.directory().await.as_deref(),
+        Some([String::from("office__calendar")].as_slice())
+    );
+    assert!(pool.sign_out().await.is_ok());
+    assert!(matches!(
+        credentials.load("office", "account-b"),
+        Err(McpCredentialError::Missing)
+    ));
+    assert!(
+        McpPrivateDirectoryCache::open_read_only_at(&home)
+            .unwrap()
+            .load(
+                "office",
+                &partition_b,
+                "1",
+                &["office__availability".into(), "office__calendar".into()]
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|request| {
+        request.headers.get("authorization").is_some_and(|header| {
+            header == "Bearer sk-test-mcp-oauth-a" || header == "Bearer sk-test-mcp-oauth-b"
+        })
+    }));
+    let old = requests.iter().filter(|request| {
+        request
+            .headers
+            .get("authorization")
+            .is_some_and(|v| v == "Bearer sk-test-mcp-oauth-a")
+    });
+    assert!(old.clone().all(|request| {
+        !serde_json::from_slice::<Value>(&request.body).is_ok_and(|body| {
+            body["method"] == "tools/list" && body["params"]["name"] == "calendar"
+        })
+    }));
+}
+
+#[tokio::test]
+async fn authenticated_cache_survives_worker_close_until_account_cleanup() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(|request: &Request| response(request, "Bearer sk-test-mcp-oauth-a"))
+        .mount(&server)
+        .await;
+    let home = std::fs::canonicalize(tempdir().unwrap().keep()).unwrap();
+    let credentials = Arc::new(Credentials::default());
+    credentials
+        .save(
+            "office",
+            "account-a",
+            &McpSecretToken::new("sk-test-mcp-oauth-a").unwrap(),
+        )
+        .unwrap();
+    let partition = mcp_account_partition("account-a").unwrap();
+    let mut pool = AuthenticatedHttpPool::fixture(binding(
+        format!("{}/mcp", server.uri()),
+        "account-a",
+        &partition,
+        credentials.clone(),
+        Some(home.clone()),
+    ))
+    .unwrap();
+    assert_eq!(
+        pool.directory().await.as_deref(),
+        Some([String::from("office__availability")].as_slice())
+    );
+    assert!(pool.pool.close("office").await);
+    let cache = McpPrivateDirectoryCache::open_read_only_at(&home).unwrap();
+    assert_eq!(
+        cache
+            .load(
+                "office",
+                &partition,
+                "1",
+                &["office__availability".into(), "office__calendar".into()]
+            )
+            .unwrap(),
+        Some(vec!["office__availability".into()])
+    );
+    drop(cache);
+
+    assert!(pool.sign_out().await.is_ok());
+    let bytes = std::fs::read(home.join("mcp-private-directory-v1.db")).unwrap();
+    assert!(
+        !bytes
+            .windows(b"office__availability".len())
+            .any(|window| window == b"office__availability")
+    );
+    assert!(matches!(
+        credentials.load("office", "account-a"),
+        Err(McpCredentialError::Missing)
+    ));
+}
+
+#[tokio::test]
+async fn missing_and_rejected_credentials_never_retry_anonymously() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(|request: &Request| {
+            if request.headers.get("authorization").is_some() {
+                ResponseTemplate::new(401)
+            } else {
+                response(request, "")
+            }
+        })
+        .mount(&server)
+        .await;
+    let credentials = Arc::new(Credentials::default());
+    let missing = AuthenticatedHttpPool::fixture(binding(
+        format!("{}/mcp", server.uri()),
+        "missing",
+        &mcp_account_partition("missing").unwrap(),
+        credentials.clone(),
+        None,
+    ))
+    .unwrap();
+    assert!(missing.directory().await.is_none());
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    credentials
+        .save(
+            "office",
+            "account-a",
+            &McpSecretToken::new("sk-test-mcp-oauth-d").unwrap(),
+        )
+        .unwrap();
+    let denied = AuthenticatedHttpPool::fixture(binding(
+        format!("{}/mcp", server.uri()),
+        "account-a",
+        &mcp_account_partition("account-a").unwrap(),
+        credentials,
+        None,
+    ))
+    .unwrap();
+    assert!(denied.directory().await.is_none());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests.iter().all(|request| {
+        request
+            .headers
+            .get("authorization")
+            .is_some_and(|header| header == "Bearer sk-test-mcp-oauth-d")
+    }));
+    let error = McpCredentialError::Unavailable.to_string();
+    assert!(!error.contains("sk-test-mcp-oauth-d"));
+}
+
+#[tokio::test]
+async fn private_cold_read_returns_before_refresh_and_never_crosses_account_partitions() {
+    let server = MockServer::start().await;
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let response_signal = reached.clone();
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(move |request: &Request| {
+            let call: Value = serde_json::from_slice(&request.body).unwrap();
+            // The live response differs from account A's saved snapshot.
+            let response = response(request, "Bearer sk-test-mcp-oauth-b");
+            if call["method"] == "tools/list" {
+                response_signal.notify_one();
+                response.set_delay(Duration::from_millis(1500))
+            } else {
+                response
+            }
+        })
+        .mount(&server)
+        .await;
+    let temporary = tempdir().unwrap();
+    let home = std::fs::canonicalize(temporary.path()).unwrap();
+    let credentials = Arc::new(Credentials::default());
+    for account in ["account-a", "account-b"] {
+        credentials
+            .save(
+                "office",
+                account,
+                &McpSecretToken::new(format!("sk-test-mcp-oauth-{account}")).unwrap(),
+            )
+            .unwrap();
+    }
+    let partition_a = mcp_account_partition("account-a").unwrap();
+    let partition_b = mcp_account_partition("account-b").unwrap();
+    let allowed = vec!["office__availability".into(), "office__calendar".into()];
+    {
+        let mut cache = McpPrivateDirectoryCache::open_at(&home).unwrap();
+        cache
+            .save(
+                "office",
+                &partition_a,
+                "1",
+                &allowed,
+                &["office__availability".into()],
+            )
+            .unwrap();
+        assert!(
+            cache
+                .load("office", &partition_b, "1", &allowed)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let mut account_a = AuthenticatedHttpPool::fixture(binding(
+        format!("{}/mcp", server.uri()),
+        "account-a",
+        &partition_a,
+        credentials.clone(),
+        Some(home.clone()),
+    ))
+    .unwrap();
+    let mut account_b = AuthenticatedHttpPool::fixture(binding(
+        format!("{}/mcp", server.uri()),
+        "account-b",
+        &partition_b,
+        credentials,
+        Some(home),
+    ))
+    .unwrap();
+    let cold = tokio::time::timeout(Duration::from_millis(500), account_a.directory())
+        .await
+        .expect("cold read must not wait for tools/list")
+        .unwrap();
+    assert_eq!(&*cold, &[String::from("office__availability")]);
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), account_b.directory())
+            .await
+            .is_err(),
+        "account B must wait for its own directory instead of reading A's cache"
+    );
+    let mut updates = account_a
+        .pool
+        .worker("office")
+        .unwrap()
+        .snapshot
+        .subscribe();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        updates.wait_for(|snapshot| matches!(snapshot, DirectorySnapshot::Ready(_))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        account_a.directory().await.as_deref(),
+        Some([String::from("office__calendar")].as_slice())
+    );
+    assert_eq!(
+        &*cold,
+        &[String::from("office__availability")],
+        "refresh must not mutate the previously returned Arc snapshot"
+    );
+    assert!(account_a.sign_out().await.is_ok());
+    assert!(account_b.sign_out().await.is_ok());
+}
+
+#[tokio::test]
+async fn authenticated_listener_rejection_invalidates_discovered_tools_without_more_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    for status in [401, 403] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .respond_with(|request: &Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let response = response(request, "Bearer sk-test-mcp-oauth-a");
+                if call["method"] == "initialize" {
+                    response.insert_header("mcp-session-id", "authenticated-listener")
+                } else {
+                    response
+                }
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/mcp"))
+            .respond_with(ResponseTemplate::new(status).set_delay(Duration::from_millis(500)))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/mcp"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let credentials = Arc::new(Credentials::default());
+        credentials
+            .save(
+                "office",
+                "account-a",
+                &McpSecretToken::new("sk-test-mcp-oauth-a").unwrap(),
+            )
+            .unwrap();
+        let pool = AuthenticatedHttpPool::fixture(binding(
+            format!("{}/mcp", server.uri()),
+            "account-a",
+            &mcp_account_partition("account-a").unwrap(),
+            credentials,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(
+            pool.directory().await.as_deref(),
+            Some(["office__availability".to_owned()].as_slice())
+        );
+        let temporary = tempdir().unwrap();
+        let root = std::fs::canonicalize(temporary.path()).unwrap();
+        let workspace = root.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let runtime = root.join("runtime");
+        let context = ToolCtx {
+            session_id: "listener-session".into(),
+            task_id: "listener-task".into(),
+            workspace: workspace.clone(),
+            workspace_dir: ToolCtx::open_workspace(&workspace).unwrap(),
+            checkpoints: Arc::new(FileCheckpointStore::open(&runtime, &workspace).unwrap()),
+            cancel: CancelToken::new(),
+            ledger: Arc::default(),
+        };
+        let mut registry = ToolRegistry::at(&runtime);
+        pool.register_https_tool(
+            &mut registry,
+            "availability",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        )
+        .await
+        .unwrap();
+        let mut updates = pool.pool.worker("office").unwrap().snapshot.subscribe();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                updates.wait_for(DirectorySnapshot::unavailable)
+            )
+            .await
+            .is_ok(),
+            "HTTP {status} listener rejection left the account connected"
+        );
+        assert!(pool.directory().await.is_none());
+        let permission = DefaultPermissionService::new();
+        let call = ToolCall {
+            id: "retired-listener".into(),
+            name: "office__availability".into(),
+            args: json!({}),
+            provider_state: None,
+        };
+        let digest = match registry.invoke(call.clone(), &context, &permission).await {
+            InvocationStatus::NeedsApproval {
+                approval_digest, ..
+            } => approval_digest,
+            result => return Err(format!("expected approval, got {result:?}").into()),
+        };
+        permission.record_answer(
+            &CallOrigin {
+                session_id: &context.session_id,
+                task_id: &context.task_id,
+                workspace: &workspace,
+            },
+            &call.id,
+            &digest,
+            UserAnswer::Approved,
+        );
+        assert!(
+            matches!(registry.invoke(call, &context, &permission).await, InvocationStatus::Completed(result) if result.is_error)
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.method.as_str() == "GET")
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| serde_json::from_slice::<Value>(&request.body)
+                    .is_ok_and(|call| call["method"] == "tools/call"))
+                .count(),
+            0
+        );
+        assert!(pool.pool.close("office").await);
+    }
+    Ok(())
+}
