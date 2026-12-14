@@ -15,10 +15,15 @@ const LIMIT: i64 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
+    /// Compress a conversation before it reaches the context limit.
     Compact,
+    /// Extract candidate memories from a completed task.
     MemoryExtract,
+    /// Refresh a public MCP tool directory.
     McpRefresh,
+    /// Remove obsolete checkpoints.
     CheckpointGc,
+    /// Run a user configured scheduled task.
     Scheduled,
 }
 
@@ -38,27 +43,39 @@ impl JobKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
+    /// Waiting for an available worker.
     Queued,
+    /// Claimed by an active worker.
     Running,
+    /// Paused until the user explicitly resumes the job.
     Paused,
+    /// Completed successfully.
     Succeeded,
+    /// The worker reported a failure.
     Failed,
+    /// Cancelled by the user or handler.
     Cancelled,
 }
 
 /// A completed worker reports only a fixed outcome, never a raw error or output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobOutcome {
+    /// The job completed successfully.
     Succeeded,
+    /// The job failed.
     Failed,
 }
 
 /// Data safe for display. The target reference and worker identity stay private.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JobRecord {
+    /// Persistent job identifier.
     pub id: Ulid,
+    /// Registered category of the job.
     pub kind: JobKind,
+    /// Current persisted lifecycle state.
     pub status: JobStatus,
+    /// Monotonic progress in the inclusive range from 0 to 1.
     pub progress: f64,
 }
 
@@ -72,8 +89,11 @@ struct Payload {
 /// The unique claim of one worker. Restarting a job invalidates its old claim.
 #[derive(Debug)]
 pub struct JobAttempt {
+    /// Persistent job identifier.
     pub id: Ulid,
+    /// Registered category of the job.
     pub kind: JobKind,
+    /// Host-managed target reference.
     pub target: Ulid,
     attempt: Ulid,
 }
@@ -89,10 +109,12 @@ impl JobAttempt {
 }
 
 /// Queue errors do not expose paths or database contents.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum JobError {
+    /// Another scheduler already owns this profile.
     #[error("another scheduler owns this profile")]
     AlreadyRunning,
+    /// The queue could not be opened or updated.
     #[error("job queue unavailable")]
     Unavailable,
 }

@@ -10,12 +10,28 @@ pub(super) enum Command {
     Cancel(Ulid, Reply<bool>),
     Stop(bool, Option<Reply<()>>),
     Progress(Arc<JobAttempt>, f64),
-    Done(Arc<JobAttempt>, JobRunOutcome),
+    Done(Arc<JobAttempt>, Option<JobRunOutcome>),
 }
 struct Worker {
     execution: JobExecution,
     waiters: Vec<(Reply<bool>, Result<bool, JobError>)>,
 }
+
+// Construct before spawn so even an unpolled future releases its slot.
+// No outcome means the runtime dropped the future, not a user cancellation.
+struct WorkerCompletion {
+    attempt: Arc<JobAttempt>,
+    sender: mpsc::UnboundedSender<Command>,
+    outcome: Option<JobRunOutcome>,
+}
+impl Drop for WorkerCompletion {
+    fn drop(&mut self) {
+        let _ = self
+            .sender
+            .send(Command::Done(self.attempt.clone(), self.outcome));
+    }
+}
+
 pub(super) struct Start {
     pub home: PathBuf,
     pub owner: std::fs::File,
@@ -28,61 +44,34 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
     let Ok(mut queue) = JobQueue::open_reserved(&start.home, start.owner) else {
         return;
     };
+    let Ok(initial_rows) = queue.list() else {
+        return;
+    };
     let mut active = HashMap::<Ulid, Worker>::new();
-    let mut known = HashMap::new();
+    let mut known: HashMap<_, _> = initial_rows
+        .into_iter()
+        .map(|row| (row.id, row.status))
+        .collect();
     let mut stops = Vec::new();
-    let mut closing = false;
+    let mut closing = None;
     while let Some(command) = rx.blocking_recv() {
         match command {
-            Command::Query(op) => {
-                if !closing {
-                    op(&mut queue);
-                }
-            }
-            Command::Progress(attempt, progress) => {
-                let _ = queue.report(&attempt, progress);
-            }
-            Command::Cancel(id, reply) => {
-                if let Some(worker) = active.get_mut(&id) {
-                    let result = queue.cancel_attempt(&worker.execution.attempt);
-                    worker.execution.cancel.cancel();
-                    worker.waiters.push((reply, result));
-                } else {
-                    let result = queue.cancel(id);
-                    let _ = reply.send(result);
-                }
-            }
-            Command::Stop(pause, reply) => {
-                let result = if pause {
-                    queue.pause_all().map(|_| ())
-                } else {
-                    queue.cancel_all().map(|_| ())
-                };
-                closing |= pause;
-                if !pause && result.is_err() {
-                    if let Some(reply) = reply {
-                        let _ = reply.send(result);
-                    }
-                } else {
-                    for worker in active.values() {
-                        worker.execution.cancel.cancel();
-                    }
-                    if let Some(reply) = reply {
-                        stops.push((reply, result));
-                    }
-                }
+            Command::Stop(true, reply) => {
+                closing.get_or_insert_with(|| queue.pause_all().map(|_| ()));
+                stops.extend(reply);
             }
             Command::Done(attempt, outcome) => {
-                let result = match outcome {
-                    JobRunOutcome::Succeeded => queue.finish(&attempt, JobOutcome::Succeeded),
-                    JobRunOutcome::Failed => queue.finish(&attempt, JobOutcome::Failed),
-                    JobRunOutcome::Cancelled => queue.cancel_attempt(&attempt),
-                };
-                if result.is_err() {
-                    closing = true;
-                    let _ = queue.pause_all();
-                    for worker in active.values() {
-                        worker.execution.cancel.cancel();
+                if closing.is_none() {
+                    let result = match outcome {
+                        Some(JobRunOutcome::Succeeded) => {
+                            queue.finish(&attempt, JobOutcome::Succeeded)
+                        }
+                        Some(JobRunOutcome::Failed) => queue.finish(&attempt, JobOutcome::Failed),
+                        Some(JobRunOutcome::Cancelled) => queue.cancel_attempt(&attempt),
+                        None => Err(JobError::Unavailable),
+                    };
+                    if result.is_err() {
+                        closing = Some(Err(JobError::Unavailable));
                     }
                 }
                 if let Some(worker) = active.remove(&attempt.id) {
@@ -91,29 +80,53 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
                     }
                 }
             }
+            Command::Cancel(_, reply) if closing.is_some() => {
+                let _ = reply.send(Err(JobError::Unavailable));
+                continue;
+            }
+            Command::Stop(false, reply) if closing.is_some() => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(JobError::Unavailable));
+                }
+                continue;
+            }
+            _ if closing.is_some() => continue,
+            Command::Query(op) => op(&mut queue),
+            Command::Progress(attempt, progress) => {
+                let _ = queue.report(&attempt, progress);
+                continue;
+            }
+            Command::Cancel(id, reply) => {
+                if let Some(worker) = active.get_mut(&id) {
+                    let result = queue.cancel_attempt(&worker.execution.attempt);
+                    worker.execution.cancel.cancel();
+                    worker.waiters.push((reply, result));
+                } else {
+                    let _ = reply.send(queue.cancel(id));
+                }
+            }
+            Command::Stop(false, reply) => {
+                if let Err(error) = queue.cancel_all() {
+                    closing = Some(Err(error));
+                }
+                stops.extend(reply);
+            }
         }
         publish(&queue, &start.events, &mut known);
-        if active.is_empty() && (closing || !stops.is_empty()) {
-            if closing {
-                drop(queue);
-                for (reply, result) in stops {
-                    let _ = reply.send(result);
+        if closing.is_none() && active.is_empty() {
+            for reply in stops.drain(..) {
+                let _ = reply.send(Ok(()));
+            }
+        }
+        while closing.is_none() && stops.is_empty() && active.len() < 2 {
+            let attempt = match queue.claim() {
+                Ok(Some(attempt)) => Arc::new(attempt),
+                Ok(None) => break,
+                Err(error) => {
+                    closing = Some(Err(error));
+                    break;
                 }
-                return;
-            }
-            for (reply, result) in stops.drain(..) {
-                let _ = reply.send(result);
-            }
-            continue;
-        }
-        if closing || !stops.is_empty() {
-            continue;
-        }
-        while active.len() < 2 {
-            let Ok(Some(attempt)) = queue.claim() else {
-                break;
             };
-            let attempt = Arc::new(attempt);
             let execution = JobExecution {
                 attempt: attempt.clone(),
                 cancel: CancelToken::new(),
@@ -127,18 +140,43 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
                 },
             );
             let handler = start.handler.clone();
-            let sender = start.commands.clone();
+            let completion = WorkerCompletion {
+                attempt,
+                sender: start.commands.clone(),
+                outcome: None,
+            };
             start.runtime.spawn(async move {
+                let mut completion = completion;
                 let outcome = AssertUnwindSafe(async { handler.run(execution).await })
                     .catch_unwind()
                     .await
                     .unwrap_or(JobRunOutcome::Failed);
-                let _ = sender.send(Command::Done(attempt, outcome));
+                completion.outcome = Some(outcome);
+                drop(completion);
             });
+            publish(&queue, &start.events, &mut known);
         }
-        publish(&queue, &start.events, &mut known);
+        if matches!(closing, Some(Err(_))) {
+            // Revoke outstanding attempts if storage still permits it.
+            let _ = queue.pause_all();
+            publish(&queue, &start.events, &mut known);
+        }
+        if closing.is_some() || !stops.is_empty() {
+            for worker in active.values() {
+                worker.execution.cancel.cancel();
+            }
+        }
+        if closing.is_some() && active.is_empty() {
+            // Drain accepted requests, including concurrent shutdown waiters.
+            rx.close();
+        }
+    }
+    drop(queue);
+    for reply in stops {
+        let _ = reply.send(closing.unwrap_or(Err(JobError::Unavailable)));
     }
 }
+
 fn publish(
     queue: &JobQueue,
     events: &broadcast::Sender<JobEvent>,

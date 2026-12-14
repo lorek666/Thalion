@@ -14,24 +14,39 @@ use std::{path::Path, sync::Arc, thread::JoinHandle};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use ulid::Ulid;
 
-/// Safe lifecycle projection; contains neither targets nor handler errors.
+/// A lifecycle event safe for subscribers; it contains no target or handler error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobEvent {
+    /// Stable identifier of the job.
     pub id: Ulid,
+    /// Registered category of the job.
     pub kind: JobKind,
+    /// Current persisted lifecycle state.
     pub status: JobStatus,
 }
+
+/// Fixed outcomes a handler can report when its work finishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobRunOutcome {
+    /// The work completed successfully.
     Succeeded,
+    /// The work failed without exposing an error string to the job store.
     Failed,
+    /// The handler observed cancellation and completed its cleanup.
     Cancelled,
 }
-/// Handlers must observe cancellation and finish their cleanup before returning.
+
+/// Runs one job at a time per worker and cooperates with cancellation.
+///
+/// Implementations must observe [`JobExecution::cancel_token`] and finish cleanup
+/// before returning. The runner does not forcibly abort handler futures.
 #[async_trait]
 pub trait JobHandler: Send + Sync + 'static {
+    /// Execute the job and report its fixed terminal outcome.
     async fn run(&self, execution: JobExecution) -> JobRunOutcome;
 }
+
+/// The attempt-specific context supplied to a [`JobHandler`].
 #[derive(Clone)]
 pub struct JobExecution {
     attempt: Arc<JobAttempt>,
@@ -39,40 +54,57 @@ pub struct JobExecution {
     commands: mpsc::UnboundedSender<actor::Command>,
 }
 impl JobExecution {
+    /// Return the persistent job identifier.
     pub fn id(&self) -> Ulid {
         self.attempt.id
     }
+    /// Return the registered job category.
     pub fn kind(&self) -> JobKind {
         self.attempt.kind
     }
+    /// Return the host-managed target reference.
     pub fn target(&self) -> Ulid {
         self.attempt.target
     }
+    /// Return the unique identifier for this execution attempt.
     pub fn attempt_id(&self) -> Ulid {
         self.attempt.attempt_id()
     }
-    /// Use as CallOrigin.session_id so a retry cannot inherit session grants.
+    /// Return a permission scope unique to this job attempt.
+    ///
+    /// Use this value as `CallOrigin.session_id` so a retry cannot inherit grants.
     pub fn permission_scope(&self) -> String {
         format!("job:{}:attempt:{}", self.id(), self.attempt_id())
     }
+    /// Return a clone of the cooperative cancellation token.
     pub fn cancel_token(&self) -> CancelToken {
         self.cancel.clone()
     }
-    /// Non-finite, out-of-range, decreasing and revoked reports are ignored.
+    /// Report progress in the inclusive range from 0 to 1.
+    ///
+    /// Non-finite, out-of-range, decreasing, and revoked reports are ignored.
     pub fn report_progress(&self, progress: f64) {
         let _ = self
             .commands
             .send(actor::Command::Progress(self.attempt.clone(), progress));
     }
 }
+/// Owns the per-profile Tokio worker scheduler and its SQLite storage thread.
+///
+/// Dropping the runner requests a pause but does not wait for active handlers to
+/// finish. Call [`shutdown`](Self::shutdown) when the caller must wait for cleanup
+/// and release the profile lock before continuing.
 pub struct JobRunner {
     commands: mpsc::UnboundedSender<actor::Command>,
     events: broadcast::Sender<JobEvent>,
     thread: Option<JoinHandle<()>>,
 }
 impl JobRunner {
-    /// Reserve the lock synchronously. SQLite opens on the actor; initialization
-    /// failures surface as Unavailable from async operations, including shutdown.
+    /// Open a runner for one profile using the current Tokio runtime.
+    ///
+    /// The profile lock is reserved before this method returns. SQLite opens on
+    /// the storage actor. Initialization failures surface as [`JobError::Unavailable`]
+    /// from asynchronous operations, including [`Self::shutdown`].
     pub fn open_at(home: impl AsRef<Path>, handler: impl JobHandler) -> Result<Self, JobError> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| JobError::Unavailable)?;
         let home = home.as_ref().to_path_buf();
@@ -97,31 +129,52 @@ impl JobRunner {
             thread: Some(thread),
         })
     }
+    /// Subscribe to lifecycle changes produced during this runner's lifetime.
     pub fn subscribe(&self) -> broadcast::Receiver<JobEvent> {
         self.events.subscribe()
     }
+    /// Add a queued job with the current UTC time as its creation time.
     pub async fn enqueue(&self, kind: JobKind, target: Ulid) -> Result<Ulid, JobError> {
-        self.query(move |queue| queue.enqueue(kind, target, time::OffsetDateTime::now_utc()))
+        self.enqueue_at(kind, target, time::OffsetDateTime::now_utc())
             .await
     }
+    /// Add a queued job using an explicitly supplied creation time.
+    ///
+    /// This is useful when callers need a stable timestamp, such as in tests.
+    pub async fn enqueue_at(
+        &self,
+        kind: JobKind,
+        target: Ulid,
+        created_at: time::OffsetDateTime,
+    ) -> Result<Ulid, JobError> {
+        self.query(move |queue| queue.enqueue(kind, target, created_at))
+            .await
+    }
+    /// Return supported jobs in persistent insertion order.
     pub async fn list(&self) -> Result<Vec<JobRecord>, JobError> {
         self.query(|queue| queue.list()).await
     }
+    /// Return the running jobs projected for conversation compaction.
     pub async fn running(&self) -> Result<Vec<BackgroundTask>, JobError> {
         self.query(|queue| queue.running()).await
     }
+    /// Explicitly resume a paused job.
     pub async fn resume(&self, id: Ulid) -> Result<bool, JobError> {
         self.query(move |queue| queue.resume(id)).await
     }
+    /// Cancel a queued, running, or paused job and wait for an active handler to clean up.
     pub async fn cancel(&self, id: Ulid) -> Result<bool, JobError> {
         self.request(|reply| actor::Command::Cancel(id, reply))
             .await
     }
+    /// Cancel all queued and running jobs, wait for active cleanup, then continue scheduling.
     pub async fn stop_all(&self) -> Result<(), JobError> {
         self.request(|reply| actor::Command::Stop(false, Some(reply)))
             .await
     }
-    /// Pause, wait for cleanup and join before releasing this profile to a new runner.
+    /// Pause remaining work, wait for cleanup, and join the storage actor.
+    ///
+    /// Joining releases the profile lock so another runner can open the profile.
     pub async fn shutdown(&mut self) -> Result<(), JobError> {
         if self.thread.is_none() {
             return Ok(());
