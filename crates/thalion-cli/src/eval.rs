@@ -25,6 +25,7 @@ use crate::app;
 mod compression;
 mod jobs;
 pub(crate) mod live;
+mod mcp_auth_cache;
 mod memory;
 mod reference;
 mod search;
@@ -321,6 +322,9 @@ async fn run_one(
     }
     if task.id == jobs::RUNNER_ID {
         jobs::run_runner(runtime.clone(), output.clone()).await?;
+    }
+    if task.id == mcp_auth_cache::ID {
+        mcp_auth_cache::run(runtime.clone(), output.clone()).await?;
     }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
@@ -727,6 +731,11 @@ fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
     }
     if task_id == usage_summary::ID {
         return Ok(usage_summary::replies());
+    }
+    if task_id == mcp_auth_cache::ID {
+        return Ok(vec![text_reply(
+            "Account credentials and cached labels were isolated and cleared.",
+        )]);
     }
     if let Some((tool, answer)) = reference::script(task_id) {
         return Ok(vec![tool_reply(vec![tool]), text_reply(answer)]);

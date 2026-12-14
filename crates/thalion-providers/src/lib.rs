@@ -8,6 +8,7 @@ pub mod catalog;
 #[cfg(feature = "desktop-connections")]
 pub mod desktop;
 pub mod gemini;
+pub mod mcp_credentials;
 pub mod openai;
 pub(crate) mod registry;
 pub(crate) mod selfcheck;

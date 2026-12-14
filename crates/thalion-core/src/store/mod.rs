@@ -10,7 +10,9 @@ mod events;
 mod explicit_memory;
 mod jobs;
 mod language_preferences;
+mod mcp_credentials;
 mod mcp_directory;
+mod mcp_private;
 mod messages;
 mod migrate;
 mod model_selection;
@@ -50,7 +52,12 @@ pub use explicit_memory::{
 };
 pub use jobs::{JobAttempt, JobError, JobKind, JobOutcome, JobQueue, JobRecord, JobStatus};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
+pub use mcp_credentials::{
+    McpCredentialError, McpCredentialStore, McpSecretToken, keyring_service_name,
+    validate_mcp_account,
+};
 pub use mcp_directory::{PublicMcpDirectoryCache, PublicMcpDirectoryError};
+pub use mcp_private::{McpPrivateDirectoryCache, PrivateMcpDirectoryError, mcp_account_partition};
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
 pub use model_selection::{ModelSelectionIndex, ModelSelectionRef, SavedModelRef};
 pub use resume::{ResumeReport, UNKNOWN_TOOL_RESULT_CONTENT};

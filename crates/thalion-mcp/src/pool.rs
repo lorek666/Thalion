@@ -22,15 +22,21 @@ use crate::{
     received::qualified_label,
 };
 
+mod authenticated;
+pub use authenticated::AuthenticatedHttpPool;
+type Persist = dyn Fn(&DirectoryBinding, Option<Vec<String>>) -> bool + Send + Sync;
+
 pub(crate) enum DirectorySnapshot {
     Pending,
     Ready(Arc<[String]>),
     Unavailable,
+    // Sticky across ordinary transport invalidation, including session teardown.
+    Rejected,
 }
 
 impl DirectorySnapshot {
     pub(crate) fn unavailable(&self) -> bool {
-        matches!(self, Self::Unavailable)
+        matches!(self, Self::Unavailable | Self::Rejected)
     }
 
     pub(crate) async fn wait_until_unavailable(receiver: &mut watch::Receiver<Self>) {
@@ -77,6 +83,7 @@ pub struct DirectoryPool {
     slots: BTreeMap<String, Slot>,
     open: Arc<Connector>,
     call_timeout: Option<Duration>,
+    persist: Option<Arc<Persist>>,
 }
 
 type ConnectAttempt = Pin<Box<dyn Future<Output = Option<DirectoryConnection>> + Send>>;
@@ -130,6 +137,7 @@ impl DirectoryPool {
             slots,
             open: Arc::new(open),
             call_timeout,
+            persist: None,
         })
     }
 
@@ -178,7 +186,12 @@ impl DirectoryPool {
         let slot = self.slots.get(local_id)?;
         slot.worker
             .get_or_init(|| {
-                DirectoryWorker::start(slot.binding.clone(), self.open.clone(), self.call_timeout)
+                DirectoryWorker::start(
+                    slot.binding.clone(),
+                    self.open.clone(),
+                    self.call_timeout,
+                    self.persist.clone(),
+                )
             })
             .as_ref()
     }
@@ -220,7 +233,9 @@ impl DirectoryWorker {
         };
         match &*view {
             DirectorySnapshot::Ready(labels) => Some(labels.clone()),
-            DirectorySnapshot::Pending | DirectorySnapshot::Unavailable => None,
+            DirectorySnapshot::Pending
+            | DirectorySnapshot::Unavailable
+            | DirectorySnapshot::Rejected => None,
         }
     }
 
@@ -228,6 +243,7 @@ impl DirectoryWorker {
         binding: DirectoryBinding,
         open: Arc<Connector>,
         call_timeout: Option<Duration>,
+        persist: Option<Arc<Persist>>,
     ) -> Option<Self> {
         let (snapshot, _) = watch::channel(DirectorySnapshot::Pending);
         let (completion, finished) = watch::channel(None);
@@ -242,15 +258,27 @@ impl DirectoryWorker {
         std::thread::Builder::new()
             .name("thalion-mcp-directory".into())
             .spawn(move || {
-                let clean = with_default(NoSubscriber::default(), || {
-                    Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .is_ok_and(|runtime| {
-                            runtime.block_on(Self::run(binding, open, &worker_snapshot, work))
-                        })
+                let (clean, discovery_failed) = with_default(NoSubscriber::default(), || {
+                    Builder::new_current_thread().enable_all().build().map_or(
+                        (false, false),
+                        |runtime| {
+                            runtime.block_on(Self::run(
+                                &binding,
+                                open,
+                                &worker_snapshot,
+                                work,
+                                &persist,
+                            ))
+                        },
+                    )
                 });
                 DirectorySnapshot::invalidate(&worker_snapshot);
+                // This thread owns the worker. All writes and HTTP teardown have
+                // finished, including any late rejection of a session DELETE.
+                let rejected = matches!(*worker_snapshot.borrow(), DirectorySnapshot::Rejected);
+                let cleared = !(discovery_failed || rejected)
+                    || persist.is_none_or(|persist| persist(&binding, None));
+                let clean = clean && cleared;
                 if let Some(cleaned) = cleaned {
                     cleaned.send_replace(Some(clean));
                 }
@@ -265,26 +293,29 @@ impl DirectoryWorker {
     }
 
     async fn run(
-        binding: DirectoryBinding,
+        binding: &DirectoryBinding,
         open: Arc<Connector>,
         snapshot: &watch::Sender<DirectorySnapshot>,
         work: Option<mpsc::Receiver<calls::Call>>,
-    ) -> bool {
+        persist: &Option<Arc<Persist>>,
+    ) -> (bool, bool) {
         let mut closure = snapshot.subscribe();
         let connection = tokio::select! {
             biased;
-            () = DirectorySnapshot::wait_until_unavailable(&mut closure) => return true,
-            connection = timeout(DIRECTORY_TIMEOUT, open(binding, snapshot.clone())) => connection.ok().flatten(),
+            () = DirectorySnapshot::wait_until_unavailable(&mut closure) => return (true, false),
+            connection = timeout(DIRECTORY_TIMEOUT, open(binding.clone(), snapshot.clone())) => connection.ok().flatten(),
         };
         let Some(connection) = connection else {
-            return true;
+            return (true, true);
         };
         let labels = tokio::select! {
             biased;
-            () = DirectorySnapshot::wait_until_unavailable(&mut closure) => None,
+            () = DirectorySnapshot::wait_until_unavailable(&mut closure) => return (connection.close().await, false),
             labels = connection.directory() => labels,
         };
+        let discovery_failed = labels.is_none();
         if let Some(labels) = labels {
+            Self::persist(persist, binding, labels.clone()).await;
             DirectorySnapshot::publish(snapshot, labels);
             if let Some(mut requests) = work {
                 tokio::select! {
@@ -297,6 +328,17 @@ impl DirectoryWorker {
             }
         }
         DirectorySnapshot::invalidate(snapshot);
-        connection.close().await
+        (connection.close().await, discovery_failed)
+    }
+
+    async fn persist(
+        persist: &Option<Arc<Persist>>,
+        binding: &DirectoryBinding,
+        labels: Vec<String>,
+    ) {
+        let (Some(persist), binding) = (persist.clone(), binding.clone()) else {
+            return;
+        };
+        let _ = tokio::task::spawn_blocking(move || persist(&binding, Some(labels))).await;
     }
 }
