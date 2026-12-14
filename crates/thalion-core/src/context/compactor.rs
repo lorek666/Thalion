@@ -301,6 +301,7 @@ pub(crate) struct PreparedCompaction {
     pub(crate) split: usize,
     original: ChatRequest,
     background_tasks: Vec<BackgroundTask>,
+    authoritative_background_tasks: bool,
 }
 
 impl PreparedCompaction {
@@ -318,14 +319,19 @@ impl PreparedCompaction {
             split,
             original: request.chat.clone(),
             background_tasks: request.background_tasks.to_vec(),
+            authoritative_background_tasks: false,
         })
+    }
+
+    pub(crate) fn use_authoritative_background_tasks(&mut self) {
+        self.authoritative_background_tasks = true;
     }
 
     pub(crate) fn finish(self, raw_summary: &str) -> Result<Compaction, CompactionError> {
         let estimator = TokenEstimator::new();
         let before = estimator.estimate(&self.original);
         let mut summary = CompactionSummary::parse(raw_summary)?;
-        if !self.background_tasks.is_empty() {
+        if self.authoritative_background_tasks || !self.background_tasks.is_empty() {
             summary.background_tasks = format_background_tasks(&self.background_tasks);
         }
         let summary = bound_summary(summary, &estimator)?;
@@ -437,6 +443,9 @@ fn summary_instruction(background_tasks: &[BackgroundTask]) -> String {
 }
 
 fn format_background_tasks(background_tasks: &[BackgroundTask]) -> String {
+    if background_tasks.is_empty() {
+        return "(none)".to_owned();
+    }
     background_tasks
         .iter()
         .map(|task| {

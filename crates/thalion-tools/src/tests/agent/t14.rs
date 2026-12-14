@@ -4,6 +4,10 @@ use futures::stream::BoxStream;
 use thalion_core::provider::{
     ChatRequest, ModelCapabilities, ModelInfo, Provider, SelfCheckReport,
 };
+use thalion_core::{
+    context::compactor::BackgroundTask,
+    jobs::{JobError, RunningJobsSource},
+};
 
 use super::*;
 
@@ -319,6 +323,19 @@ async fn t14_preflight_safe_compaction_keeps_real_d29_pair_without_old_web_text(
 
 const WARM_SUMMARY: &str = "## Objective\nContinue the local exercise.\n\n## Completed\nEarlier safe planning.\n\n## Changed files\n(none)\n\n## Remaining work\nFollow the current request.\n\n## Key decisions\nKeep limits unchanged.\n\n## Running background tasks\n(none)";
 
+struct FixtureRunningJobs;
+
+#[async_trait]
+impl RunningJobsSource for FixtureRunningJobs {
+    async fn running_jobs(&self) -> Result<Vec<BackgroundTask>, JobError> {
+        Ok(vec![BackgroundTask::new(
+            "scheduled-fixture-id",
+            "scheduled",
+            "45%",
+        )])
+    }
+}
+
 fn warm_summary() -> Reply {
     reply(
         vec![StreamEvent::TextDelta(WARM_SUMMARY.into())],
@@ -440,7 +457,8 @@ async fn t14_warmed_window_installs_once_and_keeps_the_newly_completed_tool_pair
         &local,
         &permissions,
         &Answer(UserAnswer::Approved),
-    );
+    )
+    .with_running_jobs_source(&FixtureRunningJobs);
     let ctx = context(&dir, "background-fixture", "warm-adopted");
     let done = actor.run_task(&mut history, request(), &ctx, |_| {}).await;
     assert_eq!(done.outcome, TaskOutcome::Completed);
@@ -448,6 +466,13 @@ async fn t14_warmed_window_installs_once_and_keeps_the_newly_completed_tool_pair
     let requests = provider.inner.requests();
     assert_eq!(requests.len(), 4);
     assert!(requests[0].tools.is_empty());
+    let warm_request = serde_json::to_string(&requests[0].messages).unwrap();
+    assert!(warm_request.contains("scheduled-fixture-id"));
+    assert!(warm_request.contains("scheduled") && warm_request.contains("45%"));
+    for request in &requests[2..] {
+        let installed = serde_json::to_string(&request.messages).unwrap();
+        assert!(installed.contains("## Running background tasks\\n- id: scheduled-fixture-id | kind: scheduled | progress: 45%"));
+    }
     assert_eq!(requests[2].cache_key, requests[1].cache_key);
     assert!(
         thalion_core::prompt::layout::cache_prefix_mismatch(&requests[1], &requests[2]).is_some()

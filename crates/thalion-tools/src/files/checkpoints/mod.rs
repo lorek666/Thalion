@@ -22,6 +22,9 @@ mod index;
 mod journal;
 mod restore;
 mod retention;
+pub use retention::{CheckpointGcJob, CheckpointRetention};
+#[cfg(test)]
+mod gc_tests;
 
 pub(super) const WRITE_STAGE_PREFIX: &str = ".thalion-tmp-";
 
