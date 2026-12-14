@@ -715,6 +715,36 @@ async fn private_cold_read_returns_before_refresh_and_never_crosses_account_part
     assert!(account_b.sign_out().await.is_ok());
 }
 
+// Hold the selected loopback request until the test observes the preceding
+// state. POST responses use Connection: close so the listener GET has its own
+// stream regardless of connection reuse or the time spent opening SQLite.
+async fn gated_fixture(server: &MockServer, initial: u8) -> (String, watch::Sender<bool>) {
+    use tokio::net::{TcpListener, TcpStream};
+
+    let upstream = server.uri().strip_prefix("http://").unwrap().to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let (release, gate) = watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let upstream = upstream.clone();
+            let mut gate = gate.clone();
+            tokio::spawn(async move {
+                let mut first = [0];
+                if client.peek(&mut first).await.ok() != Some(1) {
+                    return;
+                }
+                if first[0] == initial && gate.wait_for(|released| *released).await.is_err() {
+                    return;
+                }
+                let mut mock = TcpStream::connect(upstream).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut mock).await;
+            });
+        }
+    });
+    (endpoint, release)
+}
+
 #[tokio::test]
 async fn authenticated_listener_rejection_invalidates_discovered_tools_without_more_calls()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -724,7 +754,8 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             .and(path("/mcp"))
             .respond_with(|request: &Request| {
                 let call: Value = serde_json::from_slice(&request.body).unwrap();
-                let response = response(request, "Bearer sk-test-mcp-oauth-a");
+                let response = response(request, "Bearer sk-test-mcp-oauth-a")
+                    .insert_header("connection", "close");
                 if call["method"] == "initialize" {
                     response.insert_header("mcp-session-id", "authenticated-listener")
                 } else {
@@ -735,7 +766,7 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             .await;
         Mock::given(method("GET"))
             .and(path("/mcp"))
-            .respond_with(ResponseTemplate::new(status).set_delay(Duration::from_millis(500)))
+            .respond_with(ResponseTemplate::new(status))
             .mount(&server)
             .await;
         Mock::given(method("DELETE"))
@@ -753,8 +784,9 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             .unwrap();
         let cache_dir = tempdir().unwrap();
         let cache_home = std::fs::canonicalize(cache_dir.path()).unwrap();
+        let (endpoint, reject) = gated_fixture(&server, b'G').await;
         let pool = AuthenticatedHttpPool::fixture(binding(
-            format!("{}/mcp", server.uri()),
+            endpoint,
             "account-a",
             &mcp_account_partition("account-a").unwrap(),
             credentials,
@@ -788,6 +820,11 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
         .await
         .unwrap();
         let mut updates = pool.pool.worker("office").unwrap().snapshot.subscribe();
+        assert_eq!(
+            read_partition(&cache_home, "account-a").unwrap(),
+            ["office__availability"]
+        );
+        reject.send_replace(true);
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(2),
@@ -967,14 +1004,17 @@ async fn cold_refresh_rejection_clears_only_the_rejected_partition() {
     for status in [401, 403] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).set_delay(Duration::from_millis(120)))
+            .respond_with(ResponseTemplate::new(status))
             .mount(&server)
             .await;
         let temp = tempdir().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
-        let binding = cached_binding(&server, &home);
+        let mut binding = cached_binding(&server, &home);
+        let (endpoint, reject) = gated_fixture(&server, b'P').await;
+        binding.endpoint = endpoint;
         let pool = AuthenticatedHttpPool::fixture(binding.clone()).unwrap();
         assert_eq!(&*pool.directory().await.unwrap(), &["office__calendar"]);
+        reject.send_replace(true);
         let mut done = pool.pool.worker("office").unwrap().finished.clone();
         timeout(Duration::from_secs(5), done.wait_for(Option::is_some))
             .await
