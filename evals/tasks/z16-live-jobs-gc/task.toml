@@ -1,0 +1,6 @@
+id = "z16-live-jobs-gc"
+category = "conversation"
+prompt = "Check that checkpoint cleanup appears in compaction and cancels safely."
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

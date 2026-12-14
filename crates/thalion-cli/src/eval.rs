@@ -25,6 +25,7 @@ use crate::app;
 mod compression;
 mod jobs;
 pub(crate) mod live;
+mod live_jobs_gc;
 mod mcp_auth_cache;
 mod memory;
 mod reference;
@@ -325,6 +326,9 @@ async fn run_one(
     }
     if task.id == mcp_auth_cache::ID {
         mcp_auth_cache::run(runtime.clone(), output.clone()).await?;
+    }
+    if task.id == live_jobs_gc::ID {
+        live_jobs_gc::run(&runtime, &output, &workspace, store.clone(), &ctx).await?;
     }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
@@ -717,6 +721,9 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if task_id == live_jobs_gc::ID {
+        return Ok(vec![text_reply("Checkpoint cleanup stopped safely.")]);
+    }
     if matches!(task_id, jobs::ID | jobs::RUNNER_ID) {
         return Ok(vec![text_reply("Only resume the selected job.")]);
     }
