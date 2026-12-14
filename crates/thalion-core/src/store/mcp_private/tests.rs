@@ -194,3 +194,27 @@ fn private_directory_never_follows_a_database_symlink() {
     assert!(McpPrivateDirectoryCache::open_read_only_at(&root).is_err());
     assert_eq!(std::fs::read(target).unwrap(), b"unchanged");
 }
+
+#[test]
+fn account_partition_uses_the_keyring_account_rules() {
+    for invalid in [
+        "",
+        " account",
+        "a b",
+        "a/b",
+        "a\\b",
+        "a\u{2003}b",
+        "a\n",
+        &"x".repeat(257),
+    ] {
+        assert!(crate::store::validate_mcp_account(invalid).is_err());
+        assert!(matches!(
+            mcp_account_partition(invalid),
+            Err(PrivateMcpDirectoryError::InvalidBinding)
+        ));
+    }
+    for account in ["user@example.test", "本机账号", &"x".repeat(256)] {
+        assert!(crate::store::validate_mcp_account(account).is_ok());
+        assert_eq!(mcp_account_partition(account).unwrap().len(), 64);
+    }
+}

@@ -112,7 +112,19 @@ pub(super) async fn run(home: PathBuf, output: PathBuf) -> anyhow::Result<()> {
         let mut cache = McpPrivateDirectoryCache::open_at(&home)?;
         cache.save("office", &partition_a, "1", &allowed, &allowed)?;
         let isolated = cache.load("office", &partition_b, "1", &allowed)?.is_none();
+        ensure!(cache.load("office", &partition_a, "1", &allowed)? == Some(allowed.to_vec()));
+        let retained = ["office__availability".to_owned()];
+        cache.save("office", &partition_b, "1", &retained, &retained)?;
+        drop(cache);
+        // This isolated Eval profile has no other writers. Keep both synthetic
+        // rows for the independent checker before exercising the real deletion.
+        fs::copy(
+            home.join("mcp-private-directory-v1.db"),
+            output.join("mcp-before-clear.db"),
+        )?;
+        let cache = McpPrivateDirectoryCache::open_at(&home)?;
         cache.clear_partition("office", &partition_a)?;
+        ensure!(cache.load("office", &partition_b, "1", &retained)? == Some(retained.to_vec()));
         let cleared = cache.load("office", &partition_a, "1", &allowed)?.is_none();
         drop(cache);
         credentials.delete("office", account)?;

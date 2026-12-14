@@ -10,9 +10,7 @@ const MAX_RECORD_BYTES: usize = 16 * 1024;
 
 /// Derive the stable, non-reversible account partition stored in the private cache.
 pub fn mcp_account_partition(account: &str) -> Result<String, PrivateMcpDirectoryError> {
-    if account.is_empty() || account.len() > 1024 || account.chars().any(char::is_control) {
-        return Err(PrivateMcpDirectoryError::InvalidBinding);
-    }
+    super::validate_mcp_account(account).map_err(|_| PrivateMcpDirectoryError::InvalidBinding)?;
     let mut digest = Sha256::new();
     digest.update(b"thalion/mcp/private-directory/v1\0");
     digest.update(account.as_bytes());

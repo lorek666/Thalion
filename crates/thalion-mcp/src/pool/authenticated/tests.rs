@@ -412,7 +412,8 @@ async fn account_switch_and_sign_out_close_old_transport_and_clear_only_its_part
         })
         .mount(&server)
         .await;
-    let home = std::fs::canonicalize(tempdir().unwrap().keep()).unwrap();
+    let temporary = tempdir().unwrap();
+    let home = std::fs::canonicalize(temporary.path()).unwrap();
     let credentials = Arc::new(Credentials::default());
     let first = McpSecretToken::new("sk-test-mcp-oauth-a").unwrap();
     let second = McpSecretToken::new("sk-test-mcp-oauth-b").unwrap();
@@ -500,7 +501,8 @@ async fn authenticated_cache_survives_worker_close_until_account_cleanup() {
         .respond_with(|request: &Request| response(request, "Bearer sk-test-mcp-oauth-a"))
         .mount(&server)
         .await;
-    let home = std::fs::canonicalize(tempdir().unwrap().keep()).unwrap();
+    let temporary = tempdir().unwrap();
+    let home = std::fs::canonicalize(temporary.path()).unwrap();
     let credentials = Arc::new(Credentials::default());
     credentials
         .save(
@@ -749,12 +751,14 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
                 &McpSecretToken::new("sk-test-mcp-oauth-a").unwrap(),
             )
             .unwrap();
+        let cache_dir = tempdir().unwrap();
+        let cache_home = std::fs::canonicalize(cache_dir.path()).unwrap();
         let pool = AuthenticatedHttpPool::fixture(binding(
             format!("{}/mcp", server.uri()),
             "account-a",
             &mcp_account_partition("account-a").unwrap(),
             credentials,
-            None,
+            Some(cache_home.clone()),
         ))
         .unwrap();
         assert_eq!(
@@ -837,6 +841,257 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             0
         );
         assert!(pool.pool.close("office").await);
+        assert!(
+            read_partition(&cache_home, "account-a").is_none(),
+            "listener HTTP {status} left a stale directory"
+        );
     }
     Ok(())
+}
+
+fn read_partition(home: &std::path::Path, account: &str) -> Option<Vec<String>> {
+    McpPrivateDirectoryCache::open_read_only_at(home)
+        .unwrap()
+        .load(
+            "office",
+            &mcp_account_partition(account).unwrap(),
+            "1",
+            &["office__availability".into(), "office__calendar".into()],
+        )
+        .unwrap()
+}
+
+fn cached_binding(server: &MockServer, home: &std::path::Path) -> AuthenticatedHttpBinding {
+    let credentials = Arc::new(Credentials::default());
+    let mut cache = McpPrivateDirectoryCache::open_at(home).unwrap();
+    for account in ["account-a", "account-b"] {
+        credentials
+            .save(
+                "office",
+                account,
+                &McpSecretToken::new(format!("sk-test-{account}")).unwrap(),
+            )
+            .unwrap();
+        let labels = ["office__calendar".into()];
+        cache
+            .save(
+                "office",
+                &mcp_account_partition(account).unwrap(),
+                "1",
+                &labels,
+                &labels,
+            )
+            .unwrap();
+    }
+    binding(
+        format!("{}/mcp", server.uri()),
+        "account-a",
+        &mcp_account_partition("account-a").unwrap(),
+        credentials,
+        Some(home.to_owned()),
+    )
+}
+
+#[tokio::test]
+async fn ready_directory_wins_over_an_older_disk_snapshot() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| response(req, "test-a"))
+        .mount(&server)
+        .await;
+    let temp = tempdir().unwrap();
+    let home = std::fs::canonicalize(temp.path()).unwrap();
+    let binding = cached_binding(&server, &home);
+    let pool = AuthenticatedHttpPool::fixture(binding.clone()).unwrap();
+    let ready = pool.pool.directory("office").await.unwrap();
+    assert_eq!(&*ready, &["office__availability"]);
+    let _ = cached_binding(&server, &home);
+    assert_eq!(
+        read_partition(&home, "account-a").unwrap(),
+        ["office__calendar"]
+    );
+    assert_eq!(pool.directory().await.as_deref(), Some(&*ready));
+    binding.credentials.delete("office", "account-a").unwrap();
+    assert!(pool.directory().await.is_none());
+    assert!(pool.pool.close("office").await);
+}
+
+#[tokio::test]
+async fn retiring_a_cold_refresh_cannot_repopulate_the_old_partition() {
+    for logout in [false, true] {
+        let server = MockServer::start().await;
+        let seen = Arc::new(tokio::sync::Notify::new());
+        let reached = seen.clone();
+        Mock::given(method("POST"))
+            .respond_with(move |req: &Request| {
+                let reply = response(req, "test-a");
+                if serde_json::from_slice::<Value>(&req.body).unwrap()["method"] == "tools/list" {
+                    reached.notify_one();
+                    return reply.set_delay(Duration::from_millis(400));
+                }
+                reply
+            })
+            .mount(&server)
+            .await;
+        let temp = tempdir().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let mut pool = AuthenticatedHttpPool::fixture(cached_binding(&server, &home)).unwrap();
+        let old = pool.pool.clone();
+        let cold = pool.directory().await.unwrap();
+        assert_eq!(&*cold, &["office__calendar"]);
+        timeout(Duration::from_secs(5), seen.notified())
+            .await
+            .unwrap();
+        if logout {
+            pool.sign_out().await.unwrap();
+        } else {
+            pool.switch_account(
+                "account-b".into(),
+                mcp_account_partition("account-b").unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(old.directory("office").await.is_none());
+        assert!(old.close("office").await);
+        assert_eq!(read_partition(&home, "account-a"), None);
+        assert_eq!(
+            read_partition(&home, "account-b").unwrap(),
+            ["office__calendar"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn cold_refresh_rejection_clears_only_the_rejected_partition() {
+    for status in [401, 403] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_delay(Duration::from_millis(120)))
+            .mount(&server)
+            .await;
+        let temp = tempdir().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let binding = cached_binding(&server, &home);
+        let pool = AuthenticatedHttpPool::fixture(binding.clone()).unwrap();
+        assert_eq!(&*pool.directory().await.unwrap(), &["office__calendar"]);
+        let mut done = pool.pool.worker("office").unwrap().finished.clone();
+        timeout(Duration::from_secs(5), done.wait_for(Option::is_some))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_partition(&home, "account-a"), None);
+        assert_eq!(
+            read_partition(&home, "account-b").unwrap(),
+            ["office__calendar"]
+        );
+        let reopened = AuthenticatedHttpPool::fixture(binding).unwrap();
+        assert!(reopened.directory().await.is_none());
+        assert!(reopened.pool.close("office").await);
+    }
+}
+
+#[tokio::test]
+async fn approved_call_rejection_discards_the_live_account_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    for status in [401, 403] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &Request| {
+                let message: Value = serde_json::from_slice(&request.body).unwrap();
+                if message["method"] == "tools/call" {
+                    return ResponseTemplate::new(status);
+                }
+                response(request, "test-a")
+            })
+            .mount(&server)
+            .await;
+        let temp = tempdir()?;
+        let home = std::fs::canonicalize(temp.path())?;
+        let pool = AuthenticatedHttpPool::fixture(cached_binding(&server, &home)).unwrap();
+        let runtime = home.join("runtime");
+        let workspace = home.join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let context = ToolCtx {
+            session_id: "call-session".into(),
+            task_id: "call-task".into(),
+            workspace: workspace.clone(),
+            workspace_dir: ToolCtx::open_workspace(&workspace).unwrap(),
+            checkpoints: Arc::new(FileCheckpointStore::open(&runtime, &workspace).unwrap()),
+            cancel: CancelToken::new(),
+            ledger: Arc::default(),
+        };
+        let mut registry = ToolRegistry::at(&runtime);
+        pool.register_https_tool(
+            &mut registry,
+            "availability",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        )
+        .await?;
+        assert_eq!(
+            read_partition(&home, "account-a").unwrap(),
+            ["office__availability"]
+        );
+        let permission = DefaultPermissionService::new();
+        let call = ToolCall {
+            id: "approved".into(),
+            name: "office__availability".into(),
+            args: json!({}),
+            provider_state: None,
+        };
+        let digest = match registry.invoke(call.clone(), &context, &permission).await {
+            InvocationStatus::NeedsApproval {
+                approval_digest, ..
+            } => approval_digest,
+            result => return Err(format!("expected approval, got {result:?}").into()),
+        };
+        permission.record_answer(
+            &CallOrigin {
+                session_id: &context.session_id,
+                task_id: &context.task_id,
+                workspace: &workspace,
+            },
+            &call.id,
+            &digest,
+            UserAnswer::Approved,
+        );
+        assert!(matches!(registry.invoke(call, &context, &permission).await,
+            InvocationStatus::Completed(result) if result.is_error));
+        assert!(pool.directory().await.is_none());
+        assert_eq!(read_partition(&home, "account-a"), None);
+        assert_eq!(
+            read_partition(&home, "account-b").unwrap(),
+            ["office__calendar"]
+        );
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|req| serde_json::from_slice::<Value>(&req.body)
+                    .is_ok_and(|msg| msg["method"] == "tools/call"))
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_close_during_refresh_keeps_the_prior_snapshot() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3)))
+        .mount(&server)
+        .await;
+    let temp = tempdir().unwrap();
+    let home = std::fs::canonicalize(temp.path()).unwrap();
+    let pool = AuthenticatedHttpPool::fixture(cached_binding(&server, &home)).unwrap();
+    assert_eq!(&*pool.directory().await.unwrap(), &["office__calendar"]);
+    assert!(pool.pool.close("office").await);
+    assert_eq!(
+        read_partition(&home, "account-a").unwrap(),
+        ["office__calendar"]
+    );
 }

@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     AuthenticatedHttpBinding, McpCredentialError, keyring_service_name, mcp_account_partition,
-    validate_mcp_account,
 };
 use thalion_core::store::McpPrivateDirectoryCache;
 
@@ -29,7 +28,6 @@ impl AuthenticatedHttpPool {
         root: Option<Vec<u8>>,
     ) -> Option<Self> {
         keyring_service_name(&binding.directory.local_id).ok()?;
-        validate_mcp_account(&binding.account).ok()?;
         if mcp_account_partition(&binding.account).ok()?.as_str() != binding.account_partition {
             return None;
         }
@@ -57,30 +55,30 @@ impl AuthenticatedHttpPool {
         )?;
         let cache_binding = binding.clone();
         pool.persist = Some(Arc::new(move |policy, labels| {
-            if let Some(home) = &cache_binding.private_cache_home
-                && let Ok(mut cache) = McpPrivateDirectoryCache::open_at(home)
-            {
-                match labels {
-                    Some(labels) => {
-                        let allowed: Vec<_> = policy
-                            .known_tools
-                            .iter()
-                            .map(|name| qualified_label(&policy.local_id, name))
-                            .collect();
-                        let _ = cache.save(
+            let Some(home) = &cache_binding.private_cache_home else {
+                return true;
+            };
+            McpPrivateDirectoryCache::open_at(home).is_ok_and(|mut cache| match labels {
+                Some(labels) => {
+                    let allowed: Vec<_> = policy
+                        .known_tools
+                        .iter()
+                        .map(|name| qualified_label(&policy.local_id, name))
+                        .collect();
+                    cache
+                        .save(
                             &policy.local_id,
                             &cache_binding.account_partition,
                             &policy.expected_version,
                             &allowed,
                             &labels,
-                        );
-                    }
-                    None => {
-                        let _ = cache
-                            .clear_partition(&policy.local_id, &cache_binding.account_partition);
-                    }
+                        )
+                        .is_ok()
                 }
-            }
+                None => cache
+                    .clear_partition(&policy.local_id, &cache_binding.account_partition)
+                    .is_ok(),
+            })
         }));
         Some(Self {
             binding,
@@ -93,49 +91,57 @@ impl AuthenticatedHttpPool {
     /// Return a private cold snapshot while the worker refreshes it for later reads.
     /// Missing credentials and a failed or retired connection never return a snapshot.
     pub async fn directory(&self) -> Option<Arc<[String]>> {
+        let service = &self.binding.directory.local_id;
+        let live = self.pool.slots.get(service)?.worker.get();
+        let read_cache = match live {
+            Some(Some(worker)) => matches!(*worker.snapshot.borrow(), DirectorySnapshot::Pending),
+            Some(None) => return None,
+            None => true,
+        };
         let binding = self.binding.clone();
         let cached = tokio::task::spawn_blocking(move || {
             binding
                 .credentials
                 .load(&binding.directory.local_id, &binding.account)
                 .ok()?;
-            let cached = binding.private_cache_home.and_then(|home| {
-                let allowed: Vec<_> = binding
-                    .directory
-                    .known_tools
-                    .iter()
-                    .map(|name| qualified_label(&binding.directory.local_id, name))
-                    .collect();
-                McpPrivateDirectoryCache::open_read_only_at(&home)
-                    .ok()?
-                    .load(
-                        &binding.directory.local_id,
-                        &binding.account_partition,
-                        &binding.directory.expected_version,
-                        &allowed,
-                    )
-                    .ok()
-                    .flatten()
-            });
+            let cached = binding
+                .private_cache_home
+                .filter(|_| read_cache)
+                .and_then(|home| {
+                    let allowed: Vec<_> = binding
+                        .directory
+                        .known_tools
+                        .iter()
+                        .map(|name| qualified_label(&binding.directory.local_id, name))
+                        .collect();
+                    McpPrivateDirectoryCache::open_read_only_at(&home)
+                        .ok()?
+                        .load(
+                            &binding.directory.local_id,
+                            &binding.account_partition,
+                            &binding.directory.expected_version,
+                            &allowed,
+                        )
+                        .ok()
+                        .flatten()
+                });
             Some(cached)
         })
         .await
         .ok()??;
-        let worker = self.pool.worker(&self.binding.directory.local_id)?;
-        if worker.snapshot.borrow().unavailable() {
-            return None;
+        // Starting the slot already drives discovery on its own thread.
+        let worker = self.pool.worker(service)?;
+        if let Some(labels) = cached
+            && matches!(*worker.snapshot.borrow(), DirectorySnapshot::Pending)
+        {
+            return Some(labels.into());
         }
-        match cached {
-            Some(labels) => {
-                let pool = Arc::clone(&self.pool);
-                let service = self.binding.directory.local_id.clone();
-                tokio::spawn(async move {
-                    let _ = pool.directory(&service).await;
-                });
-                Some(labels.into())
-            }
-            None => worker.directory().await,
+        let labels = worker.directory().await;
+        if labels.is_none() && matches!(*worker.snapshot.borrow(), DirectorySnapshot::Rejected) {
+            let mut finished = worker.finished.clone();
+            drop(finished.wait_for(Option::is_some).await);
         }
+        labels
     }
 
     #[cfg(test)]

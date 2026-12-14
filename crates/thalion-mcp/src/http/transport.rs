@@ -58,7 +58,7 @@ impl DirectoryHttpClient {
         if self.credential.is_some()
             && matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
         {
-            DirectorySnapshot::invalidate(&self.snapshot);
+            self.snapshot.send_replace(DirectorySnapshot::Rejected);
         }
         http_failure(status, has_session)
     }
