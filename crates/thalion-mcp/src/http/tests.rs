@@ -27,7 +27,7 @@ fn binding() -> DirectoryBinding {
 
 fn fixture_pool(mock: &MockServer, binding: DirectoryBinding) -> DirectoryPool {
     let url = format!("{}/mcp", mock.uri()).parse().unwrap();
-    create_pool(vec![(binding, url)], false).unwrap()
+    create_pool(vec![(binding, url)], false, None).unwrap()
 }
 
 fn envelope(call: &Value, result: Value) -> Value {

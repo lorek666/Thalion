@@ -3,6 +3,7 @@
 //! The application owns service selection, authentication and transport setup.
 //! A directory response contains display labels and conveys no tool permissions.
 
+pub mod auth;
 mod calls;
 mod connected;
 mod http;
@@ -13,9 +14,13 @@ mod stdio;
 mod stdio_cache;
 mod stdio_pool;
 
+pub use auth::{
+    McpCredentialError, McpCredentialStore, McpSecretToken, keyring_service_name,
+    mcp_account_partition, validate_mcp_account,
+};
 pub use connected::DirectoryBinding;
-pub use http::HttpDirectoryBinding;
-pub use pool::DirectoryPool;
+pub use http::{AuthenticatedHttpBinding, HttpDirectoryBinding};
+pub use pool::{AuthenticatedHttpPool, DirectoryPool};
 pub use received::{DirectoryUpdate, ReceivedDirectory};
 pub use restart::{ProcessAttempt, ProcessRestart, RestartStatus};
 pub use stdio::{StdioLaunch, StdioPipes, StdioProcess};

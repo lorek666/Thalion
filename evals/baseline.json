@@ -63,7 +63,8 @@
     "z11-memory-budget",
     "z12-tool-search",
     "z13-job-recovery",
-    "z14-job-runner"
+    "z14-job-runner",
+    "z15-mcp-auth-cache"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

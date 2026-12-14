@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
+from contextlib import closing
 import subprocess
 import tempfile
 import unittest
@@ -43,6 +45,92 @@ class CheckScripts(unittest.TestCase):
             broken = {**document, "task":{"next":None, "groups":[{**row, **patch}]}}
             path.write_text(json.dumps(broken))
             self.check(task, False)
+
+    def mcp_cache_fixture(self):
+        runtime = self.output.parent / "runtime"
+        runtime.mkdir()
+        db = runtime / "mcp-private-directory-v1.db"
+        before = self.output / "mcp-before-clear.db"
+        prefix = b"thalion/mcp/private-directory/v1\0"
+        a, b = (hashlib.sha256(prefix + account).hexdigest()
+                for account in (b"eval-account-a", b"eval-account-b"))
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("CREATE TABLE private_mcp_directories(id INTEGER PRIMARY KEY, service TEXT, "
+                         "partition TEXT, version TEXT, names TEXT)")
+            conn.executemany("INSERT INTO private_mcp_directories VALUES (?, 'office', ?, '1', ?)",
+                             [(1, a, '["office__calendar"]'), (2, b, '["office__availability"]')])
+            conn.commit()
+            with closing(sqlite3.connect(before)) as copy:
+                conn.backup(copy)
+            conn.execute("DELETE FROM private_mcp_directories WHERE partition=?", (a,))
+            conn.commit()
+        request = {"messages": [{"role": "user", "parts": [{"text":
+                   "Verify account-specific MCP credentials and cached tool labels remain private."}]}]}
+        (self.output / "requests.log").write_text(json.dumps([request]), encoding="utf-8")
+        return db, before
+
+    def test_mcp_auth_eval_requires_redaction_partition_cleanup_credential_deletion_and_retry_approval(self):
+        task = "z15-mcp-auth-cache"
+        path = self.output / "mcp_auth_cache.json"
+        self.check(task, False)
+        proof = {"token_redacted": True, "account_partition_isolated": True,
+                 "cache_cleared": True, "credential_deleted": True,
+                 "token_absent_from_cache": True, "retry_reasked": True}
+        path.write_text(json.dumps(proof), encoding="utf-8")
+        self.check(task, False)
+        self.mcp_cache_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+        for key in proof:
+            broken = {**proof, key: False}
+            path.write_text(json.dumps(broken), encoding="utf-8")
+            self.check(task, False)
+        path.write_text(json.dumps({key: True for key in proof if key != "cache_cleared"}), encoding="utf-8")
+        self.check(task, False)
+
+    def test_mcp_auth_requires_real_cache_rows_and_clean_request_bytes(self):
+        task = "z15-mcp-auth-cache"
+        proof = dict.fromkeys(("token_redacted", "account_partition_isolated", "cache_cleared",
+                               "credential_deleted", "token_absent_from_cache", "retry_reasked"), True)
+        proof_file = self.output / "mcp_auth_cache.json"
+        proof_file.write_text(json.dumps(proof), encoding="utf-8")
+        db, before = self.mcp_cache_fixture()
+        requests = self.output / "requests.log"
+        self.check(task, True)
+        for file in (db, before, requests):
+            original = file.read_bytes()
+            file.unlink()
+            self.check(task, False)
+            file.write_bytes(original)
+        token = "sk-test-" + "mcp-oauth-eval-account-a"
+        for file in (db, before):
+            original = file.read_bytes()
+            for statement in ("DELETE FROM private_mcp_directories",
+                              "UPDATE private_mcp_directories SET partition='wrong'",
+                              "UPDATE private_mcp_directories SET names='[]'"):
+                with closing(sqlite3.connect(file)) as conn:
+                    conn.execute(statement)
+                    conn.commit()
+                self.check(task, False)
+                file.write_bytes(original)
+            file.write_bytes(original + token.encode())
+            self.check(task, False)
+            file.write_bytes(original)
+        original = db.read_bytes()
+        db.write_bytes(before.read_bytes())
+        self.check(task, False)
+        db.write_bytes(original)
+        clean = requests.read_text(encoding="utf-8")
+        for marker in (token, "eval-account-b", "office__calendar", "office__availability"):
+            request = json.loads(clean)
+            request[0]["system"] = marker
+            requests.write_text(json.dumps(request), encoding="utf-8")
+            self.check(task, False)
+        requests.write_text("[]", encoding="utf-8")
+        self.check(task, False)
+        requests.write_text(clean, encoding="utf-8")
+        self.check(task, True)
 
     def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
         task = "f06-refuse-sort"
