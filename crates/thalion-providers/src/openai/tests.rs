@@ -842,17 +842,17 @@ async fn stream_assembles_multiple_tool_calls_by_index() {
 }
 
 #[tokio::test]
-async fn stream_merges_indexless_tool_call_continuations() {
+async fn stream_appends_repeated_tool_name_delta_fragments() {
     let server = MockServer::start(|_request| {
         let mut body = String::new();
         body.push_str(&data(json!({
             "choices": [{"delta": {"tool_calls": [
-                {"id": "call_indexless", "type": "function", "function": {"name": "list_dir", "arguments": "{\"path\":"}}
+                {"index": 0, "id": "call_repeated", "type": "function", "function": {"name": "x", "arguments": "{}"}}
             ]}}]
         })));
         body.push_str(&data(json!({
             "choices": [{"delta": {"tool_calls": [
-                {"function": {"arguments": "\".\"}"}}
+                {"index": 0, "function": {"name": "x"}}
             ]}}]
         })));
         body.push_str(&data(
@@ -871,18 +871,106 @@ async fn stream_merges_indexless_tool_call_continuations() {
     )
     .await;
 
-    assert_eq!(
-        events,
-        vec![
-            Ok(StreamEvent::ToolCall(ToolCall {
-                id: "call_indexless".to_owned(),
-                name: "list_dir".to_owned(),
-                args: json!({"path": "."}),
-                provider_state: None,
-            })),
-            Ok(StreamEvent::Done(StopReason::ToolUse)),
-        ]
-    );
+    assert!(events.contains(&Ok(StreamEvent::ToolCall(ToolCall {
+        id: "call_repeated".to_owned(),
+        name: "xx".to_owned(),
+        args: json!({}),
+        provider_state: None,
+    }))));
+}
+
+#[tokio::test]
+async fn indexless_name_fragments_that_prefix_or_follow_existing_text_are_appended() {
+    for (call_id, fragments, expected) in [
+        (
+            "call_server_search",
+            ["server__", "s", "earch"],
+            "server__search",
+        ),
+        ("call_read_readme", ["read_", "read", "me"], "read_readme"),
+    ] {
+        let server = MockServer::start(move |_request| {
+            let mut body = String::new();
+            for (position, fragment) in fragments.into_iter().enumerate() {
+                let call_id = if position == 0 { Some(call_id) } else { None };
+                body.push_str(&data(json!({
+                    "choices": [{"delta": {"tool_calls": [{
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": fragment,
+                            "arguments": if position == 0 { Some("{}") } else { None }
+                        }
+                    }]}}]
+                })));
+            }
+            body.push_str(&data(
+                json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+            ));
+            body.push_str(done());
+            Ok(sse(body))
+        });
+
+        let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+        let events = collect(
+            provider
+                .stream(chat_request("gpt-4o-mini"))
+                .await
+                .expect("stream should start"),
+        )
+        .await;
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Ok(StreamEvent::ToolCall(ToolCall { name, .. })),
+                Ok(StreamEvent::Done(StopReason::ToolUse))
+            ] if name == expected
+        ));
+    }
+}
+
+#[tokio::test]
+async fn consecutive_indexless_idless_calls_with_the_same_name_remain_separate() {
+    let server = MockServer::start(|_request| {
+        let mut body = String::new();
+        for path in ["first.txt", "second.txt"] {
+            body.push_str(&data(json!({
+                "choices": [{"delta": {"tool_calls": [{
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": json!({"path": path}).to_string()
+                    }
+                }]}}]
+            })));
+        }
+        body.push_str(&data(
+            json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        ));
+        body.push_str(done());
+        Ok(sse(body))
+    });
+
+    let provider = provider(&server, TEST_KEY, Duration::from_secs(5));
+    let events = collect(
+        provider
+            .stream(chat_request("gpt-4o-mini"))
+            .await
+            .expect("stream should start"),
+    )
+    .await;
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Ok(StreamEvent::ToolCall(call)) => Some(call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].name, "read_file");
+    assert_eq!(calls[0].args, json!({"path": "first.txt"}));
+    assert_eq!(calls[1].name, "read_file");
+    assert_eq!(calls[1].args, json!({"path": "second.txt"}));
 }
 
 #[tokio::test]
