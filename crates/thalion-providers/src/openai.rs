@@ -1649,24 +1649,62 @@ impl StreamState {
     }
 
     fn push_tool_delta(&mut self, delta: WireToolCallDelta) {
-        let index = delta.index.unwrap_or_else(|| {
-            let index = self.next_tool_index;
-            self.next_tool_index = self.next_tool_index.saturating_add(1);
-            index
-        });
+        let indexless = delta.index.is_none();
+        let index = match delta.index {
+            Some(index) => index,
+            None => self.indexless_tool_index(&delta),
+        };
         self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
         let entry = self.tool_calls.entry(index).or_default();
         if let Some(id) = delta.id {
-            entry.id = Some(id);
+            entry.id.get_or_insert(id);
         }
         if let Some(function) = delta.function {
             if let Some(name) = function.name {
-                entry.name.get_or_insert_with(String::new).push_str(&name);
+                merge_tool_name(&mut entry.name, name, indexless);
             }
             if let Some(arguments) = function.arguments {
-                entry.arguments.push_str(&arguments);
+                let duplicate_json_arguments =
+                    indexless && same_complete_arguments(&entry.arguments, &arguments);
+                if !duplicate_json_arguments {
+                    entry.arguments.push_str(&arguments);
+                }
             }
         }
+    }
+
+    fn indexless_tool_index(&mut self, delta: &WireToolCallDelta) -> u32 {
+        let arguments = delta
+            .function
+            .as_ref()
+            .and_then(|function| function.arguments.as_deref());
+
+        if let Some(id) = delta.id.as_deref() {
+            if let Some((index, _)) = self
+                .tool_calls
+                .iter()
+                .find(|(_, call)| call.id.as_deref() == Some(id))
+            {
+                return *index;
+            }
+
+            if let Some((&index, call)) = self.tool_calls.last_key_value()
+                && call.id.is_none()
+                && !starts_new_indexless_call(call, arguments)
+            {
+                return index;
+            }
+
+            return self.next_tool_index;
+        }
+
+        if let Some((&index, call)) = self.tool_calls.last_key_value()
+            && !starts_new_indexless_call(call, arguments)
+        {
+            return index;
+        }
+
+        self.next_tool_index
     }
 
     fn flush_tool_calls(&mut self) -> Result<(), ProviderError> {
@@ -1707,6 +1745,44 @@ impl StreamState {
         }
         self.ended = true;
     }
+}
+
+fn starts_new_indexless_call(previous: &PartialToolCall, incoming_arguments: Option<&str>) -> bool {
+    // Without an index or ID, name-only pieces stay with the latest call. Once
+    // the previous arguments form JSON, a different arguments payload starts
+    // a new call, including when it reuses the same name.
+    let Some(incoming_arguments) = incoming_arguments else {
+        return false;
+    };
+    let Some(previous_arguments) = complete_arguments(&previous.arguments) else {
+        return false;
+    };
+    !complete_arguments(incoming_arguments).is_some_and(|incoming| incoming == previous_arguments)
+}
+
+fn complete_arguments(arguments: &str) -> Option<Value> {
+    serde_json::from_str(arguments).ok()
+}
+
+fn same_complete_arguments(existing: &str, incoming: &str) -> bool {
+    complete_arguments(existing)
+        .zip(complete_arguments(incoming))
+        .is_some_and(|(existing, incoming)| existing == incoming)
+}
+
+fn merge_tool_name(name: &mut Option<String>, fragment: String, deduplicate_repeated: bool) {
+    let Some(existing) = name else {
+        *name = Some(fragment);
+        return;
+    };
+    if fragment.len() > existing.len() && fragment.starts_with(existing.as_str()) {
+        *existing = fragment;
+        return;
+    }
+    if deduplicate_repeated && existing == &fragment {
+        return;
+    }
+    existing.push_str(&fragment);
 }
 
 #[cfg(test)]

@@ -6,6 +6,9 @@ use crate::tool::ReadLedger;
 use model::ModelObservation;
 use std::sync::Arc;
 
+const MCP_SERVER_ERROR_PREFIX: &str = "mcp_server_error:";
+const ARTIFACT_STORAGE_FAILURE: &str = "Tool result could not be stored as an artifact.";
+
 #[derive(Default)]
 pub(super) struct RunState {
     repeat: Repeat,
@@ -20,6 +23,14 @@ pub(super) struct Step {
     tool_names: Vec<String>,
     stop: Option<Stop>,
     number: u32,
+}
+
+fn has_untrusted_mcp_response(call: &ToolCall, result: &ToolResult) -> bool {
+    call.name.contains("__")
+        && (!result.is_error
+            || result.content.starts_with(MCP_SERVER_ERROR_PREFIX)
+            || (result.error_code == Some(ToolErrorCode::IoError)
+                && (result.artifact_id.is_some() || result.content == ARTIFACT_STORAGE_FAILURE)))
 }
 
 impl Agent<'_> {
@@ -288,7 +299,7 @@ impl Step {
                     state.selected.insert(0, query.to_owned());
                     state.selected.truncate(5);
                 }
-                if call.name.contains("__") && !result.is_error {
+                if has_untrusted_mcp_response(call, &result) {
                     history.mark_service_result(frame.task_start);
                     agent.permission.mark_untrusted_service_data(&CallOrigin {
                         session_id: &frame.ctx.session_id,
@@ -414,5 +425,97 @@ impl Step {
             },
         };
         (result, trace)
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::context::tool_output::{ArtifactStore, grade_tool_result};
+
+    fn tool_call(name: &str) -> ToolCall {
+        ToolCall {
+            id: "call-1".into(),
+            name: name.into(),
+            args: serde_json::Value::Null,
+            provider_state: None,
+        }
+    }
+
+    fn tool_result(content: &str, is_error: bool) -> ToolResult {
+        ToolResult {
+            content: content.into(),
+            is_error,
+            error_code: is_error.then_some(ToolErrorCode::IoError),
+            artifact_id: None,
+        }
+    }
+
+    #[test]
+    fn marks_successful_and_server_error_mcp_responses_but_not_local_failures() {
+        assert!(has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &tool_result("available", false),
+        ));
+        assert!(has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &tool_result("mcp_server_error: invalid date", true),
+        ));
+        assert!(!has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &tool_result("mcp_call_timed_out", true),
+        ));
+        assert!(has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &tool_result(ARTIFACT_STORAGE_FAILURE, true),
+        ));
+        assert!(!has_untrusted_mcp_response(
+            &tool_call("read_file"),
+            &tool_result("mcp_server_error: invalid date", true),
+        ));
+    }
+
+    #[test]
+    fn long_mcp_server_error_remains_untrusted_after_artifact_grading() {
+        let home = tempfile::tempdir().expect("artifact home should be created");
+        let artifacts = ArtifactStore::at(home.path());
+        let body = format!(
+            "mcp_server_error: key sk-test-secret; file /etc/private.txt; {}",
+            "x".repeat(16 * 1024)
+        );
+        let graded = grade_tool_result(
+            "session-long-mcp-error",
+            "call-long-mcp-error",
+            tool_result(&body, true),
+            &artifacts,
+            Path::new("/workspace"),
+        )
+        .expect("long error should be stored as an artifact");
+
+        assert!(graded.result.is_error);
+        assert_eq!(graded.result.error_code, Some(ToolErrorCode::IoError));
+        assert!(graded.result.artifact_id.is_some());
+        assert!(!graded.result.content.starts_with("mcp_server_error:"));
+        let artifact = artifacts
+            .read(
+                "session-long-mcp-error",
+                graded
+                    .result
+                    .artifact_id
+                    .as_deref()
+                    .expect("artifact ID exists"),
+                0,
+                16 * 1024,
+            )
+            .expect("artifact should be readable");
+        let artifact = String::from_utf8(artifact).expect("redacted artifact should be UTF-8");
+        assert!(!artifact.contains("sk-test-secret"));
+        assert!(!artifact.contains("/etc/private.txt"));
+        assert!(has_untrusted_mcp_response(
+            &tool_call("office__availability"),
+            &graded.result,
+        ));
     }
 }
