@@ -302,3 +302,33 @@ async fn checkpoint_gc_failure_is_a_fixed_status_without_filesystem_path() {
     assert!(!format!("{event:?}").contains(home.path().to_str().unwrap()));
     runner.shutdown().await.unwrap();
 }
+
+#[test]
+fn checkpoint_gc_reports_bounded_progress_and_one_completion_after_sync() {
+    for count in 0..=2 {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let store = FileCheckpointStore::open(home.path(), workspace.path()).unwrap();
+        finished(&store, "protected", 10, 1);
+        for n in 0..count {
+            finished(&store, &format!("eligible-{n}"), 10, 1);
+        }
+        let mut progress = Vec::new();
+        assert!(
+            store
+                .collect_garbage(
+                    SystemTime::now(),
+                    &["protected".into()],
+                    CheckpointRetention::default(),
+                    &CancelToken::new(),
+                    |p| progress.push(p)
+                )
+                .unwrap()
+        );
+        assert_eq!(progress.first(), Some(&0.0));
+        assert_eq!(progress.last(), Some(&1.0));
+        assert!(progress.iter().all(|p| (0.0..=1.0).contains(p)));
+        assert!(progress.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_present(home.path(), &store, "protected", true);
+    }
+}

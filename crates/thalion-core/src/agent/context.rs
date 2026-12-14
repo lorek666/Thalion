@@ -339,7 +339,7 @@ impl<'a> ContextRun<'a> {
             specs,
             "",
         );
-        let running_jobs = match frame.running_jobs {
+        let (running_jobs, authoritative) = match frame.running_jobs {
             Some(source) => match (Interrupt {
                 cancel: &frame.ctx.cancel,
                 deadline: frame.deadline,
@@ -347,13 +347,13 @@ impl<'a> ContextRun<'a> {
             .wait(source.running_jobs())
             .await?
             {
-                Ok(jobs) => jobs,
+                Ok(jobs) => (jobs, true),
                 Err(_) => {
-                    tracing::warn!("running job manifest unavailable; omitting it from compaction");
-                    Vec::new()
+                    tracing::warn!("running job manifest unavailable");
+                    (Vec::new(), false)
                 }
             },
-            None => Vec::new(),
+            None => (Vec::new(), false),
         };
         let mut prepared =
             match PreparedCompaction::new(CompactionRequest::new(&safe, &running_jobs)) {
@@ -361,7 +361,7 @@ impl<'a> ContextRun<'a> {
                 Err(CompactionError::NothingToCompact) => return Ok(None),
                 Err(_) => return Err(Stop::Error(ProviderErrorKind::Unsupported)),
             };
-        if frame.running_jobs.is_some() {
+        if authoritative {
             prepared.use_authoritative_background_tasks();
         }
         let budget = self.bound(&mut prepared.prompt);

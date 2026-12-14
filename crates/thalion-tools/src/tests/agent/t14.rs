@@ -469,6 +469,10 @@ async fn t14_warmed_window_installs_once_and_keeps_the_newly_completed_tool_pair
     let warm_request = serde_json::to_string(&requests[0].messages).unwrap();
     assert!(warm_request.contains("scheduled-fixture-id"));
     assert!(warm_request.contains("scheduled") && warm_request.contains("45%"));
+    for request in &requests[2..] {
+        let installed = serde_json::to_string(&request.messages).unwrap();
+        assert!(installed.contains("## Running background tasks\\n- id: scheduled-fixture-id | kind: scheduled | progress: 45%"));
+    }
     assert_eq!(requests[2].cache_key, requests[1].cache_key);
     assert!(
         thalion_core::prompt::layout::cache_prefix_mismatch(&requests[1], &requests[2]).is_some()

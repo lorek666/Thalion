@@ -76,7 +76,7 @@ pub(super) async fn run(
                 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
             anyhow::Ok(())
         })
@@ -105,6 +105,7 @@ pub(super) async fn run(
             &EvalApprover(UserAnswer::Refused),
         )
         .with_running_jobs_source(&runner);
+        let events_before = history.events().len();
         let settings = app::task_settings("mock", "Continue the fixture.".into(), 1, false, "en");
         let compacted = actor
             .compact_history(&mut history, &settings, ctx, |_| {})
@@ -114,9 +115,34 @@ pub(super) async fn run(
             output.join("compaction-requests.json"),
             serde_json::to_vec(&provider.requests())?,
         )?;
+        let event = history
+            .events()
+            .into_iter()
+            .skip(events_before)
+            .find(|event| matches!(event, Event::Compacted(_)))
+            .context("missing installed compaction")?;
+        let followup = MockProvider::new([text_reply("Noted.")]);
+        let next_ctx = ToolCtx {
+            task_id: new_tool_id(),
+            ..ctx.clone()
+        };
+        let resumed = Agent::new(&followup, &registry, &permissions, &approver)
+            .run_task(&mut history, settings, &next_ctx, |_| {})
+            .await;
+        ensure!(resumed.outcome == TaskOutcome::Completed);
+        let requests = followup.requests();
+        ensure!(requests.len() == 1);
+        fs::write(
+            output.join("installed-window.json"),
+            serde_json::to_vec(&json!({"event": event, "messages": requests[0].messages}))?,
+        )?;
         let started = tokio::time::Instant::now();
         ensure!(runner.cancel(id).await?);
         let cancel_ms = started.elapsed().as_millis();
+        ensure!(
+            cancel_ms < 1000,
+            "checkpoint cancellation exceeded its deadline"
+        );
         fs::write(
             output.join("live-jobs-gc.json"),
             serde_json::to_vec(&json!({"job_id": id, "target": target, "cancel_ms": cancel_ms}))?,

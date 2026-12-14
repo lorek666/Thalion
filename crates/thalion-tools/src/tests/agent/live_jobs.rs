@@ -88,7 +88,7 @@ async fn live_jobs_compaction_reads_real_progress_and_omits_completed_jobs_and_t
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -136,7 +136,7 @@ async fn live_jobs_compaction_reads_real_progress_and_omits_completed_jobs_and_t
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -186,7 +186,10 @@ async fn live_jobs_compaction_safely_continues_when_manifest_is_unavailable() {
     let local = registry();
     let permissions = DefaultPermissionService::new();
     let mut history = seed(&dir, &local, &permissions).await;
-    let provider = MockProvider::new([summary_reply()]);
+    let provider = MockProvider::new([
+        summary_reply_with_stale_job("last-known-job"),
+        final_reply(),
+    ]);
     let actor = Agent::new(
         &provider,
         &local,
@@ -213,6 +216,17 @@ async fn live_jobs_compaction_safely_continues_when_manifest_is_unavailable() {
             .unwrap()
             .contains("Running background tasks:")
     );
+    let done = actor
+        .run_task(
+            &mut history,
+            request(),
+            &context(&dir, "live-jobs", "after-failure"),
+            |_| {},
+        )
+        .await;
+    assert_eq!(done.outcome, TaskOutcome::Completed);
+    let resumed = serde_json::to_string(&provider.requests()[1].messages).unwrap();
+    assert!(resumed.contains("## Running background tasks\\nlast-known-job scheduled 45%"));
 }
 
 #[tokio::test]
@@ -268,7 +282,7 @@ async fn checkpoint_gc_running_manifest_reaches_agent_compaction() {
             if progress == 0.5 {
                 entered_hook.store(true, Ordering::Release);
                 while !release_hook.load(Ordering::Acquire) && !cancel.is_cancelled() {
-                    std::thread::yield_now();
+                    std::thread::sleep(Duration::from_millis(2));
                 }
             }
         });
@@ -283,7 +297,7 @@ async fn checkpoint_gc_running_manifest_reaches_agent_compaction() {
             if entered.load(Ordering::Acquire) {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -299,7 +313,7 @@ async fn checkpoint_gc_running_manifest_reaches_agent_compaction() {
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -344,7 +358,7 @@ async fn checkpoint_gc_running_manifest_reaches_agent_compaction() {
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await

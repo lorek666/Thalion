@@ -12,6 +12,7 @@ use thalion_core::tool::{CancelToken, EffectState};
 
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_BYTES: u64 = 1_000_000_000;
+#[cfg(any(test, feature = "offline-eval"))]
 type ProgressObserver = dyn Fn(f64, &CancelToken) + Send + Sync;
 
 /// Retention thresholds for checkpoint cleanup.
@@ -38,6 +39,7 @@ pub struct CheckpointGcJob {
     active: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     retention: CheckpointRetention,
     now: Option<SystemTime>,
+    #[cfg(any(test, feature = "offline-eval"))]
     observer: Option<Arc<ProgressObserver>>,
 }
 
@@ -52,6 +54,7 @@ impl CheckpointGcJob {
             active: Arc::new(active),
             retention: CheckpointRetention::default(),
             now: None,
+            #[cfg(any(test, feature = "offline-eval"))]
             observer: None,
         }
     }
@@ -68,7 +71,10 @@ impl CheckpointGcJob {
         self
     }
 
-    /// Observe progress from the blocking worker, for hosts and controlled tests.
+    /// Test synchronization only. The observer runs while retention owns the
+    /// store lock and must never call into the store or ignore cancellation.
+    #[cfg(any(test, feature = "offline-eval"))]
+    #[doc(hidden)]
     pub fn with_progress_observer(
         mut self,
         observer: impl Fn(f64, &CancelToken) + Send + Sync + 'static,
@@ -93,22 +99,31 @@ impl thalion_core::jobs::JobHandler for CheckpointGcJob {
         let retention = self.retention;
         let now = self.now.unwrap_or_else(SystemTime::now);
         let cancel = execution.cancel_token();
+        #[cfg(any(test, feature = "offline-eval"))]
         let observer = self.observer.clone();
-        match tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let mut report = |value| {
                 execution.report_progress(value);
+                #[cfg(any(test, feature = "offline-eval"))]
                 if let Some(observer) = &observer {
                     observer(value, &cancel);
                 }
             };
             store.collect_garbage(now, &active(), retention, &cancel, &mut report)
         })
-        .await
-        {
-            Ok(Ok(true)) => JobRunOutcome::Succeeded,
-            Ok(Ok(false)) => JobRunOutcome::Cancelled,
-            Ok(Err(_)) | Err(_) => JobRunOutcome::Failed,
-        }
+        .await;
+        collection_outcome(result)
+    }
+}
+
+fn collection_outcome(
+    result: Result<io::Result<bool>, tokio::task::JoinError>,
+) -> thalion_core::jobs::JobRunOutcome {
+    use thalion_core::jobs::JobRunOutcome;
+    match result {
+        Ok(Ok(true)) => JobRunOutcome::Succeeded,
+        Ok(Ok(false)) => JobRunOutcome::Cancelled,
+        Ok(Err(_)) | Err(_) => JobRunOutcome::Failed,
     }
 }
 
@@ -127,7 +142,7 @@ impl FileCheckpointStore {
     }
 
     /// Remove safe expired or excess checkpoints. Returns false when cancelled.
-    pub fn collect_garbage(
+    pub(super) fn collect_garbage(
         &self,
         now: SystemTime,
         active_tasks: &[String],
@@ -240,7 +255,7 @@ impl FileCheckpointStore {
         }
         candidates.sort_unstable();
         progress(0.0);
-        let count = candidates.len().max(1) as f64;
+        let count = candidates.len();
         for (index, (updated, task, size)) in candidates.into_iter().enumerate() {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Ok(false);
@@ -257,7 +272,9 @@ impl FileCheckpointStore {
                     .map_err(io::Error::other)?;
                 total = total.saturating_sub(size);
             }
-            progress((index + 1) as f64 / count);
+            if index + 1 < count {
+                progress((index + 1) as f64 / count as f64);
+            }
         }
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Ok(false);
@@ -345,4 +362,13 @@ mod tests {
             assert!(FileCheckpointStore::open(home.path(), path).is_err());
         }
     }
+}
+
+#[test]
+fn checkpoint_gc_io_failure_stays_failed_after_concurrent_cancellation() {
+    use thalion_core::jobs::JobRunOutcome;
+    let result = collection_outcome(Ok(Err(io::Error::other("synthetic failure"))));
+    assert_eq!(result, JobRunOutcome::Failed);
+    assert_eq!(collection_outcome(Ok(Ok(false))), JobRunOutcome::Cancelled);
+    assert_eq!(collection_outcome(Ok(Ok(true))), JobRunOutcome::Succeeded);
 }

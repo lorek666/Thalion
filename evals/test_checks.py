@@ -34,21 +34,43 @@ class CheckScripts(unittest.TestCase):
         expected = b"synthetic checkpoint data"
         for name in ("gc-first", "gc-second"):
             (workspace / name).write_bytes(expected)
-        backup = checkpoints / "gc-second" / "backup.bin"
+        backup_id = "01JGF4M2V0DDDDDDDDDDDDDDDD"
+        backup = checkpoints / "gc-second" / backup_id
         backup.write_bytes(expected)
         job_id = "01JGF4M2V0AAAAAAAAAAAAAAAA"
         target = "01JGF4M2V0BBBBBBBBBBBBBBBB"
         proof = {"job_id": job_id, "target": target, "cancel_ms": 12}
         (self.output / "live-jobs-gc.json").write_text(json.dumps(proof), encoding="utf-8")
         request = {"tools": [], "cache_key": None, "messages": [{"role": "user", "parts": [{"text":
-                   f"## Running background tasks\\n- id: {job_id} | kind: checkpoint_gc | progress: 50%"}]}]}
+                   f"Running background tasks:\n- id: {job_id} | kind: checkpoint_gc | progress: 50%"}]}]}
         (self.output / "compaction-requests.json").write_text(json.dumps([request]), encoding="utf-8")
+        summary = ("This summary replaces earlier conversation turns. Continue from it and do not repeat completed work."
+                   "\n\n## Objective\nPlanning\n\n## Completed\nDone\n\n## Changed files\n(none)\n\n"
+                   "## Remaining work\nNothing\n\n## Key decisions\nNone\n\n## Running background tasks\n"
+                   f"- id: {job_id} | kind: checkpoint_gc | progress: 50%")
+        messages = [{"role": "user", "parts": [{"text": summary}]}]
+        for prompt in ("Keep the original limits.", "Ready for the local fixture.", "Warm the local history."):
+            messages.extend([{"role": "user", "parts": [{"text": prompt}]},
+                             {"role": "assistant", "parts": [{"text": "Noted."}]}])
+        messages.append({"role": "user", "parts": [{"text": "Continue the fixture."}]})
+        installed = {"event": {"type": "compacted", "before_tokens": 3000, "after_tokens": 1000,
+                               "context_window_id": "01JGF4M2V0CCCCCCCCCCCCCCCC"},
+                     "messages": messages}
+        (self.output / "installed-window.json").write_text(json.dumps(installed), encoding="utf-8")
+        original = str((workspace / "gc-second").resolve())
+        journal = [{"type": "workspace", "path": str(workspace.resolve())},
+                   {"type": "checkpoint", "backup": {"id": backup_id, "path": original, "op": "modify",
+                    "before": {"File": {"hash": hashlib.sha256(expected).hexdigest(), "len": len(expected)}},
+                    "created_at": "2026-12-14T00:00:00Z"}},
+                   {"type": "effect_intended", "tool_call_id": "gc-second", "backups": [backup_id]},
+                   {"type": "effect", "tool_call_id": "gc-second", "state": "applied"}]
+        (backup.parent / "journal.jsonl").write_text("\n".join(map(json.dumps, journal))+"\n", encoding="utf-8")
         with closing(sqlite3.connect(runtime / "thalion.db")) as db:
             db.execute("CREATE TABLE jobs (id TEXT, kind TEXT, status TEXT, progress REAL, payload_json TEXT, result_json TEXT, error TEXT)")
             db.execute("CREATE TABLE checkpoints (id TEXT, task_id TEXT, path TEXT, op TEXT, backup_path TEXT, existed_before INTEGER, created_at TEXT, restored_at TEXT)")
             db.execute("INSERT INTO jobs VALUES (?, 'checkpoint_gc', 'cancelled', 0.5, ?, NULL, NULL)",
                        (job_id, json.dumps({"target": target, "attempt": None})))
-            db.execute("INSERT INTO checkpoints VALUES ('cp-2', 'gc-second', 'workspace/gc-second', 'modify', 'checkpoints/gc-second/backup.bin', 1, 'now', NULL)")
+            db.execute("INSERT INTO checkpoints VALUES (?, 'gc-second', ?, 'modify', ?, 1, '2026-12-14T00:00:00Z', NULL)", (backup_id, original, f"checkpoints/gc-second/{backup_id}"))
             db.commit()
         return task, runtime, workspace, proof
 
@@ -107,6 +129,48 @@ class CheckScripts(unittest.TestCase):
             db.commit()
         (workspace / "gc-first").write_bytes(b"changed")
         self.check(task, False)
+
+    def test_live_jobs_gc_requires_installed_window_journal_and_exact_projection(self):
+        task, runtime, workspace, proof = self.live_jobs_gc_fixture()
+        self.check(task, True)
+        window = self.output / "installed-window.json"
+        original = window.read_bytes()
+        window.unlink()
+        self.check(task, False)
+        for field in ("summary", "event", "tail", "private"):
+            value = json.loads(original)
+            if field == "summary":
+                value["messages"][0]["parts"][0]["text"] = "(none)"
+            elif field == "event":
+                value["event"]["after_tokens"] = 3000
+            elif field == "tail":
+                value["messages"].pop(1)
+            else:
+                value["messages"][0]["parts"][0]["text"] += proof["target"]
+            window.write_text(json.dumps(value), encoding="utf-8")
+            self.check(task, False)
+        window.write_bytes(original)
+        request = self.output / "compaction-requests.json"
+        data = request.read_bytes()
+        request.write_bytes(data.replace(b"50%", b"50% unexpected"))
+        self.check(task, False)
+        request.write_bytes(data)
+        folder = runtime / "checkpoints" / "gc-second"
+        backup_path = next(path for path in folder.iterdir() if path.name != "journal.jsonl")
+        for path in (folder / "journal.jsonl", backup_path, workspace / "gc-second"):
+            data = path.read_bytes()
+            path.write_bytes(b"changed")
+            self.check(task, False)
+            path.write_bytes(data)
+        db = runtime / "thalion.db"
+        data = db.read_bytes()
+        for patch in ("op='delete'", "id='other'", "existed_before=0", "restored_at='now'", "path='elsewhere'"):
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("UPDATE checkpoints SET " + patch)
+                conn.commit()
+            self.check(task, False)
+            db.write_bytes(data)
+        self.check(task, True)
 
     def test_usage_dashboard_requires_partial_coverage_actual_zero_and_separate_estimates(self):
         task = "z06-usage-dashboard"
