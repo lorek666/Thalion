@@ -174,6 +174,18 @@ async fn input_projection_keeps_only_safe_user_text_and_task_summary() {
     .unwrap();
     assert!(summary_secret.task_summary.is_none());
     assert!(summary_secret.user_messages[0].chars().count() <= MAX_PART_CHARS);
+    for projected in [
+        r#"{"untrusted_tool_result":{"content":"projected tool result"}}"#,
+        "Earlier untrusted public reference omitted.",
+        "Earlier untrusted service data omitted.",
+        "Earlier output omitted. Use read_artifact with artifact_id and byte offsets to recover the data.",
+        "Earlier output omitted. Repeat the read with the original arguments if needed.",
+    ] {
+        assert!(
+            MemoryExtractInput::from_messages(&[], Some(projected), &fixture.workspace).is_none(),
+            "projected external data marker was accepted: {projected}"
+        );
+    }
     let oversized = MemoryExtractInput::from_messages(
         &[message(Role::User, Part::Text("safe ".repeat(30_000)))],
         Some(TASK_SUMMARY),
@@ -188,11 +200,30 @@ async fn input_projection_keeps_only_safe_user_text_and_task_summary() {
             .sum::<usize>()
             <= MAX_INPUT_CHARS
     );
+    assert_eq!(oversized.task_summary.as_deref(), Some(TASK_SUMMARY));
+    assert!(
+        oversized
+            .user_messages
+            .iter()
+            .map(|text| text.chars().count())
+            .sum::<usize>()
+            + oversized
+                .task_summary
+                .as_ref()
+                .map_or(0, |summary| summary.chars().count())
+            <= MAX_INPUT_CHARS
+    );
     assert!(
         oversized
             .user_messages
             .iter()
             .all(|text| text.chars().count() <= MAX_PART_CHARS)
+    );
+    assert!(
+        oversized
+            .user_messages
+            .iter()
+            .all(|text| !text.ends_with(char::is_whitespace))
     );
     assert!(MemoryExtractInput::from_messages(&[], None, &fixture.workspace).is_none());
 }
@@ -334,6 +365,178 @@ async fn cancelling_a_slow_provider_finishes_under_one_second_without_writing() 
     assert_eq!(terminal_status(&mut events, id).await, JobStatus::Cancelled);
     let memory = ExplicitMemory::open_at(&fixture.profile, &fixture.workspace).unwrap();
     assert!(memory.list_inbox().unwrap().is_empty());
+    runner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_write_lock_does_not_delay_memory_extract_cancellation() {
+    let fixture = Fixture::new();
+    let (provider, mut entered, mut stream_dropped) =
+        RecordingProvider::gated_with_cancellation_notice();
+    let handler = MemoryExtractJob::new(
+        fixture.profile.clone(),
+        Arc::new(provider),
+        "memory-test-model",
+        1024,
+        enabled(),
+    );
+    let target = handler
+        .stage(fixture.workspace.clone(), fixture.input())
+        .unwrap();
+    let mut runner = JobRunner::open_at(&fixture.profile, handler).unwrap();
+    let mut events = runner.subscribe();
+    let id = runner
+        .enqueue(JobKind::MemoryExtract, target)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), &mut entered)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut blocker =
+        rusqlite::Connection::open(fixture.profile.join(crate::store::DATABASE_FILE)).unwrap();
+    blocker.busy_timeout(Duration::from_secs(2)).unwrap();
+    let transaction = blocker
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let elapsed = {
+        let cancel_future = runner.cancel(id);
+        tokio::pin!(cancel_future);
+        let dropped_while_locked = tokio::time::timeout(Duration::from_millis(300), async {
+            tokio::select! {
+                result = &mut cancel_future => panic!("cancel completed before handler cleanup: {result:?}"),
+                dropped = &mut stream_dropped => dropped.unwrap(),
+            }
+        })
+        .await
+        .is_ok();
+        transaction.commit().unwrap();
+        let cancel_result = tokio::time::timeout(Duration::from_secs(1), &mut cancel_future).await;
+
+        assert!(
+            dropped_while_locked,
+            "handler did not observe cancellation under the SQLite lock"
+        );
+        assert!(
+            cancel_result.is_ok(),
+            "cancel waited for the SQLite writer lock"
+        );
+        assert!(cancel_result.as_ref().unwrap().as_ref().unwrap());
+        started.elapsed()
+    };
+    assert!(elapsed < Duration::from_secs(1));
+    assert_eq!(terminal_status(&mut events, id).await, JobStatus::Cancelled);
+    runner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn prolonged_sqlite_write_lock_bounds_memory_extract_cancellation_failure() {
+    let fixture = Fixture::new();
+    let (provider, mut entered, mut stream_dropped) =
+        RecordingProvider::gated_with_cancellation_notice();
+    let handler = MemoryExtractJob::new(
+        fixture.profile.clone(),
+        Arc::new(provider),
+        "memory-test-model",
+        1024,
+        enabled(),
+    );
+    let target = handler
+        .stage(fixture.workspace.clone(), fixture.input())
+        .unwrap();
+    let mut runner = JobRunner::open_at(&fixture.profile, handler.clone()).unwrap();
+    let id = runner
+        .enqueue(JobKind::MemoryExtract, target)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), &mut entered)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut blocker =
+        rusqlite::Connection::open(fixture.profile.join(crate::store::DATABASE_FILE)).unwrap();
+    blocker.busy_timeout(Duration::from_secs(2)).unwrap();
+    let transaction = blocker
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let (stream_drop, cancellation_result, elapsed) = {
+        let cancellation = runner.cancel(id);
+        tokio::pin!(cancellation);
+        let (stream_drop, cancellation_result) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(300), &mut stream_dropped),
+            tokio::time::timeout(Duration::from_secs(1), &mut cancellation),
+        );
+        (stream_drop, cancellation_result, started.elapsed())
+    };
+    transaction.commit().unwrap();
+
+    assert!(stream_drop.is_ok(), "handler did not observe cancellation");
+    assert!(elapsed < Duration::from_secs(1));
+    assert!(matches!(
+        cancellation_result,
+        Ok(Err(crate::store::JobError::Unavailable))
+    ));
+    assert_eq!(
+        runner.shutdown().await,
+        Err(crate::store::JobError::Unavailable)
+    );
+
+    let mut reopened = JobRunner::open_at(&fixture.profile, handler).unwrap();
+    assert_eq!(reopened.list().await.unwrap()[0].status, JobStatus::Paused);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn paused_extract_after_process_restart_fails_closed_without_persisted_input() {
+    let fixture = Fixture::new();
+    let (old_provider, mut entered) = RecordingProvider::gated();
+    let old_handler = MemoryExtractJob::new(
+        fixture.profile.clone(),
+        Arc::new(old_provider),
+        "memory-test-model",
+        1024,
+        enabled(),
+    );
+    let target = old_handler
+        .stage(fixture.workspace.clone(), fixture.input())
+        .unwrap();
+    let mut old_runner = JobRunner::open_at(&fixture.profile, old_handler).unwrap();
+    let id = old_runner
+        .enqueue(JobKind::MemoryExtract, target)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), &mut entered)
+        .await
+        .unwrap()
+        .unwrap();
+    old_runner.shutdown().await.unwrap();
+
+    let provider = RecordingProvider::with_text(r#"{"candidates":[]}"#);
+    let new_handler = MemoryExtractJob::new(
+        fixture.profile.clone(),
+        Arc::new(provider.clone()),
+        "memory-test-model",
+        1024,
+        enabled(),
+    );
+    let mut runner = JobRunner::open_at(&fixture.profile, new_handler).unwrap();
+    assert_eq!(runner.list().await.unwrap()[0].status, JobStatus::Paused);
+    assert!(provider.request().is_none());
+    let mut events = runner.subscribe();
+    assert!(runner.resume(id).await.unwrap());
+    assert_eq!(terminal_status(&mut events, id).await, JobStatus::Failed);
+    assert!(provider.request().is_none());
+    assert!(
+        ExplicitMemory::open_at(&fixture.profile, &fixture.workspace)
+            .unwrap()
+            .list_inbox()
+            .unwrap()
+            .is_empty()
+    );
     runner.shutdown().await.unwrap();
 }
 
@@ -490,9 +693,26 @@ async fn handler_rejects_wrong_kind_and_drops_unmatched_staging() {
     let target = handler
         .stage(fixture.workspace.clone(), fixture.input())
         .unwrap();
-    let (status, mut runner, _, _) = run_one(&fixture, handler, JobKind::Scheduled, target).await;
+    let (status, mut runner, mut events, wrong_job) =
+        run_one(&fixture, handler.clone(), JobKind::Scheduled, target).await;
     assert_eq!(status, JobStatus::Failed);
     assert!(provider.request().is_none());
+    assert!(handler.staged.lock().unwrap().contains_key(&target));
+    let correct_job = runner
+        .enqueue(JobKind::MemoryExtract, target)
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal_status(&mut events, correct_job).await,
+        JobStatus::Succeeded
+    );
+    assert!(provider.request().is_some());
+    assert!(handler.staged.lock().unwrap().is_empty());
+    let jobs = runner.list().await.unwrap();
+    assert!(
+        jobs.iter()
+            .any(|job| job.id == wrong_job && job.status == JobStatus::Failed)
+    );
     runner.shutdown().await.unwrap();
 
     let fixture = Fixture::new();
@@ -519,6 +739,7 @@ enum Script {
         entered: oneshot::Sender<()>,
         gate: Arc<Semaphore>,
         response: String,
+        cancelled: Option<oneshot::Sender<()>>,
     },
 }
 
@@ -554,7 +775,13 @@ impl RecordingProvider {
     }
 
     fn gated() -> (Self, oneshot::Receiver<()>) {
+        let (provider, entered, _) = Self::gated_with_cancellation_notice();
+        (provider, entered)
+    }
+
+    fn gated_with_cancellation_notice() -> (Self, oneshot::Receiver<()>, oneshot::Receiver<()>) {
         let (entered, waiting) = oneshot::channel();
+        let (cancelled, dropped) = oneshot::channel();
         let provider = Self {
             state: Arc::new(Mutex::new(ProviderState {
                 requests: Vec::new(),
@@ -562,11 +789,12 @@ impl RecordingProvider {
                     entered,
                     gate: Arc::new(Semaphore::new(0)),
                     response: r#"{"candidates":[]}"#.into(),
+                    cancelled: Some(cancelled),
                 }]
                 .into(),
             })),
         };
-        (provider, waiting)
+        (provider, waiting, dropped)
     }
 
     fn request(&self) -> Option<ChatRequest> {
@@ -625,7 +853,9 @@ impl Provider for RecordingProvider {
                 entered,
                 gate,
                 response,
+                cancelled,
             } => stream::once(async move {
+                let _notice = StreamDropNotice(cancelled);
                 let _ = entered.send(());
                 match gate.acquire_owned().await {
                     Ok(permit) => {
@@ -638,5 +868,15 @@ impl Provider for RecordingProvider {
             .chain(stream::iter([Ok(StreamEvent::Done(StopReason::EndTurn))]))
             .boxed(),
         })
+    }
+}
+
+struct StreamDropNotice(Option<oneshot::Sender<()>>);
+
+impl Drop for StreamDropNotice {
+    fn drop(&mut self) {
+        if let Some(notice) = self.0.take() {
+            let _ = notice.send(());
+        }
     }
 }

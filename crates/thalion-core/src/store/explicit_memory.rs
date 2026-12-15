@@ -19,6 +19,7 @@ use crate::telemetry::redact;
 const MAX_CHARS: usize = 500;
 const MAX_PER_SCOPE: i64 = 500;
 const MAX_INBOX_PER_SCOPE: i64 = 500;
+const MEMORY_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 const RECALL_LIMIT: usize = 5;
 const MAX_TERMS: usize = 32;
 const MEMORY_TOKEN_BUDGET: u64 = 800;
@@ -193,8 +194,7 @@ impl ExplicitMemory {
             .filter(|_| workspace.is_dir())
             .ok_or(MemoryError::InvalidWorkspace)?;
         let workspace_scope = format!("workspace:{workspace_name}");
-        let conn = ProfileConnection::open(home)?;
-        conn.busy_timeout(std::time::Duration::from_millis(250))?;
+        let conn = ProfileConnection::open_with_timeout(home, MEMORY_BUSY_TIMEOUT)?;
         Ok(Self {
             conn,
             history_lock_path: std::path::absolute(home.join(HISTORY_LOCK))
@@ -233,12 +233,26 @@ impl ExplicitMemory {
         content: &str,
         now: OffsetDateTime,
     ) -> Result<Option<MemoryEntry>, MemoryError> {
+        self.save_inbox_candidate_guarded(scope, content, now, || true)
+    }
+
+    /// Persist only while the host continues to allow this candidate.
+    pub(crate) fn save_inbox_candidate_guarded(
+        &mut self,
+        scope: MemoryScope,
+        content: &str,
+        now: OffsetDateTime,
+        mut can_commit: impl FnMut() -> bool,
+    ) -> Result<Option<MemoryEntry>, MemoryError> {
         let content = validate(content, &self.workspace)?;
         let scope_key = self.scope_key(scope);
         let time = format_time(now)?;
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !can_commit() {
+            return Ok(None);
+        }
         let duplicate: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM memories WHERE scope=?1 AND content=?2
              AND status IN ('active','inbox'))",
@@ -256,12 +270,18 @@ impl ExplicitMemory {
         if count >= MAX_INBOX_PER_SCOPE {
             return Err(MemoryError::ScopeFull);
         }
+        if !can_commit() {
+            return Ok(None);
+        }
         let id = Ulid::generate();
         transaction.execute(
             "INSERT INTO memories (id,scope,content,status,source,created_at,updated_at)
              VALUES (?1,?2,?3,'inbox','auto',?4,?4)",
             params![id.to_string(), scope_key, content, time],
         )?;
+        if !can_commit() {
+            return Ok(None);
+        }
         transaction.commit()?;
         Ok(Some(MemoryEntry {
             id,
@@ -282,6 +302,7 @@ impl ExplicitMemory {
     }
 
     /// Confirm an unchanged visible candidate and atomically add it to FTS.
+    /// If edited text already exists as active in this scope, consume the candidate without duplicating it.
     pub fn confirm_inbox(
         &mut self,
         id: Ulid,
@@ -304,6 +325,25 @@ impl ExplicitMemory {
             return Ok(false);
         };
         let content = validate(edited.unwrap_or(expected), &self.workspace)?;
+        let duplicate_active: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE scope=?1 AND content=?2
+             AND status='active' AND id<>?3)",
+            params![scope_key, content, id.to_string()],
+            |row| row.get(0),
+        )?;
+        if duplicate_active {
+            Self::remove_fts_if_indexed(&transaction, rowid, expected)?;
+            let deleted = transaction.execute(
+                "DELETE FROM memories WHERE rowid=?1 AND id=?2 AND scope=?3
+                 AND status='inbox' AND content=?4",
+                params![rowid, id.to_string(), scope_key, expected],
+            )?;
+            if deleted != 1 {
+                return Ok(false);
+            }
+            transaction.commit()?;
+            return Ok(true);
+        }
         let active: i64 = transaction.query_row(
             "SELECT count(*) FROM memories WHERE scope=?1 AND status='active'",
             [&scope_key],
@@ -312,6 +352,7 @@ impl ExplicitMemory {
         if active >= MAX_PER_SCOPE {
             return Err(MemoryError::ScopeFull);
         }
+        Self::remove_fts_if_indexed(&transaction, rowid, expected)?;
         let time = format_time(now)?;
         let updated = transaction.execute(
             "UPDATE memories SET content=?1,status='active',updated_at=?2
@@ -331,12 +372,51 @@ impl ExplicitMemory {
 
     /// Hard-delete an unchanged visible candidate without touching confirmed memories.
     pub fn dismiss_inbox(&mut self, id: Ulid, expected: &str) -> Result<bool, MemoryError> {
-        let deleted = self.conn.execute(
-            "DELETE FROM memories WHERE id=?1 AND status='inbox'
-             AND scope IN ('global',?2) AND content=?3",
-            params![id.to_string(), self.workspace_scope, expected],
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = transaction
+            .query_row(
+                "SELECT rowid,content FROM memories WHERE id=?1 AND status='inbox'
+                 AND scope IN ('global',?2) AND content=?3",
+                params![id.to_string(), self.workspace_scope, expected],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((rowid, content)) = current else {
+            return Ok(false);
+        };
+        Self::remove_fts_if_indexed(&transaction, rowid, &content)?;
+        let deleted = transaction.execute(
+            "DELETE FROM memories WHERE rowid=?1 AND id=?2 AND status='inbox'
+             AND scope IN ('global',?3) AND content=?4",
+            params![rowid, id.to_string(), self.workspace_scope, expected],
         )?;
-        Ok(deleted == 1)
+        if deleted != 1 {
+            return Ok(false);
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    fn remove_fts_if_indexed(
+        transaction: &Transaction<'_>,
+        rowid: i64,
+        content: &str,
+    ) -> Result<(), MemoryError> {
+        let phrase = format!("\"{}\"", content.replace('"', "\"\""));
+        let indexed: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories_fts WHERE memories_fts MATCH ?1 AND rowid=?2)",
+            params![phrase, rowid],
+            |row| row.get(0),
+        )?;
+        if indexed {
+            transaction.execute(
+                "INSERT INTO memories_fts (memories_fts,rowid,content) VALUES ('delete',?1,?2)",
+                params![rowid, content],
+            )?;
+        }
+        Ok(())
     }
 
     fn scope_key(&self, scope: MemoryScope) -> String {

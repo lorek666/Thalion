@@ -39,6 +39,7 @@ pub(super) struct Start {
     pub handler: Arc<dyn JobHandler>,
     pub commands: mpsc::UnboundedSender<Command>,
     pub events: broadcast::Sender<JobEvent>,
+    pub active_cancels: ActiveCancels,
 }
 pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
     let Ok(mut queue) = JobQueue::open_reserved(&start.home, start.owner) else {
@@ -57,6 +58,9 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
     while let Some(command) = rx.blocking_recv() {
         match command {
             Command::Stop(true, reply) => {
+                for worker in active.values() {
+                    worker.execution.cancel.cancel();
+                }
                 closing.get_or_insert_with(|| queue.pause_all().map(|_| ()));
                 stops.extend(reply);
             }
@@ -75,6 +79,9 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
                     }
                 }
                 if let Some(worker) = active.remove(&attempt.id) {
+                    if let Ok(mut active_cancels) = start.active_cancels.lock() {
+                        active_cancels.remove(&attempt.id);
+                    }
                     for (reply, result) in worker.waiters {
                         let _ = reply.send(result);
                     }
@@ -93,19 +100,30 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
             _ if closing.is_some() => continue,
             Command::Query(op) => op(&mut queue),
             Command::Progress(attempt, progress) => {
-                let _ = queue.report(&attempt, progress);
+                let should_report = start
+                    .active_cancels
+                    .lock()
+                    .ok()
+                    .and_then(|active| active.get(&attempt.id).cloned())
+                    .is_some_and(|cancel| !cancel.is_cancelled());
+                if should_report {
+                    let _ = queue.report(&attempt, progress);
+                }
                 continue;
             }
             Command::Cancel(id, reply) => {
                 if let Some(worker) = active.get_mut(&id) {
-                    let result = queue.cancel_attempt(&worker.execution.attempt);
                     worker.execution.cancel.cancel();
+                    let result = queue.cancel_attempt(&worker.execution.attempt);
                     worker.waiters.push((reply, result));
                 } else {
                     let _ = reply.send(queue.cancel(id));
                 }
             }
             Command::Stop(false, reply) => {
+                for worker in active.values() {
+                    worker.execution.cancel.cancel();
+                }
                 if let Err(error) = queue.cancel_all() {
                     closing = Some(Err(error));
                 }
@@ -132,6 +150,9 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
                 cancel: CancelToken::new(),
                 commands: start.commands.clone(),
             };
+            if let Ok(mut active_cancels) = start.active_cancels.lock() {
+                active_cancels.insert(attempt.id, execution.cancel.clone());
+            }
             active.insert(
                 attempt.id,
                 Worker {
