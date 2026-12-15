@@ -196,6 +196,10 @@ impl JobRunner {
         }
         result.await.map_err(|_| JobError::Unavailable)?
     }
+    #[cfg(test)]
+    pub(crate) async fn synchronize_actor(&self) -> Result<(), JobError> {
+        self.request(actor::Command::Barrier).await
+    }
     /// Cancel all queued and running jobs, wait for active cleanup, then continue scheduling.
     pub async fn stop_all(&self) -> Result<(), JobError> {
         self.request(|reply| actor::Command::Stop(false, Some(reply)))

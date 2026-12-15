@@ -6,6 +6,8 @@ use std::{collections::HashMap, panic::AssertUnwindSafe, path::PathBuf};
 type Reply<T> = oneshot::Sender<Result<T, JobError>>;
 type Query = Box<dyn FnOnce(&mut JobQueue) + Send>;
 pub(super) enum Command {
+    #[cfg(test)]
+    Barrier(Reply<()>),
     Query(Query),
     Cancel(Ulid, Reply<bool>),
     Stop(bool, Option<Reply<()>>),
@@ -59,6 +61,11 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
     let mut closing = None;
     while let Some(command) = rx.blocking_recv() {
         match command {
+            #[cfg(test)]
+            Command::Barrier(reply) => {
+                let _ = reply.send(Ok(()));
+                continue;
+            }
             Command::Stop(true, reply) => {
                 for worker in active.values_mut() {
                     worker.execution.cancel.cancel();
