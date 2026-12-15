@@ -8,6 +8,9 @@ use thalion_core::store::{
 
 use super::{FolderConversation, TaskError};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum MemoryChange {
@@ -27,6 +30,30 @@ pub(crate) enum MemoryChange {
     Delete {
         id: String,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum MemoryInboxChange {
+    Confirm {
+        id: String,
+        expected: String,
+        edited: Option<String>,
+    },
+    Dismiss {
+        id: String,
+        expected: String,
+    },
+    SetAutoExtract {
+        enabled: bool,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MemoryInboxView {
+    pub(crate) auto_extract_enabled: bool,
+    pub(crate) candidates: Vec<MemoryEntry>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -72,6 +99,50 @@ impl FolderConversation {
         self: &Arc<Self>,
     ) -> Result<Vec<MemoryEntry>, MemoryCommandError> {
         self.with_memory(|store| Ok(store.list_active()?)).await
+    }
+
+    pub(crate) async fn read_memory_inbox(
+        self: &Arc<Self>,
+        enabled: impl Fn() -> bool + Send + 'static,
+    ) -> Result<MemoryInboxView, MemoryCommandError> {
+        self.with_memory(move |store| {
+            Ok(MemoryInboxView {
+                auto_extract_enabled: enabled(),
+                candidates: store.list_inbox()?,
+            })
+        })
+        .await
+    }
+
+    pub(crate) async fn change_memory_inbox(
+        self: &Arc<Self>,
+        change: MemoryInboxChange,
+        set_enabled: impl Fn(bool) + Send + 'static,
+    ) -> Result<(), MemoryCommandError> {
+        self.with_memory(move |store| {
+            let changed = match change {
+                MemoryInboxChange::Confirm {
+                    id,
+                    expected,
+                    edited,
+                } => store.confirm_inbox(
+                    id.parse().map_err(|_| MemoryCommandError::Missing)?,
+                    &expected,
+                    edited.as_deref(),
+                    SystemTime::now().into(),
+                )?,
+                MemoryInboxChange::Dismiss { id, expected } => store.dismiss_inbox(
+                    id.parse().map_err(|_| MemoryCommandError::Missing)?,
+                    &expected,
+                )?,
+                MemoryInboxChange::SetAutoExtract { enabled } => {
+                    set_enabled(enabled);
+                    true
+                }
+            };
+            changed.then_some(()).ok_or(MemoryCommandError::Missing)
+        })
+        .await
     }
 
     pub(crate) async fn change_memory(

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use tauri::State;
@@ -43,6 +44,7 @@ impl WindowState {
 pub(crate) struct ModelHost {
     document: chat::Document,
     home: PathBuf,
+    auto_extract_enabled: Arc<AtomicBool>,
     state: Arc<Mutex<WindowState>>,
     diagnostic_picker: Mutex<()>,
 }
@@ -52,6 +54,7 @@ impl ModelHost {
         Self {
             document: chat::Document::default(),
             home,
+            auto_extract_enabled: Arc::new(AtomicBool::new(true)),
             state: Arc::default(),
             diagnostic_picker: Mutex::default(),
         }
@@ -59,6 +62,16 @@ impl ModelHost {
 
     pub(crate) fn reset_document(&self) {
         self.document.reset();
+    }
+
+    pub(crate) fn auto_extract_flag(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let enabled = self.auto_extract_enabled.clone();
+        move || enabled.load(Ordering::Relaxed)
+    }
+
+    fn auto_extract_setter(&self) -> impl Fn(bool) + Send + Sync + 'static {
+        let enabled = self.auto_extract_enabled.clone();
+        move |value| enabled.store(value, Ordering::Relaxed)
     }
 }
 

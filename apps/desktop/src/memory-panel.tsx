@@ -3,7 +3,8 @@ import {invoke} from '@tauri-apps/api/core';
 import {display} from './desktop-runtime.ts';
 import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
 import type {MessageKey} from './locale-display.ts';
-import {createMemoryPanel, initialMemory, validMemory, type MemoryRow, type MemoryScope} from './memory-controller.ts';
+import {createMemoryPanel, initialMemory, validMemory, type MemoryRow, type MemoryScope,
+  type MemoryInboxChange} from './memory-controller.ts';
 
 type MemoryProps = {locale: UiLocale; session: number; folderId: number};
 type DialogProps = MemoryProps & {close: () => void; opener: HTMLButtonElement | null};
@@ -12,6 +13,7 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const inboxInput = useRef<HTMLTextAreaElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const panel = useRef<ReturnType<typeof createMemoryPanel> | null>(null);
   const [view, setView] = useState(initialMemory);
@@ -21,12 +23,14 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
   const [archivePrevious, setArchivePrevious] = useState(false);
   const canSave = validMemory(content) && (!archivePrevious || (editing !== null && content.trim() !== editing.content));
   const [removing, setRemoving] = useState<MemoryRow | null>(null);
+  const [inboxEditing, setInboxEditing] = useState<MemoryRow | null>(null);
+  const [inboxContent, setInboxContent] = useState('');
   const text = (key: MessageKey) => display.text(locale, key);
   useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
     heading.current?.focus();
-    const controller = createMemoryPanel({session, folderId}, invoke, setView);
+    const controller = createMemoryPanel({session, folderId}, invoke, setView, true);
     panel.current = controller;
     queueMicrotask(() => void controller.load());
     return () => {
@@ -37,6 +41,7 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
     };
   }, [session, folderId, opener]);
   useLayoutEffect(() => { if (editing) input.current?.focus(); }, [editing]);
+  useLayoutEffect(() => { if (inboxEditing) inboxInput.current?.focus(); }, [inboxEditing]);
   useLayoutEffect(() => { if (removing) keep.current?.focus(); }, [removing]);
 
   function resetForm() {
@@ -44,6 +49,11 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
     setArchivePrevious(false);
     setContent('');
     setScope('workspace');
+  }
+  function changeInbox(change: MemoryInboxChange) {
+    void panel.current?.changeInbox(change).then(changed => {
+      if (changed) {setInboxEditing(null); setInboxContent(''); heading.current?.focus();}
+    });
   }
 
   return <dialog ref={dialog} className="task-dialog memory-dialog" aria-labelledby="memory-title"
@@ -60,6 +70,49 @@ function MemoryDialog({locale, session, folderId, close, opener}: DialogProps) {
     {view.rows === null && !view.busy && view.error && <button type="button" className="secondary"
       onClick={() => void panel.current?.load()}>{text('settings.memory.refresh')}</button>}
     {view.rows && <>
+      <section aria-labelledby="memory-inbox-title">
+        <h3 id="memory-inbox-title">{text('settings.memory.inbox.title')}</h3>
+        <p>{text('settings.memory.inbox.intro')}</p>
+        <label htmlFor="memory-auto-extract">
+          <input id="memory-auto-extract" type="checkbox" checked={view.autoExtractEnabled === true}
+            disabled={view.busy || removing !== null} aria-describedby="memory-auto-hint memory-auto-scope"
+            onChange={event => changeInbox({action: 'set_auto_extract', enabled: event.currentTarget.checked})}/>
+          {text('settings.memory.inbox.toggle')}
+        </label>
+        <p id="memory-auto-hint">{text('settings.memory.inbox.toggleHint')}</p>
+        <p id="memory-auto-scope">{text('settings.memory.inbox.scopeHint')}</p>
+        {view.candidates?.length === 0 && <p id="memory-inbox-empty">{text('settings.memory.inbox.empty')}</p>}
+        <ul className="memory-inbox-list">{view.candidates?.map(row => <li key={row.id} className="memory-inbox-row">
+          <small>{text(row.scope === 'global' ? 'settings.memory.global' : 'settings.memory.workspace')}</small>
+          {inboxEditing?.id === row.id ? <form onSubmit={event => {
+            event.preventDefault();
+            if (!view.busy && !removing && validMemory(inboxContent)) {
+              changeInbox({action: 'confirm', id: row.id, expected: row.content, edited: inboxContent});
+            }
+          }}><fieldset disabled={view.busy || removing !== null}>
+            <label htmlFor="memory-inbox-content">{text('settings.memory.content')}</label>
+            <textarea id="memory-inbox-content" ref={inboxInput} rows={3} dir="auto" value={inboxContent}
+              onChange={event => setInboxContent(event.currentTarget.value)}/>
+            <div className="actions">
+              <button type="button" className="secondary" onClick={() => {
+                setInboxEditing(null); heading.current?.focus();
+              }}>{text('settings.memory.cancel')}</button>
+              <button type="submit" data-inbox-save disabled={!validMemory(inboxContent)}>{text('settings.memory.inbox.confirm')}</button>
+            </div>
+          </fieldset></form> : <>
+            <p className="chat-text" dir="auto">{row.content}</p>
+            <div className="actions">
+              <button type="button" data-inbox-confirm disabled={view.busy || removing !== null}
+                onClick={() => changeInbox({action: 'confirm', id: row.id, expected: row.content, edited: null})}>{text('settings.memory.inbox.confirm')}</button>
+              <button type="button" data-inbox-edit className="secondary" disabled={view.busy || removing !== null}
+                onClick={() => {setInboxEditing(row); setInboxContent(row.content);}}>{text('settings.memory.inbox.edit')}</button>
+              <button type="button" data-inbox-dismiss className="secondary" disabled={view.busy || removing !== null}
+                onClick={() => changeInbox({action: 'dismiss', id: row.id, expected: row.content})}>{text('settings.memory.inbox.dismiss')}</button>
+            </div>
+          </>}
+        </li>)}</ul>
+      </section>
+      <h3>{text('settings.memory.inbox.saved')}</h3>
       <form onSubmit={event => {
         event.preventDefault();
         if (view.busy || removing || !canSave) return;
