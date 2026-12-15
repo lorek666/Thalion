@@ -51,7 +51,7 @@ test('MCP store controller submits only valid custom service fields and removes 
 });
 
 test('controller errors are mapped to fixed messages and never echoed',async()=>{
-  const invoke=async(command)=>{if(command==='list_mcp_store')return [mail];throw 'https://private.example/sk-test-mcp-oauth-secret';};
+  const invoke=async(command)=>{if(command==='list_mcp_store')return [mail];throw 'https://private.example/fixtureCredentialSecret';};
   const store=createMcpStore(invoke,()=>{});
   await store.load();
   assert.equal(await store.revoke('mail'),false);
@@ -61,7 +61,7 @@ test('controller errors are mapped to fixed messages and never echoed',async()=>
 
 test('catalog parsing rejects malformed rows, duplicates, and secret or endpoint fields', () => {
   assert.deepEqual(parseMcpStore([mail]),[mail]);
-  assert.throws(() => parseMcpStore([{...mail,token:'sk-test-mcp-oauth-a'}]));
+  assert.throws(() => parseMcpStore([{...mail,token:'fixtureCredential-a'}]));
   assert.throws(() => parseMcpStore([{...mail,endpointUrl:'https://private.example'}]));
   assert.throws(() => parseMcpStore([{...mail,requiresPerCallApproval:false}]));
   assert.throws(() => parseMcpStore([mail,mail]));

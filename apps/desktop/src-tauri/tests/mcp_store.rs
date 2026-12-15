@@ -96,13 +96,9 @@ async fn revoking_one_account_deletes_only_its_credential_and_private_partition(
     credentials.save(
         "mail",
         "alice",
-        &McpSecretToken::new("sk-test-mcp-oauth-alice")?,
+        &McpSecretToken::new("fixtureCredentialAlice")?,
     )?;
-    credentials.save(
-        "mail",
-        "bob",
-        &McpSecretToken::new("sk-test-mcp-oauth-bob")?,
-    )?;
+    credentials.save("mail", "bob", &McpSecretToken::new("fixtureCredentialBob")?)?;
     let alice = mcp_account_partition("alice")?;
     let bob = mcp_account_partition("bob")?;
     let labels = vec!["mail__list".to_owned()];
@@ -119,18 +115,18 @@ async fn revoking_one_account_deletes_only_its_credential_and_private_partition(
     );
     assert_eq!(
         credentials.load("mail", "bob")?.expose(),
-        "sk-test-mcp-oauth-bob"
+        "fixtureCredentialBob"
     );
     let cache = McpPrivateDirectoryCache::open_read_only_at(home.path())?;
     assert_eq!(cache.load("mail", &alice, "v1", &labels)?, None);
     assert_eq!(cache.load("mail", &bob, "v1", &labels)?, Some(labels));
     let receipt = serde_json::to_string(&host_ok(host.list())?)?;
-    assert!(!receipt.contains("sk-test-mcp-oauth"));
+    assert!(!receipt.contains("fixtureCredential"));
     assert!(!receipt.contains("alice"));
     let raw = std::fs::read(home.path().join("mcp-private-directory-v1.db"))?;
     assert!(
-        !raw.windows(b"sk-test-mcp-oauth".len())
-            .any(|window| window == b"sk-test-mcp-oauth")
+        !raw.windows(b"fixtureCredential".len())
+            .any(|window| window == b"fixtureCredential")
     );
     Ok(())
 }
