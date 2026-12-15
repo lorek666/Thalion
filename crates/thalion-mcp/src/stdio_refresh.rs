@@ -29,6 +29,9 @@ impl PublicMcpRefreshJob {
                 return None;
             }
         }
+        if mapped.is_empty() {
+            return None;
+        }
         Some(Self {
             pool,
             targets: mapped,
@@ -49,19 +52,25 @@ impl JobHandler for PublicMcpRefreshJob {
         if cancel.is_cancelled() {
             return JobRunOutcome::Cancelled;
         }
-        execution.report_progress(0.5);
-        tokio::select! {
+        let Some(labels) = (tokio::select! {
             biased;
-            () = cancel.cancelled() => JobRunOutcome::Cancelled,
-            directory = self.pool.directory(local_id) => {
-                if directory.is_some() {
-                    execution.report_progress(1.0);
-                    JobRunOutcome::Succeeded
-                } else {
-                    JobRunOutcome::Failed
-                }
-            }
+            () = cancel.cancelled() => return JobRunOutcome::Cancelled,
+            directory = self.pool.refresh_directory(local_id, || execution.report_progress(0.5)) => directory,
+        }) else {
+            return JobRunOutcome::Failed;
+        };
+        // A live directory remains usable on cache I/O errors, but refresh jobs
+        // succeed only when the future-window snapshot can be read back.
+        let persisted = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return JobRunOutcome::Cancelled,
+            snapshot = self.pool.cached_public_directory(local_id) => snapshot,
+        };
+        if !persisted.is_some_and(|snapshot| snapshot.as_ref() == labels.as_ref()) {
+            return JobRunOutcome::Failed;
         }
+        execution.report_progress(1.0);
+        JobRunOutcome::Succeeded
     }
 }
 
@@ -130,6 +139,41 @@ mod tests {
             .is_none()
         );
         assert!(PublicMcpRefreshJob::new(pool, [(new_tool_id(), "public".into())]).is_some());
+    }
+
+    #[test]
+    fn rejects_empty_and_noncanonical_target_mappings() {
+        let root = std::env::temp_dir();
+        let pool = Arc::new(
+            StdioDirectoryPool::new([(
+                DirectoryBinding {
+                    local_id: "public".into(),
+                    expected_version: "1".into(),
+                    known_tools: vec!["lookup".into()],
+                    page_limit: NonZeroUsize::new(1).unwrap(),
+                    cursor_bytes: NonZeroUsize::new(1).unwrap(),
+                    frame_bytes: NonZeroUsize::new(1024).unwrap(),
+                },
+                StdioLaunch {
+                    executable: PathBuf::from("unused-fixture"),
+                    args: Vec::new(),
+                    directory: root.clone(),
+                    environment: Environment::new(),
+                },
+            )])
+            .unwrap()
+            .with_public_cache(&root, &["public"])
+            .unwrap(),
+        );
+
+        assert!(PublicMcpRefreshJob::new(pool.clone(), []).is_none());
+        assert!(
+            PublicMcpRefreshJob::new(
+                pool,
+                [("01arz3ndektsv4rrffq69g5fav".into(), "public".into())]
+            )
+            .is_none()
+        );
     }
 
     #[test]
