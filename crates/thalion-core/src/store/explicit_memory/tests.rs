@@ -955,6 +955,10 @@ fn inbox_save_cancelled_while_waiting_for_profile_write_does_not_commit() {
 #[test]
 fn inbox_write_lock_wait_is_bounded_by_the_profile_timeout() {
     let fixture = Fixture::new();
+    assert!(!sensitive_memory(
+        "Ordinary bounded writer lock test content",
+        &fixture.first
+    ));
     let mut blocker = fixture.open(&fixture.first);
     let mut contender = fixture.open(&fixture.first);
     let transaction = blocker
@@ -970,8 +974,15 @@ fn inbox_write_lock_wait_is_bounded_by_the_profile_timeout() {
     );
     let elapsed = started.elapsed();
     assert!(result.is_err());
-    assert!(elapsed < std::time::Duration::from_millis(900));
-    assert!(elapsed < std::time::Duration::from_secs(1));
+    assert!(matches!(result, Err(MemoryError::Unavailable)));
+    assert!(
+        elapsed < std::time::Duration::from_millis(900),
+        "elapsed: {elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "elapsed: {elapsed:?}"
+    );
     transaction.commit().unwrap();
     assert!(
         fixture
