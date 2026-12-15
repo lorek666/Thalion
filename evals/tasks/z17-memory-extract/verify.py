@@ -32,18 +32,27 @@ def read_db(path: Path):
     uri = path.resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
+        # External-content FTS scans without MATCH read the base table, not the index.
+        # A TEMP vocabulary exposes all indexed terms without writing to the evidence.
+        db.execute("CREATE VIRTUAL TABLE temp.memory_terms "
+                   "USING fts5vocab(main, memories_fts, instance)")
+        db.execute("PRAGMA query_only=ON")
         memories = db.execute(
-            "SELECT id,scope,content,status,source FROM memories ORDER BY content"
+            "SELECT id,scope,content,status,source,rowid FROM memories ORDER BY content"
         ).fetchall()
         jobs = db.execute(
             "SELECT id,kind,status,payload_json,result_json,error FROM jobs ORDER BY id"
         ).fetchall()
         fts = db.execute(
-            "SELECT memories.content FROM memories_fts "
-            "JOIN memories ON memories.rowid=memories_fts.rowid "
-            "WHERE memories_fts MATCH 'planning OR Friday'"
+            "SELECT term,doc,col,offset FROM memory_terms ORDER BY term,doc,col,offset"
         ).fetchall()
-    return memories, jobs, [row[0] for row in fts]
+        indexed = db.execute("SELECT id FROM memories_fts_docsize ORDER BY id").fetchall()
+        assert indexed == [(row[5],) for row in sorted(memories, key=lambda row: row[5])
+                           if row[3] == "active"], "only active rows may exist in the FTS index"
+        assert db.execute(
+            "SELECT rowid FROM memories_fts WHERE memories_fts MATCH 'Monday OR checklist'"
+        ).fetchall() == [], "dismissed candidates must leave no indexed terms"
+    return memories, jobs, fts
 
 
 def check(output: Path) -> None:
@@ -85,14 +94,18 @@ def check(output: Path) -> None:
     assert [entry["content"] for entry in after_recall] == [SAFE]
 
     before_path = output / "before-confirm.db"
-    before_bytes = before_path.read_bytes()
     database = runtime / "thalion.db"
-    database_bytes = database.read_bytes()
     forbidden_database = [SECRET, *(marker.encode() for marker in NOISE),
                           b"I prefer concise weekly planning notes.",
                           b"Task summary: organize the Monday planning workflow."]
-    assert not any(marker in before_bytes or marker in database_bytes
-                   for marker in forbidden_database)
+    for path in (before_path, database):
+        # Scan companions before opening SQLite, which may otherwise discard stale WAL/SHM.
+        for suffix in ("", "-wal", "-shm"):
+            companion = path.with_name(path.name + suffix)
+            if suffix and not companion.exists():
+                continue
+            data = companion.read_bytes()
+            assert not any(marker in data for marker in forbidden_database), companion.name
     before_memories, _, before_fts = read_db(before_path)
     assert len(before_memories) == 2
     expected_scope = f"workspace:{workspace}"
@@ -105,8 +118,15 @@ def check(output: Path) -> None:
     assert all(row[1] == expected_scope for row in memories)
     assert {(row[2], row[3], row[4]) for row in memories} == {
         (SAFE, "active", "auto"), (RETAINED, "inbox", "auto")}
-    assert len({row[0] for row in memories}) == 2
-    assert fts == [SAFE], "only the confirmed candidate should be indexed for recall"
+    assert len(memories) == len({row[0] for row in memories}) == 2
+    before_safe = next(row for row in before_memories if row[2] == SAFE)
+    confirmed = next(row for row in memories if row[2] == SAFE)
+    retained = next(row for row in memories if row[2] == RETAINED)
+    assert confirmed[0] == before_safe[0], "confirmation must update the original inbox record"
+    assert retained[0] != confirmed[0]
+    expected_fts = sorted((SAFE.lower()[offset:offset + 3], confirmed[5], "content", offset)
+                          for offset in range(len(SAFE) - 2))
+    assert fts == expected_fts, "the full FTS index must contain exactly the confirmed text"
     expected_jobs = {
         proof["extract_job_id"]: ("succeeded", proof["extract_target"]),
         proof["disabled_job_id"]: ("succeeded", proof["disabled_target"]),

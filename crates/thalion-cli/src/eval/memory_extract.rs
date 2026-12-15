@@ -140,12 +140,12 @@ pub(super) async fn run(home: &Path, output: &Path, workspace: &Path) -> anyhow:
     wait_requests(provider.clone(), 2).await?;
     let started = Instant::now();
     ensure!(runner.cancel(cancel_job).await?);
+    wait_status(&runner, cancel_job.to_string(), JobStatus::Cancelled).await?;
     let cancel_ms = started.elapsed().as_millis();
     ensure!(
         cancel_ms < 1000,
         "memory extraction cancellation exceeded its deadline"
     );
-    wait_status(&runner, cancel_job.to_string(), JobStatus::Cancelled).await?;
     let requests = provider.requests();
     ensure!(requests.len() == 2);
     fs::write(
