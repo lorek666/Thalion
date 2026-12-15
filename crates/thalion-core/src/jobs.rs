@@ -10,9 +10,16 @@ use crate::{
     tool::CancelToken,
 };
 use async_trait::async_trait;
-use std::{path::Path, sync::Arc, thread::JoinHandle};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use ulid::Ulid;
+
+type ActiveCancels = Arc<Mutex<HashMap<Ulid, CancelToken>>>;
 
 /// A lifecycle event safe for subscribers; it contains no target or handler error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +111,7 @@ impl JobExecution {
 pub struct JobRunner {
     commands: mpsc::UnboundedSender<actor::Command>,
     events: broadcast::Sender<JobEvent>,
+    active_cancels: ActiveCancels,
     thread: Option<JoinHandle<()>>,
 }
 impl JobRunner {
@@ -118,6 +126,7 @@ impl JobRunner {
         let owner = JobQueue::reserve(&home)?;
         let (commands, rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(64);
+        let active_cancels = Arc::new(Mutex::new(HashMap::new()));
         let start = actor::Start {
             home,
             owner,
@@ -125,6 +134,7 @@ impl JobRunner {
             handler: Arc::new(handler),
             commands: commands.clone(),
             events: events.clone(),
+            active_cancels: active_cancels.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("thalion-job-queue".into())
@@ -133,6 +143,7 @@ impl JobRunner {
         Ok(Self {
             commands,
             events,
+            active_cancels,
             thread: Some(thread),
         })
     }
@@ -171,8 +182,23 @@ impl JobRunner {
     }
     /// Cancel a queued, running, or paused job and wait for an active handler to clean up.
     pub async fn cancel(&self, id: Ulid) -> Result<bool, JobError> {
-        self.request(|reply| actor::Command::Cancel(id, reply))
-            .await
+        let active_cancel = self
+            .active_cancels
+            .lock()
+            .ok()
+            .and_then(|active| active.get(&id).cloned());
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .send(actor::Command::Cancel(id, reply))
+            .map_err(|_| JobError::Unavailable)?;
+        if let Some(cancel) = active_cancel {
+            cancel.cancel();
+        }
+        result.await.map_err(|_| JobError::Unavailable)?
+    }
+    #[cfg(test)]
+    pub(crate) async fn synchronize_actor(&self) -> Result<(), JobError> {
+        self.request(actor::Command::Barrier).await
     }
     /// Cancel all queued and running jobs, wait for active cleanup, then continue scheduling.
     pub async fn stop_all(&self) -> Result<(), JobError> {

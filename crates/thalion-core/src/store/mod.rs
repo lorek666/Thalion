@@ -3,6 +3,7 @@
 //! [`Store`] is synchronous. Use it on a blocking thread, or use
 //! [`AsyncStore`], which runs every operation on tokio's blocking pool.
 
+mod busy;
 mod capabilities;
 mod checkpoints;
 mod dashboard;
@@ -460,8 +461,12 @@ pub(crate) struct ProfileConnection {
 
 impl ProfileConnection {
     fn open(home: &Path) -> Result<Self, StoreError> {
+        Self::open_with_timeout(home, Duration::from_secs(5))
+    }
+
+    fn open_with_timeout(home: &Path, busy_timeout: Duration) -> Result<Self, StoreError> {
         let opening = lock_database_open(home)?;
-        let (conn, _) = open_and_migrate(home)?;
+        let (conn, _) = open_and_migrate_with_timeout(home, busy_timeout)?;
         let mut profile = Self { conn, gate: None };
         profile.coordinate_close(opening)?;
         Ok(profile)
@@ -499,9 +504,16 @@ impl Drop for ProfileConnection {
 }
 
 fn open_and_migrate(home: &Path) -> Result<(Connection, PathBuf), StoreError> {
+    open_and_migrate_with_timeout(home, Duration::from_secs(5))
+}
+
+fn open_and_migrate_with_timeout(
+    home: &Path,
+    busy_timeout: Duration,
+) -> Result<(Connection, PathBuf), StoreError> {
     let path = home.join(DATABASE_FILE);
     let mut conn = Connection::open(&path)?;
-    configure(&conn)?;
+    configure(&mut conn, busy_timeout)?;
     migrate::migrate(&mut conn)?;
     Ok((conn, path))
 }
@@ -515,8 +527,8 @@ fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
         .open(path)
 }
 
-fn configure(conn: &Connection) -> Result<(), StoreError> {
-    conn.busy_timeout(Duration::from_secs(5))?;
+fn configure(conn: &mut Connection, busy_timeout: Duration) -> Result<(), StoreError> {
+    busy::install(conn, busy_timeout)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
