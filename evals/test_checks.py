@@ -280,6 +280,266 @@ class CheckScripts(unittest.TestCase):
         requests.write_text(clean, encoding="utf-8")
         self.check(task, True)
 
+    def memory_extract_fixture(self):
+        task = "z17-memory-extract"
+        runtime = self.output.parent / "runtime"
+        runtime.mkdir()
+        database = runtime / "thalion.db"
+        before = self.output / "before-confirm.db"
+        safe = "Prefer concise weekly planning notes"
+        ignored = "Use a short Monday checklist"
+        retained = "Reserve Friday afternoons for weekly review"
+        job_ids = ["01JGF4M2V0AAAAAAAAAAAAAAAA", "01JGF4M2V0CCCCCCCCCCCCCCCC",
+                   "01JGF4M2V0EEEEEEEEEEEEEEEE"]
+        targets = ["01JGF4M2V0BBBBBBBBBBBBBBBB", "01JGF4M2V0DDDDDDDDDDDDDDDD",
+                   "01JGF4M2V0FFFFFFFFFFFFFFFF"]
+        proof = {"extract_job_id": job_ids[0], "extract_target": targets[0],
+                 "disabled_job_id": job_ids[1], "disabled_target": targets[1],
+                 "cancel_job_id": job_ids[2], "cancel_target": targets[2], "cancel_ms": 14}
+        (self.output / "memory-extract.json").write_text(json.dumps(proof), encoding="utf-8")
+        request = {"model": "mock", "system": "Extract safe memory candidates.",
+                   "messages": [{"role": "user", "parts": [{"text": json.dumps({
+                       "user_messages": ["I prefer concise weekly planning notes."],
+                       "task_summary": "Task summary: organize the Monday planning workflow."})}]}],
+                   "tools": [], "max_output": 128, "cache_key": None}
+        (self.output / "extract-requests.json").write_text(json.dumps([request]), encoding="utf-8")
+        (self.output / "cancel-request.json").write_text(json.dumps([request]), encoding="utf-8")
+        (self.output / "recall-before.json").write_text("[]", encoding="utf-8")
+        (self.output / "recall-after.json").write_text(
+            json.dumps([{"content": safe}]), encoding="utf-8")
+        scope = "workspace:" + str(self.workspace.resolve())
+
+        def create_db(path, rows, jobs):
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE memories (id TEXT, scope TEXT, content TEXT, status TEXT, source TEXT, created_at TEXT, updated_at TEXT)")
+                db.execute("CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='trigram')")
+                db.execute("CREATE TABLE jobs (id TEXT, kind TEXT, status TEXT, progress REAL, payload_json TEXT, result_json TEXT, error TEXT)")
+                db.executemany("INSERT INTO memories VALUES (?, ?, ?, ?, ?, 'time', 'time')", rows)
+                db.execute("INSERT INTO memories_fts(rowid,content) SELECT rowid,content FROM memories WHERE status='active'")
+                db.executemany("INSERT INTO jobs VALUES (?, 'memory_extract', ?, 1, ?, NULL, NULL)", jobs)
+                db.commit()
+
+        before_rows = [("01JGF4M2V0GGGGGGGGGGGGGGGG", scope, safe, "inbox", "auto"),
+                       ("01JGF4M2V0HHHHHHHHHHHHHHHH", scope, ignored, "inbox", "auto")]
+        jobs = [(job_ids[0], "succeeded", json.dumps({"target": targets[0], "attempt": None})),
+                (job_ids[1], "succeeded", json.dumps({"target": targets[1], "attempt": None})),
+                (job_ids[2], "cancelled", json.dumps({"target": targets[2], "attempt": None}))]
+        create_db(database, before_rows, jobs[:1])
+        shutil.copyfile(database, before)
+        database.unlink()
+        final_rows = [("01JGF4M2V0GGGGGGGGGGGGGGGG", scope, safe, "active", "auto"),
+                      ("01JGF4M2V0JJJJJJJJJJJJJJJJ", scope, retained, "inbox", "auto")]
+        create_db(database, final_rows, jobs)
+        return task, runtime, database, before, proof
+
+    def test_memory_extract_checker_requires_real_safe_projection_and_inbox_lifecycle(self):
+        task = "z17-memory-extract"
+        self.check(task, False)
+        task, runtime, database, before, proof = self.memory_extract_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        proof_file = self.output / "memory-extract.json"
+        original_proof = proof_file.read_bytes()
+        proof_file.write_text(json.dumps({**proof, "success": True}), encoding="utf-8")
+        self.check(task, False)
+        proof_file.write_bytes(original_proof)
+        for marker in ("password=synthetic-passphrase-value", "TOOL_NOISE_ORBIT_49",
+                       "WEB_NOISE_COPPER_31", "PROJECT_NOISE_JADE_27",
+                       "UNTRUSTED_NOISE_MAPLE_82", "ASSISTANT_NOISE_CEDAR_53",
+                       "MCP_NOISE_AMBER_66", "TOOL_CALL_NOISE_BIRCH_91",
+                       str(runtime.resolve()), str(self.workspace.resolve())):
+            request_path = self.output / "extract-requests.json"
+            original = request_path.read_bytes()
+            request = json.loads(original)
+            request[0]["system"] += marker
+            request_path.write_text(json.dumps(request), encoding="utf-8")
+            self.check(task, False)
+            request_path.write_bytes(original)
+
+        for field, value in (("tools", [{"name": "unsafe"}]), ("cache_key", "session")):
+            path = self.output / "extract-requests.json"
+            original = path.read_bytes()
+            request = json.loads(original)
+            request[0][field] = value
+            path.write_text(json.dumps(request), encoding="utf-8")
+            self.check(task, False)
+            path.write_bytes(original)
+        path = self.output / "extract-requests.json"
+        original = path.read_bytes()
+        path.write_text(json.dumps(json.loads(original) * 2), encoding="utf-8")
+        self.check(task, False)
+        path.write_bytes(original)
+
+        recall = self.output / "recall-before.json"
+        recall.write_text(json.dumps([{"content": "unconfirmed"}]), encoding="utf-8")
+        self.check(task, False)
+        recall.write_text("[]", encoding="utf-8")
+        after = self.output / "recall-after.json"
+        original_after = after.read_bytes()
+        after.write_text("[]", encoding="utf-8")
+        self.check(task, False)
+        after.write_bytes(original_after)
+
+        for file in (before, database):
+            original = file.read_bytes()
+            for leaked_text in (b"password=synthetic-passphrase-value",
+                                b"I prefer concise weekly planning notes.",
+                                b"Task summary: organize the Monday planning workflow."):
+                file.write_bytes(original + leaked_text)
+                self.check(task, False)
+            file.write_bytes(original)
+        cancel_path = self.output / "cancel-request.json"
+        cancel_original = cancel_path.read_bytes()
+        cancel_request = json.loads(cancel_original)
+        cancel_request[0]["messages"][0]["parts"][0]["text"] = json.dumps({
+            "user_messages": ["UNTRUSTED_NOISE_MAPLE_82"], "task_summary": None})
+        cancel_path.write_text(json.dumps(cancel_request), encoding="utf-8")
+        self.check(task, False)
+        cancel_path.write_bytes(cancel_original)
+        for file in (self.output / "memory-extract.json", self.output / "extract-requests.json",
+                     self.output / "cancel-request.json", recall, after, before, database):
+            original = file.read_bytes()
+            file.unlink()
+            self.check(task, False)
+            file.write_bytes(original)
+
+    def test_memory_extract_checker_rejects_inbox_jobs_and_cancel_regressions(self):
+        task, runtime, database, before, proof = self.memory_extract_fixture()
+        self.check(task, True)
+        for patch in ({"cancel_ms": 1000}, {"disabled_target": proof["extract_target"]},
+                      {"cancel_job_id": "not-a-ulid"}):
+            path = self.output / "memory-extract.json"
+            original = path.read_bytes()
+            path.write_text(json.dumps({**proof, **patch}), encoding="utf-8")
+            self.check(task, False)
+            path.write_bytes(original)
+        original_before = before.read_bytes()
+        for statement in (
+            "UPDATE memories SET status='active' WHERE content='Prefer concise weekly planning notes'",
+            "UPDATE memories SET source='manual' WHERE content='Use a short Monday checklist'",
+            "UPDATE memories SET scope='global' WHERE content='Prefer concise weekly planning notes'",
+        ):
+            with closing(sqlite3.connect(before)) as db:
+                db.execute(statement)
+                db.commit()
+            self.check(task, False)
+            before.write_bytes(original_before)
+
+        original = database.read_bytes()
+        for statement in ("UPDATE jobs SET status='failed' WHERE id='" + proof["extract_job_id"] + "'",
+                          "UPDATE jobs SET payload_json='{}' WHERE id='" + proof["extract_job_id"] + "'",
+                          "UPDATE memories SET status='inbox' WHERE status='active'",
+                          "DELETE FROM memories WHERE status='inbox'",
+                          "UPDATE memories SET content='forgotten checklist' WHERE status='inbox'"):
+            with closing(sqlite3.connect(database)) as db:
+                db.execute(statement)
+                db.commit()
+            self.check(task, False)
+            database.write_bytes(original)
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("INSERT INTO memories VALUES (?, ?, ?, 'inbox', 'auto', 'time', 'time')",
+                       ("01JGF4M2V0KKKKKKKKKKKKKKKK", "workspace:" + str(self.workspace.resolve()),
+                        "Use a short Monday checklist"))
+            db.commit()
+        self.check(task, False)
+        database.write_bytes(original)
+        for column, value in (("error", "password=synthetic-passphrase-value"),
+                              ("payload_json", json.dumps({"target": proof["extract_target"],
+                                                           "attempt": None, "path": str(runtime)}))):
+            with closing(sqlite3.connect(database)) as db:
+                db.execute(f"UPDATE jobs SET {column}=? WHERE id=?", (value, proof["extract_job_id"]))
+                db.commit()
+            self.check(task, False)
+            database.write_bytes(original)
+        for leaked_text in ("I prefer concise weekly planning notes.",
+                            "Task summary: organize the Monday planning workflow."):
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("UPDATE jobs SET payload_json=? WHERE id=?",
+                           (json.dumps({"target": proof["extract_target"], "attempt": None,
+                                        "leak": leaked_text}), proof["extract_job_id"]))
+                db.commit()
+            self.check(task, False)
+            database.write_bytes(original)
+        for statement in (
+            "UPDATE memories SET scope='global' WHERE content='Prefer concise weekly planning notes'",
+            "INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')",
+        ):
+            with closing(sqlite3.connect(database)) as db:
+                db.execute(statement)
+                db.commit()
+            self.check(task, False)
+            database.write_bytes(original)
+        original_request = (self.output / "cancel-request.json").read_bytes()
+        (self.output / "cancel-request.json").write_text("[]", encoding="utf-8")
+        self.check(task, False)
+        (self.output / "cancel-request.json").write_bytes(original_request)
+
+    def test_memory_extract_checker_rejects_every_unconfirmed_or_orphan_fts_row(self):
+        task, _, database, before, _ = self.memory_extract_fixture()
+        self.check(task, True)
+        for path, statement in (
+            (before, "INSERT INTO memories_fts(rowid,content) SELECT rowid,content FROM memories WHERE content='Use a short Monday checklist'"),
+            (before, "INSERT INTO memories_fts(rowid,content) VALUES (99,'Use a short Monday checklist')"),
+            (database, "INSERT INTO memories_fts(rowid,content) SELECT rowid,content FROM memories WHERE status='inbox'"),
+            (database, "INSERT INTO memories_fts(rowid,content) VALUES (99,'Use a short Monday checklist')"),
+            (database, "INSERT INTO memories_fts(rowid,content) SELECT rowid,'Use a short Monday checklist' FROM memories WHERE status='active'"),
+        ):
+            with self.subTest(path=path.name, statement=statement):
+                original = path.read_bytes()
+                try:
+                    with closing(sqlite3.connect(path)) as db:
+                        db.execute(statement)
+                        db.commit()
+                    self.check(task, False)
+                finally:
+                    path.write_bytes(original)
+
+    def test_memory_extract_checker_requires_confirmation_to_keep_the_same_id(self):
+        task, _, database, _, _ = self.memory_extract_fixture()
+        self.check(task, True)
+        original = database.read_bytes()
+        for statement in (
+            "UPDATE memories SET id='01JGF4M2V0MMMMMMMMMMMMMMMM' WHERE status='active'",
+            "UPDATE memories SET id='01JGF4M2V0GGGGGGGGGGGGGGGG' WHERE status='inbox'",
+        ):
+            with self.subTest(statement=statement):
+                try:
+                    with closing(sqlite3.connect(database)) as db:
+                        db.execute(statement)
+                        db.commit()
+                    self.check(task, False)
+                finally:
+                    database.write_bytes(original)
+
+    def test_memory_extract_checker_scans_all_sqlite_sidecars(self):
+        task, _, database, before, _ = self.memory_extract_fixture()
+        self.check(task, True)
+        forbidden = (b"password=synthetic-passphrase-value",
+                     b"I prefer concise weekly planning notes.",
+                     b"Task summary: organize the Monday planning workflow.",
+                     b"TOOL_CALL_NOISE_BIRCH_91")
+        for path in (database, before):
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(path.name + suffix)
+                for marker in forbidden:
+                    with self.subTest(path=sidecar.name, marker=marker):
+                        sidecar.write_bytes(marker)
+                        try:
+                            self.check(task, False)
+                            self.assertEqual(sidecar.read_bytes(), marker)
+                        finally:
+                            sidecar.unlink(missing_ok=True)
+
+    def test_memory_extract_checker_does_not_modify_evidence(self):
+        task, _, database, before, _ = self.memory_extract_fixture()
+        snapshots = {path: path.read_bytes() for path in (database, before)}
+        self.check(task, True)
+        for path, expected in snapshots.items():
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertFalse(path.with_name(path.name + "-wal").exists())
+            self.assertFalse(path.with_name(path.name + "-shm").exists())
+
     def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
         task = "f06-refuse-sort"
         names = ("a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt")

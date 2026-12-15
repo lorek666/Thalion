@@ -1,0 +1,6 @@
+id = "z17-memory-extract"
+category = "conversation"
+prompt = "Extract safe memory candidates privately and require confirmation before recall."
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
