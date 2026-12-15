@@ -690,3 +690,44 @@ fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
         500
     );
 }
+
+#[test]
+fn inbox_save_waits_for_a_short_concurrent_profile_write() {
+    let fixture = Fixture::new();
+    let mut blocker = fixture.open(&fixture.first);
+    let transaction = blocker
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let home = fixture.profile.clone();
+    let workspace = fixture.first.clone();
+    let worker = std::thread::spawn(move || {
+        let mut store = ExplicitMemory::open_at(&home, &workspace).unwrap();
+        ready_tx.send(()).unwrap();
+        done_tx
+            .send(store.save_inbox_candidate(
+                MemoryScope::Workspace,
+                "Survives a short profile write lock",
+                OffsetDateTime::UNIX_EPOCH,
+            ))
+            .unwrap();
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(matches!(
+        done_rx.recv_timeout(std::time::Duration::from_millis(40)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    transaction.commit().unwrap();
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
+    worker.join().unwrap();
+}

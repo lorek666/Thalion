@@ -194,7 +194,7 @@ impl ExplicitMemory {
             .ok_or(MemoryError::InvalidWorkspace)?;
         let workspace_scope = format!("workspace:{workspace_name}");
         let conn = ProfileConnection::open(home)?;
-        conn.busy_timeout(std::time::Duration::ZERO)?;
+        conn.busy_timeout(std::time::Duration::from_millis(250))?;
         Ok(Self {
             conn,
             history_lock_path: std::path::absolute(home.join(HISTORY_LOCK))
