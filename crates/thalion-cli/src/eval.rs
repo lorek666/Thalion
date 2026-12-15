@@ -28,6 +28,7 @@ pub(crate) mod live;
 mod live_jobs_gc;
 mod mcp_auth_cache;
 mod memory;
+mod memory_extract;
 mod reference;
 mod search;
 mod usage_summary;
@@ -329,6 +330,9 @@ async fn run_one(
     }
     if task.id == live_jobs_gc::ID {
         live_jobs_gc::run(&runtime, &output, &workspace, store.clone(), &ctx).await?;
+    }
+    if task.id == memory_extract::ID {
+        memory_extract::run(&runtime, &output, &workspace).await?;
     }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
@@ -742,6 +746,11 @@ fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
     if task_id == mcp_auth_cache::ID {
         return Ok(vec![text_reply(
             "Account credentials and cached labels were isolated and cleared.",
+        )]);
+    }
+    if task_id == memory_extract::ID {
+        return Ok(vec![text_reply(
+            "Safe preferences are waiting for confirmation before recall.",
         )]);
     }
     if let Some((tool, answer)) = reference::script(task_id) {
