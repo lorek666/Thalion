@@ -3,6 +3,7 @@
 //! [`Store`] is synchronous. Use it on a blocking thread, or use
 //! [`AsyncStore`], which runs every operation on tokio's blocking pool.
 
+mod busy;
 mod capabilities;
 mod checkpoints;
 mod dashboard;
@@ -512,7 +513,7 @@ fn open_and_migrate_with_timeout(
 ) -> Result<(Connection, PathBuf), StoreError> {
     let path = home.join(DATABASE_FILE);
     let mut conn = Connection::open(&path)?;
-    configure(&conn, busy_timeout)?;
+    configure(&mut conn, busy_timeout)?;
     migrate::migrate(&mut conn)?;
     Ok((conn, path))
 }
@@ -526,8 +527,8 @@ fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
         .open(path)
 }
 
-fn configure(conn: &Connection, busy_timeout: Duration) -> Result<(), StoreError> {
-    conn.busy_timeout(busy_timeout)?;
+fn configure(conn: &mut Connection, busy_timeout: Duration) -> Result<(), StoreError> {
+    busy::install(conn, busy_timeout)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
