@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -44,6 +47,7 @@ struct Slot {
     launch: StdioLaunch,
     public_cache: Option<PathBuf>,
     call_timeout: Duration,
+    closed: AtomicBool,
     worker: OnceLock<Option<Worker>>,
 }
 
@@ -79,6 +83,7 @@ impl StdioDirectoryPool {
                 launch,
                 public_cache: None,
                 call_timeout: DEFAULT_CALL_TIMEOUT,
+                closed: AtomicBool::new(false),
                 worker: OnceLock::new(),
             });
         }
@@ -114,15 +119,43 @@ impl StdioDirectoryPool {
         if let Some(home) = slot.public_cache.clone()
             && let Some(labels) = stdio_cache::load(home, slot.binding.clone()).await
         {
-            let worker = slot.worker.get_or_init(|| Worker::start(slot)).as_ref()?;
-            return (!*worker.closing.borrow()).then(|| StdioDirectoryView::Cached(labels.into()));
+            slot.worker()?;
+            return slot.cached_view(labels);
         }
         self.directory(local_id).await.map(StdioDirectoryView::Live)
     }
 
+    /// Read cached public labels without creating or starting a native worker.
+    /// The returned snapshot remains unchanged after later refreshes.
+    pub async fn cached_public_directory(&self, local_id: &str) -> Option<Arc<[String]>> {
+        let slot = self.slots.get(local_id)?;
+        if slot.is_closed() {
+            return None;
+        }
+        let home = slot.public_cache.clone()?;
+        let labels = stdio_cache::load(home, slot.binding.clone()).await?;
+        (!slot.is_closed()).then(|| labels.into())
+    }
+
+    pub(crate) fn has_public_cache_slot(&self, local_id: &str) -> bool {
+        self.slots
+            .get(local_id)
+            .is_some_and(|slot| slot.public_cache.is_some())
+    }
+
     /// Return a complete current directory, waiting through bounded restart attempts.
     pub async fn directory(&self, local_id: &str) -> Option<Arc<[String]>> {
-        self.live_directory(local_id)
+        self.live_directory(local_id, || {})
+            .await
+            .map(|(labels, _)| labels)
+    }
+
+    pub(crate) async fn refresh_directory(
+        &self,
+        local_id: &str,
+        on_started: impl FnOnce(),
+    ) -> Option<Arc<[String]>> {
+        self.live_directory(local_id, on_started)
             .await
             .map(|(labels, _)| labels)
     }
@@ -139,7 +172,7 @@ impl StdioDirectoryPool {
     ) -> Result<(), String> {
         let label = qualified_label(local_id, remote_name);
         let (labels, port) = self
-            .live_directory(local_id)
+            .live_directory(local_id, || {})
             .await
             .ok_or("mcp_unavailable")?;
         if labels.binary_search(&label).is_err() {
@@ -148,9 +181,17 @@ impl StdioDirectoryPool {
         calls::register(registry, label, remote_name.to_owned(), schema, port)
     }
 
-    async fn live_directory(&self, local_id: &str) -> Option<(Arc<[String]>, calls::CallPort)> {
+    async fn live_directory(
+        &self,
+        local_id: &str,
+        on_started: impl FnOnce(),
+    ) -> Option<(Arc<[String]>, calls::CallPort)> {
         let slot = self.slots.get(local_id)?;
-        let worker = slot.worker.get_or_init(|| Worker::start(slot)).as_ref()?;
+        let worker = slot.worker()?;
+        if slot.is_closed() {
+            return None;
+        }
+        on_started();
         let mut closing = worker.closing.subscribe();
         let mut attempts = worker.attempts.clone();
         loop {
@@ -235,7 +276,33 @@ impl Drop for StdioDirectoryPool {
 }
 
 impl Slot {
+    fn cached_view(&self, labels: Vec<String>) -> Option<StdioDirectoryView> {
+        (!self.is_closed()).then(|| StdioDirectoryView::Cached(labels.into()))
+    }
+
+    fn worker(&self) -> Option<&Worker> {
+        self.worker
+            .get_or_init(|| {
+                if self.is_closed() {
+                    None
+                } else {
+                    Worker::start(self)
+                }
+            })
+            .as_ref()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+            || self
+                .worker
+                .get()
+                .and_then(Option::as_ref)
+                .is_some_and(|worker| *worker.closing.borrow())
+    }
+
     fn request_close(&self) -> Option<&Worker> {
+        self.closed.store(true, Ordering::Release);
         let worker = self.worker.get_or_init(|| None).as_ref()?;
         worker.closing.send_replace(true);
         Some(worker)
@@ -384,5 +451,47 @@ impl Worker {
             };
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_view_respects_atomic_close_before_worker_notification() {
+        let (closing, _) = watch::channel(false);
+        let (_, attempts) = watch::channel(None);
+        let (_, finished) = watch::channel(None);
+        let worker = Worker {
+            closing,
+            attempts,
+            finished,
+            thread: thread::spawn(|| {}),
+        };
+        let root = std::env::temp_dir();
+        let slot = Slot {
+            binding: DirectoryBinding {
+                local_id: "public".into(),
+                expected_version: "1".into(),
+                known_tools: vec!["lookup".into()],
+                page_limit: std::num::NonZeroUsize::new(1).unwrap(),
+                cursor_bytes: std::num::NonZeroUsize::new(1).unwrap(),
+                frame_bytes: std::num::NonZeroUsize::new(1024).unwrap(),
+            },
+            launch: StdioLaunch {
+                executable: PathBuf::from("unused-fixture"),
+                args: Vec::new(),
+                directory: root,
+                environment: BTreeMap::new(),
+            },
+            public_cache: None,
+            call_timeout: DEFAULT_CALL_TIMEOUT,
+            closed: AtomicBool::new(true),
+            worker: OnceLock::new(),
+        };
+        assert!(slot.worker.set(Some(worker)).is_ok());
+
+        assert!(slot.cached_view(vec!["public__lookup".into()]).is_none());
     }
 }

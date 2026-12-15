@@ -13,6 +13,7 @@ mod restart;
 mod stdio;
 mod stdio_cache;
 mod stdio_pool;
+mod stdio_refresh;
 
 pub use auth::{
     McpCredentialError, McpCredentialStore, McpSecretToken, keyring_service_name,
@@ -25,3 +26,4 @@ pub use received::{DirectoryUpdate, ReceivedDirectory};
 pub use restart::{ProcessAttempt, ProcessRestart, RestartStatus};
 pub use stdio::{StdioLaunch, StdioPipes, StdioProcess};
 pub use stdio_pool::{StdioDirectoryPool, StdioDirectoryView};
+pub use stdio_refresh::PublicMcpRefreshJob;
