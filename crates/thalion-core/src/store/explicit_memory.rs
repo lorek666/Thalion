@@ -18,6 +18,7 @@ use crate::telemetry::redact;
 
 const MAX_CHARS: usize = 500;
 const MAX_PER_SCOPE: i64 = 500;
+const MAX_INBOX_PER_SCOPE: i64 = 500;
 const RECALL_LIMIT: usize = 5;
 const MAX_TERMS: usize = 32;
 const MEMORY_TOKEN_BUDGET: u64 = 800;
@@ -229,6 +230,128 @@ impl ExplicitMemory {
             scope,
             content: content.to_owned(),
         })
+    }
+
+    /// Save a validated automatic candidate without adding it to the recall index.
+    pub fn save_inbox_candidate(
+        &mut self,
+        scope: MemoryScope,
+        content: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<MemoryEntry>, MemoryError> {
+        let content = validate(content, &self.workspace)?;
+        let scope_key = match scope {
+            MemoryScope::Global => "global",
+            MemoryScope::Workspace => &self.workspace_scope,
+        };
+        let time = now
+            .to_offset(time::UtcOffset::UTC)
+            .format(&Rfc3339)
+            .map_err(|_| MemoryError::Unavailable)?;
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let duplicate: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE scope=?1 AND content=?2
+             AND status IN ('active','inbox'))",
+            params![scope_key, content],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Ok(None);
+        }
+        let count: i64 = transaction.query_row(
+            "SELECT count(*) FROM memories WHERE scope=?1 AND status='inbox'",
+            [scope_key],
+            |row| row.get(0),
+        )?;
+        if count >= MAX_INBOX_PER_SCOPE {
+            return Err(MemoryError::ScopeFull);
+        }
+        let id = Ulid::generate();
+        transaction.execute(
+            "INSERT INTO memories (id,scope,content,status,source,created_at,updated_at)
+             VALUES (?1,?2,?3,'inbox','auto',?4,?4)",
+            params![id.to_string(), scope_key, content, time],
+        )?;
+        transaction.commit()?;
+        Ok(Some(MemoryEntry {
+            id,
+            scope,
+            content: content.to_owned(),
+        }))
+    }
+
+    /// List unconfirmed candidates visible to this workspace, newest first.
+    pub fn list_inbox(&self) -> Result<Vec<MemoryEntry>, MemoryError> {
+        let mut query = self.conn.prepare(
+            "SELECT id,scope,content FROM memories WHERE status='inbox'
+             AND scope IN ('global',?1) ORDER BY id DESC",
+        )?;
+        Ok(query
+            .query_map([&self.workspace_scope], read_entry)?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Confirm an unchanged visible candidate and atomically add it to FTS.
+    pub fn confirm_inbox(
+        &mut self,
+        id: Ulid,
+        expected: &str,
+        edited: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<bool, MemoryError> {
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = transaction
+            .query_row(
+                "SELECT rowid,scope FROM memories WHERE id=?1 AND status='inbox'
+                 AND scope IN ('global',?2) AND content=?3",
+                params![id.to_string(), self.workspace_scope, expected],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((rowid, scope_key)) = current else {
+            return Ok(false);
+        };
+        let content = validate(edited.unwrap_or(expected), &self.workspace)?;
+        let active: i64 = transaction.query_row(
+            "SELECT count(*) FROM memories WHERE scope=?1 AND status='active'",
+            [&scope_key],
+            |row| row.get(0),
+        )?;
+        if active >= MAX_PER_SCOPE {
+            return Err(MemoryError::ScopeFull);
+        }
+        let time = now
+            .to_offset(time::UtcOffset::UTC)
+            .format(&Rfc3339)
+            .map_err(|_| MemoryError::Unavailable)?;
+        let updated = transaction.execute(
+            "UPDATE memories SET content=?1,status='active',updated_at=?2
+             WHERE rowid=?3 AND id=?4 AND scope=?5 AND status='inbox' AND content=?6",
+            params![content, time, rowid, id.to_string(), scope_key, expected],
+        )?;
+        if updated != 1 {
+            return Ok(false);
+        }
+        transaction.execute(
+            "INSERT INTO memories_fts (rowid,content) VALUES (?1,?2)",
+            params![rowid, content],
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Hard-delete an unchanged visible candidate without touching confirmed memories.
+    pub fn dismiss_inbox(&mut self, id: Ulid, expected: &str) -> Result<bool, MemoryError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM memories WHERE id=?1 AND status='inbox'
+             AND scope IN ('global',?2) AND content=?3",
+            params![id.to_string(), self.workspace_scope, expected],
+        )?;
+        Ok(deleted == 1)
     }
 
     fn insert(

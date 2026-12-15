@@ -507,3 +507,162 @@ fn recall_tail_encodes_data_and_stays_within_the_token_budget() {
     assert!(crate::context::budget::TokenEstimator::new().count_text(&tail) <= 800);
     assert!(store.recall_tail("unrelated").unwrap().is_empty());
 }
+
+#[test]
+fn inbox_candidates_are_scoped_unindexed_and_require_compare_and_swap_confirmation() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut first = fixture.open(&fixture.first);
+    let mut second = fixture.open(&fixture.second);
+    let candidate = first
+        .save_inbox_candidate(MemoryScope::Workspace, "Use violet calendar labels", now)
+        .unwrap()
+        .unwrap();
+    assert!(
+        first
+            .save_inbox_candidate(MemoryScope::Workspace, "Use violet calendar labels", now)
+            .unwrap()
+            .is_none()
+    );
+    assert!(first.recall("violet").unwrap().is_empty());
+    assert!(first.recall_tail("violet").unwrap().is_empty());
+    assert!(second.list_inbox().unwrap().is_empty());
+    assert_eq!(first.list_inbox().unwrap(), [candidate.clone()]);
+    assert_eq!(
+        first
+            .conn
+            .query_row(
+                "SELECT source FROM memories WHERE id=?1",
+                [candidate.id.to_string()],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "auto"
+    );
+    assert_eq!(
+        first
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'violet'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert!(
+        !first
+            .confirm_inbox(candidate.id, "stale text", None, now)
+            .unwrap()
+    );
+    assert!(
+        !second
+            .confirm_inbox(candidate.id, &candidate.content, None, now)
+            .unwrap()
+    );
+    assert!(
+        first
+            .confirm_inbox(
+                candidate.id,
+                &candidate.content,
+                Some("Use teal calendar labels"),
+                now
+            )
+            .unwrap()
+    );
+    assert!(first.list_inbox().unwrap().is_empty());
+    assert_eq!(first.recall("teal").unwrap()[0].id, candidate.id);
+    assert!(first.recall("violet").unwrap().is_empty());
+    assert!(
+        first
+            .save_inbox_candidate(MemoryScope::Workspace, "Use teal calendar labels", now)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !first
+            .confirm_inbox(candidate.id, &candidate.content, None, now)
+            .unwrap()
+    );
+
+    let dismiss = first
+        .save_inbox_candidate(MemoryScope::Global, "Use amber weekly headings", now)
+        .unwrap()
+        .unwrap();
+    assert!(first.dismiss_inbox(dismiss.id, &dismiss.content).unwrap());
+    assert!(!first.dismiss_inbox(dismiss.id, &dismiss.content).unwrap());
+    assert!(first.list_inbox().unwrap().is_empty());
+}
+
+#[test]
+fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let reserved = store
+        .save_inbox_candidate(
+            MemoryScope::Workspace,
+            "Candidate reserved for confirmation",
+            now,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        store.save_inbox_candidate(
+            MemoryScope::Workspace,
+            "password: synthetic-inbox-secret",
+            now
+        ),
+        Err(MemoryError::Sensitive)
+    ));
+    assert!(matches!(
+        store.confirm_inbox(
+            reserved.id,
+            &reserved.content,
+            Some("password: synthetic-edited-secret"),
+            now
+        ),
+        Err(MemoryError::Sensitive)
+    ));
+    assert_eq!(store.list_inbox().unwrap(), [reserved.clone()]);
+
+    for index in 0..500 {
+        store
+            .remember(
+                MemoryScope::Workspace,
+                &format!("Active quota item {index}"),
+                now,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        store.confirm_inbox(reserved.id, &reserved.content, None, now),
+        Err(MemoryError::ScopeFull)
+    ));
+    assert_eq!(store.list_inbox().unwrap(), [reserved.clone()]);
+    for index in 0..499 {
+        store
+            .save_inbox_candidate(
+                MemoryScope::Workspace,
+                &format!("Inbox quota item {index}"),
+                now,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        store.save_inbox_candidate(MemoryScope::Workspace, "One inbox item too many", now),
+        Err(MemoryError::ScopeFull)
+    ));
+    assert_eq!(store.list_active().unwrap().len(), 500);
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories WHERE status='inbox'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        500
+    );
+}

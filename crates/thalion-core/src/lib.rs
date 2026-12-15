@@ -8,6 +8,7 @@ pub mod context;
 pub mod diagnostics;
 pub mod event;
 pub mod jobs;
+pub mod memory_extract;
 pub mod permission;
 pub mod prompt;
 pub mod provider;
