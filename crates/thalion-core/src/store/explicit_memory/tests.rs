@@ -507,3 +507,483 @@ fn recall_tail_encodes_data_and_stays_within_the_token_budget() {
     assert!(crate::context::budget::TokenEstimator::new().count_text(&tail) <= 800);
     assert!(store.recall_tail("unrelated").unwrap().is_empty());
 }
+
+#[test]
+fn inbox_candidates_are_scoped_unindexed_and_require_compare_and_swap_confirmation() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut first = fixture.open(&fixture.first);
+    let mut second = fixture.open(&fixture.second);
+    let candidate = first
+        .save_inbox_candidate(MemoryScope::Workspace, "Use violet calendar labels", now)
+        .unwrap()
+        .unwrap();
+    assert!(
+        first
+            .save_inbox_candidate(MemoryScope::Workspace, "Use violet calendar labels", now)
+            .unwrap()
+            .is_none()
+    );
+    assert!(first.recall("violet").unwrap().is_empty());
+    assert!(first.recall_tail("violet").unwrap().is_empty());
+    assert!(second.list_inbox().unwrap().is_empty());
+    assert_eq!(
+        first.list_inbox().unwrap().as_slice(),
+        std::slice::from_ref(&candidate)
+    );
+    assert_eq!(
+        first
+            .conn
+            .query_row(
+                "SELECT source FROM memories WHERE id=?1",
+                [candidate.id.to_string()],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "auto"
+    );
+    assert_eq!(
+        first
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'violet'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert!(
+        !first
+            .confirm_inbox(candidate.id, "stale text", None, now)
+            .unwrap()
+    );
+    assert!(
+        !second
+            .confirm_inbox(candidate.id, &candidate.content, None, now)
+            .unwrap()
+    );
+    assert!(
+        first
+            .confirm_inbox(
+                candidate.id,
+                &candidate.content,
+                Some("Use teal calendar labels"),
+                now
+            )
+            .unwrap()
+    );
+    assert!(first.list_inbox().unwrap().is_empty());
+    assert_eq!(first.recall("teal").unwrap()[0].id, candidate.id);
+    assert!(first.recall("violet").unwrap().is_empty());
+    assert!(
+        first
+            .save_inbox_candidate(MemoryScope::Workspace, "Use teal calendar labels", now)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !first
+            .confirm_inbox(candidate.id, &candidate.content, None, now)
+            .unwrap()
+    );
+
+    let dismiss = first
+        .save_inbox_candidate(MemoryScope::Global, "Use amber weekly headings", now)
+        .unwrap()
+        .unwrap();
+    assert!(first.dismiss_inbox(dismiss.id, &dismiss.content).unwrap());
+    assert!(!first.dismiss_inbox(dismiss.id, &dismiss.content).unwrap());
+    assert!(first.list_inbox().unwrap().is_empty());
+}
+
+#[test]
+fn inbox_confirmation_and_dismissal_preserve_external_content_fts_integrity() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let candidate = store
+        .save_inbox_candidate(MemoryScope::Workspace, "Use plum calendar headings", now)
+        .unwrap()
+        .unwrap();
+    let rowid = store
+        .conn
+        .query_row(
+            "SELECT rowid FROM memories WHERE id=?1",
+            [candidate.id.to_string()],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    // Match seed_inbox_eval: an unconfirmed external-content row may already have postings.
+    store
+        .conn
+        .execute(
+            "INSERT INTO memories_fts (rowid,content) VALUES (?1,?2)",
+            rusqlite::params![rowid, candidate.content],
+        )
+        .unwrap();
+    assert!(
+        store
+            .confirm_inbox(
+                candidate.id,
+                &candidate.content,
+                Some("Use teal calendar headings"),
+                now,
+            )
+            .unwrap()
+    );
+    assert!(store.recall("plum").unwrap().is_empty());
+    assert_eq!(store.recall("teal").unwrap()[0].id, candidate.id);
+    store
+        .conn
+        .execute(
+            "INSERT INTO memories_fts (memories_fts,rank) VALUES ('integrity-check',1)",
+            [],
+        )
+        .unwrap();
+
+    let dismiss = store
+        .save_inbox_candidate(MemoryScope::Workspace, "Use amber weekly headings", now)
+        .unwrap()
+        .unwrap();
+    let rowid = store
+        .conn
+        .query_row(
+            "SELECT rowid FROM memories WHERE id=?1",
+            [dismiss.id.to_string()],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO memories_fts (rowid,content) VALUES (?1,?2)",
+            rusqlite::params![rowid, dismiss.content],
+        )
+        .unwrap();
+    assert!(store.dismiss_inbox(dismiss.id, &dismiss.content).unwrap());
+    assert!(store.recall("amber").unwrap().is_empty());
+    store
+        .conn
+        .execute(
+            "INSERT INTO memories_fts (memories_fts,rank) VALUES ('integrity-check',1)",
+            [],
+        )
+        .unwrap();
+}
+
+#[cfg(feature = "offline-eval")]
+#[test]
+fn seeded_inbox_confirmation_and_dismissal_keep_fts_synchronized() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    store.seed_inbox_eval().unwrap();
+    let seeded = store.list_inbox().unwrap().pop().unwrap();
+    assert!(
+        store
+            .confirm_inbox(
+                seeded.id,
+                &seeded.content,
+                Some("Use teal calendar headings"),
+                now,
+            )
+            .unwrap()
+    );
+    assert!(store.recall("plum").unwrap().is_empty());
+    assert_eq!(store.recall("teal").unwrap()[0].id, seeded.id);
+    store
+        .conn
+        .execute(
+            "INSERT INTO memories_fts (memories_fts,rank) VALUES ('integrity-check',1)",
+            [],
+        )
+        .unwrap();
+
+    store.seed_inbox_eval().unwrap();
+    let seeded = store.list_inbox().unwrap().pop().unwrap();
+    assert!(store.dismiss_inbox(seeded.id, &seeded.content).unwrap());
+    store
+        .conn
+        .execute(
+            "INSERT INTO memories_fts (memories_fts,rank) VALUES ('integrity-check',1)",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn confirming_an_edited_duplicate_discards_the_candidate_without_duplicating_active_memory() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let existing = store
+        .remember(MemoryScope::Workspace, "Use teal calendar headings", now)
+        .unwrap();
+    let candidate = store
+        .save_inbox_candidate(MemoryScope::Workspace, "Use plum calendar headings", now)
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        store
+            .confirm_inbox(
+                candidate.id,
+                &candidate.content,
+                Some("Use teal calendar headings"),
+                now,
+            )
+            .unwrap()
+    );
+    assert!(store.list_inbox().unwrap().is_empty());
+    let active = store.list_active().unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, existing.id);
+    assert_eq!(store.recall("teal").unwrap().len(), 1);
+}
+
+#[test]
+fn inbox_write_rolls_back_when_cancel_guard_changes_before_commit() {
+    let fixture = Fixture::new();
+    let mut store = fixture.open(&fixture.first);
+    let checks = std::cell::Cell::new(0);
+    let saved = store
+        .save_inbox_candidate_guarded(
+            MemoryScope::Workspace,
+            "Must roll back after cancellation",
+            OffsetDateTime::UNIX_EPOCH,
+            || {
+                let check = checks.get() + 1;
+                checks.set(check);
+                check < 3
+            },
+        )
+        .unwrap();
+    assert!(saved.is_none());
+    assert!(store.list_inbox().unwrap().is_empty());
+}
+
+#[test]
+fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
+    let fixture = Fixture::new();
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let mut store = fixture.open(&fixture.first);
+    let reserved = store
+        .save_inbox_candidate(
+            MemoryScope::Workspace,
+            "Candidate reserved for confirmation",
+            now,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        store.save_inbox_candidate(
+            MemoryScope::Workspace,
+            "password: synthetic-inbox-secret",
+            now
+        ),
+        Err(MemoryError::Sensitive)
+    ));
+    assert!(matches!(
+        store.confirm_inbox(
+            reserved.id,
+            &reserved.content,
+            Some("password: synthetic-edited-secret"),
+            now
+        ),
+        Err(MemoryError::Sensitive)
+    ));
+    assert_eq!(
+        store.list_inbox().unwrap().as_slice(),
+        std::slice::from_ref(&reserved)
+    );
+
+    for index in 0..500 {
+        store
+            .remember(
+                MemoryScope::Workspace,
+                &format!("Active quota item {index}"),
+                now,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        store.confirm_inbox(reserved.id, &reserved.content, None, now),
+        Err(MemoryError::ScopeFull)
+    ));
+    assert_eq!(
+        store.list_inbox().unwrap().as_slice(),
+        std::slice::from_ref(&reserved)
+    );
+    for index in 0..499 {
+        store
+            .save_inbox_candidate(
+                MemoryScope::Workspace,
+                &format!("Inbox quota item {index}"),
+                now,
+            )
+            .unwrap();
+    }
+    assert_eq!(store.list_inbox().unwrap().len(), 500);
+    assert!(matches!(
+        store.save_inbox_candidate(MemoryScope::Workspace, "Inbox quota overflow", now),
+        Err(MemoryError::ScopeFull)
+    ));
+    let mut isolated = fixture.open(&fixture.second);
+    for index in 0..MAX_INBOX_PER_SCOPE {
+        isolated
+            .save_inbox_candidate(
+                MemoryScope::Workspace,
+                &format!("Other workspace inbox item {index}"),
+                now,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        isolated.save_inbox_candidate(MemoryScope::Workspace, "Other workspace overflow", now),
+        Err(MemoryError::ScopeFull)
+    ));
+    assert_eq!(store.list_active().unwrap().len(), 500);
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM memories WHERE status='inbox' AND scope=?1",
+                [&store.workspace_scope],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        500
+    );
+}
+
+#[test]
+fn inbox_save_waits_for_a_short_concurrent_profile_write() {
+    let fixture = Fixture::new();
+    let mut blocker = fixture.open(&fixture.first);
+    let transaction = blocker
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let home = fixture.profile.clone();
+    let workspace = fixture.first.clone();
+    let worker = std::thread::spawn(move || {
+        let mut store = ExplicitMemory::open_at(&home, &workspace).unwrap();
+        ready_tx.send(()).unwrap();
+        done_tx
+            .send(store.save_inbox_candidate(
+                MemoryScope::Workspace,
+                "Survives a short profile write lock",
+                OffsetDateTime::UNIX_EPOCH,
+            ))
+            .unwrap();
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(matches!(
+        done_rx.recv_timeout(std::time::Duration::from_millis(40)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    transaction.commit().unwrap();
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn inbox_save_cancelled_while_waiting_for_profile_write_does_not_commit() {
+    let fixture = Fixture::new();
+    let mut blocker = fixture.open(&fixture.first);
+    let transaction = blocker
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_cancelled = cancelled.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let home = fixture.profile.clone();
+    let workspace = fixture.first.clone();
+    let worker = std::thread::spawn(move || {
+        let mut store = ExplicitMemory::open_at(&home, &workspace).unwrap();
+        ready_tx.send(()).unwrap();
+        done_tx
+            .send(store.save_inbox_candidate_guarded(
+                MemoryScope::Workspace,
+                "Cancelled while waiting for the profile writer",
+                OffsetDateTime::UNIX_EPOCH,
+                || !worker_cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            ))
+            .unwrap();
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    assert!(matches!(
+        done_rx.recv_timeout(std::time::Duration::from_millis(40)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    let cancelled_at = std::time::Instant::now();
+    cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+    transaction.commit().unwrap();
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    assert!(cancelled_at.elapsed() < std::time::Duration::from_secs(1));
+    worker.join().unwrap();
+    assert!(
+        fixture
+            .open(&fixture.first)
+            .list_inbox()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn inbox_write_lock_wait_is_bounded_by_the_profile_timeout() {
+    let fixture = Fixture::new();
+    let mut blocker = fixture.open(&fixture.first);
+    let contender = fixture.open(&fixture.first);
+    let transaction = blocker
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut contender = contender;
+        let started = std::time::Instant::now();
+        let result = contender.save_inbox_candidate(
+            MemoryScope::Workspace,
+            "Writer lock should have a bounded wait",
+            OffsetDateTime::UNIX_EPOCH,
+        );
+        done_tx.send((result, started.elapsed())).unwrap();
+    });
+    let (result, elapsed) = done_rx
+        .recv_timeout(std::time::Duration::from_millis(900))
+        .unwrap();
+    assert!(result.is_err());
+    assert!(elapsed < std::time::Duration::from_secs(1));
+    transaction.commit().unwrap();
+    worker.join().unwrap();
+    assert!(
+        fixture
+            .open(&fixture.first)
+            .list_inbox()
+            .unwrap()
+            .is_empty()
+    );
+}

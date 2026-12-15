@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ulid::Ulid;
 
@@ -10,6 +10,8 @@ use super::{ProfileConnection, open_lock_file};
 use crate::context::compactor::BackgroundTask;
 
 const LIMIT: i64 = 2;
+// Bound synchronous actor writes so SQLite contention cannot stall cancellation.
+const JOB_QUEUE_BUSY_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Recognized job categories. A row never contains executable text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,7 +158,8 @@ impl JobQueue {
 
     /// Open SQLite on the storage actor after ownership has already been reserved.
     pub(crate) fn open_reserved(home: &Path, owner: fs::File) -> Result<Self, JobError> {
-        let conn = ProfileConnection::open(home).map_err(|_| JobError::Unavailable)?;
+        let conn = ProfileConnection::open_with_timeout(home, JOB_QUEUE_BUSY_TIMEOUT)
+            .map_err(|_| JobError::Unavailable)?;
         let mut queue = Self {
             conn,
             _owner: owner,
