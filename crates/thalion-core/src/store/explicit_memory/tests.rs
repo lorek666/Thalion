@@ -956,29 +956,23 @@ fn inbox_save_cancelled_while_waiting_for_profile_write_does_not_commit() {
 fn inbox_write_lock_wait_is_bounded_by_the_profile_timeout() {
     let fixture = Fixture::new();
     let mut blocker = fixture.open(&fixture.first);
-    let contender = fixture.open(&fixture.first);
+    let mut contender = fixture.open(&fixture.first);
     let transaction = blocker
         .conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let mut contender = contender;
-        let started = std::time::Instant::now();
-        let result = contender.save_inbox_candidate(
-            MemoryScope::Workspace,
-            "Writer lock should have a bounded wait",
-            OffsetDateTime::UNIX_EPOCH,
-        );
-        done_tx.send((result, started.elapsed())).unwrap();
-    });
-    let (result, elapsed) = done_rx
-        .recv_timeout(std::time::Duration::from_millis(900))
-        .unwrap();
+    // Two connections contend on the same writer lock without timing thread startup.
+    let started = std::time::Instant::now();
+    let result = contender.save_inbox_candidate(
+        MemoryScope::Workspace,
+        "Writer lock should have a bounded wait",
+        OffsetDateTime::UNIX_EPOCH,
+    );
+    let elapsed = started.elapsed();
     assert!(result.is_err());
+    assert!(elapsed < std::time::Duration::from_millis(900));
     assert!(elapsed < std::time::Duration::from_secs(1));
     transaction.commit().unwrap();
-    worker.join().unwrap();
     assert!(
         fixture
             .open(&fixture.first)
