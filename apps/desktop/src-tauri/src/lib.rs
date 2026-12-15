@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 mod folder_task;
+pub mod mcp_store;
 mod model_commands;
 mod model_editor;
 
@@ -119,6 +120,7 @@ fn build_host(
         .plugin(tauri_plugin_dialog::init())
         .manage(source)
         .manage(model_commands::ModelHost::new(home.clone()))
+        .manage(mcp_store::McpStoreHost::new(home.clone()))
         .manage(LanguageHome(home))
         .on_page_load(|webview, page| {
             if webview.label() == "main"
@@ -127,11 +129,13 @@ fn build_host(
                 webview
                     .state::<model_commands::ModelHost>()
                     .reset_document();
+                webview.state::<mcp_store::McpStoreHost>().reset_document();
             }
         })
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<model_commands::ModelHost>().reset_document();
+                window.state::<mcp_store::McpStoreHost>().reset_document();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -139,6 +143,11 @@ fn build_host(
             read_ui_language,
             set_ui_language,
             read_usage_dashboard,
+            mcp_store::list_mcp_store,
+            mcp_store::toggle_mcp_service,
+            mcp_store::revoke_mcp_service,
+            mcp_store::add_custom_mcp_service,
+            mcp_store::remove_custom_mcp_service,
             model_commands::open_model_setup,
             model_commands::invalidate_model_work,
             model_commands::close_model_setup,
