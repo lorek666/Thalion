@@ -28,6 +28,7 @@ pub struct McpServiceView {
     pub transport_key: String,
     pub builtin: bool,
     pub enabled: bool,
+    pub has_authorization: bool,
     pub auth_mode: String,
     pub connection_status: String,
     pub requires_per_call_approval: bool,
@@ -50,8 +51,8 @@ struct CatalogState {
 pub struct McpStoreHost {
     home: PathBuf,
     credentials: Arc<dyn McpCredentialStore>,
-    state: Mutex<CatalogState>,
-    revoke_gate: tokio::sync::Mutex<()>,
+    state: Arc<Mutex<CatalogState>>,
+    revoke_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl McpStoreHost {
@@ -63,8 +64,8 @@ impl McpStoreHost {
         Self {
             home,
             credentials,
-            state: Mutex::default(),
-            revoke_gate: tokio::sync::Mutex::default(),
+            state: Arc::default(),
+            revoke_gate: Arc::default(),
         }
     }
 
@@ -183,7 +184,7 @@ impl McpStoreHost {
     }
 
     async fn retire(&self, id: &str, remove: bool) -> Result<(), &'static str> {
-        let _gate = self.revoke_gate.lock().await;
+        let gate = self.revoke_gate.clone().lock_owned().await;
         let account = {
             let mut state = self.state.lock().map_err(|_| "unavailable")?;
             let exists = if remove {
@@ -200,43 +201,74 @@ impl McpStoreHost {
             state.enabled.remove(id);
             state.accounts.get(id).cloned()
         };
-        let result = if let Some(account) = account {
-            let id = id.to_owned();
-            let home = self.home.clone();
-            let credentials = self.credentials.clone();
-            match tauri::async_runtime::spawn_blocking(move || {
-                validate_mcp_account(&account).map_err(|_| "unavailable")?;
-                let partition = mcp_account_partition(&account).map_err(|_| "unavailable")?;
-                let credential = credentials.delete(&id, &account).map_err(|_| "unavailable");
-                let cache = McpPrivateDirectoryCache::open_at(&home)
-                    .and_then(|cache| cache.clear_partition(&id, &partition))
-                    .map_err(|_| "unavailable");
-                cache.and(credential)
-            })
-            .await
-            {
-                Ok(result) => result,
-                Err(_) => Err("unavailable"),
-            }
-        } else {
-            Ok(())
+        let state = self.state.clone();
+        let home = self.home.clone();
+        let credentials = self.credentials.clone();
+        let operation_id = id.to_owned();
+        let worker_id = operation_id.clone();
+        let busy = BusyGuard {
+            state: state.clone(),
+            id: operation_id.clone(),
         };
-        let mut state = self.state.lock().map_err(|_| "unavailable")?;
-        state.busy.remove(id);
-        if result.is_ok() {
-            state.accounts.remove(id);
-            if remove {
-                state.custom.remove(id);
-                state.enabled.remove(id);
+        tauri::async_runtime::spawn(async move {
+            let _gate = gate;
+            let result = if let Some(account) = account {
+                tauri::async_runtime::spawn_blocking(move || {
+                    if !home.is_absolute() {
+                        return Err("unavailable");
+                    }
+                    validate_mcp_account(&account).map_err(|_| "unavailable")?;
+                    let partition = mcp_account_partition(&account).map_err(|_| "unavailable")?;
+                    McpPrivateDirectoryCache::open_at(&home)
+                        .and_then(|cache| cache.clear_partition(&worker_id, &partition))
+                        .map_err(|_| "unavailable")?;
+                    credentials
+                        .delete(&worker_id, &account)
+                        .map_err(|_| "unavailable")
+                })
+                .await
+                .map_err(|_| "unavailable")?
+            } else {
+                Ok(())
+            };
+            if result.is_ok() {
+                let mut state = match state.lock() {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                state.accounts.remove(&operation_id);
+                if remove {
+                    state.custom.remove(&operation_id);
+                    state.enabled.remove(&operation_id);
+                }
             }
-        }
-        result
+            drop(busy);
+            result
+        })
+        .await
+        .map_err(|_| "unavailable")?
     }
 
+    /// Clear document-scoped enablement while preserving host-owned services and account bindings.
     pub fn reset_document(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.enabled.clear();
         }
+    }
+}
+
+struct BusyGuard {
+    state: Arc<Mutex<CatalogState>>,
+    id: String,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.busy.remove(&self.id);
     }
 }
 
@@ -250,6 +282,7 @@ fn project(
     state: &CatalogState,
 ) -> McpServiceView {
     let enabled = state.enabled.contains(id);
+    let has_authorization = state.accounts.contains_key(id);
     let connection_status = if !enabled {
         "disabled"
     } else if auth_mode == "oauth" && !state.accounts.contains_key(id) {
@@ -265,6 +298,7 @@ fn project(
         transport_key: "settings.mcp.transportHttp".to_owned(),
         builtin,
         enabled,
+        has_authorization,
         auth_mode: auth_mode.to_owned(),
         connection_status: connection_status.to_owned(),
         requires_per_call_approval: true,
@@ -358,7 +392,7 @@ fn public_ip(ip: IpAddr) -> bool {
                 && !address.is_unicast_link_local()
                 && !address.is_multicast()
                 && !(address.segments()[0] == 0x2001 && address.segments()[1] <= 0x01ff)
-                && !address.to_string().starts_with("2001:db8:")
+                && !(address.segments()[0] == 0x2001 && address.segments()[1] == 0x0db8)
                 && address.segments()[0] != 0x2002
         }
     }

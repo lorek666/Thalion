@@ -6,7 +6,7 @@ import zh from '../src/i18n/locales/zh-CN.json' with {type:'json'};
 import {createMcpStore, mcpProblem, parseMcpStore, validCustomMcpService} from '../src/mcp-store.ts';
 
 const mail = {id:'mail',name:'',nameKey:'settings.mcp.mail',categoryKey:'settings.mcp.productivity',transportKey:'settings.mcp.transportHttp',
-  builtin:true,enabled:false,authMode:'oauth',connectionStatus:'disabled',requiresPerCallApproval:true};
+  builtin:true,enabled:false,hasAuthorization:false,authMode:'oauth',connectionStatus:'disabled',requiresPerCallApproval:true};
 
 test('MCP store controller loads a strictly projected catalog and sends typed host commands', async () => {
   let rows = [mail];
@@ -66,6 +66,7 @@ test('catalog parsing rejects malformed rows, duplicates, and secret or endpoint
   assert.throws(() => parseMcpStore([{...mail,requiresPerCallApproval:false}]));
   assert.throws(() => parseMcpStore([mail,mail]));
   assert.throws(() => parseMcpStore([{...mail,authMode:'unknown'}]));
+  assert.throws(() => parseMcpStore([{...mail,id:'notes-',name:'Notes',nameKey:null,categoryKey:'settings.mcp.custom',builtin:false,authMode:'public'}]));
 });
 
 test('custom-service form rejects unsafe values before invoking the host', () => {
@@ -77,11 +78,20 @@ test('custom-service form rejects unsafe values before invoking the host', () =>
     {id:'notes',name:'Notes',endpointUrl:'https://127.0.0.1',requiresAuth:false},
     {id:'notes',name:'Notes',endpointUrl:'https://192.0.2.1',requiresAuth:false},
     {id:'notes',name:'Notes',endpointUrl:'https://[fe80::1]',requiresAuth:false},
+    {id:'notes',name:'Notes',endpointUrl:'https://[2001:0::1]',requiresAuth:false},
+    {id:'notes',name:'Notes',endpointUrl:'https://[2002:7f00:1::1]',requiresAuth:false},
+    {id:'notes',name:'Notes',endpointUrl:'https://[::ffff:127.0.0.1]',requiresAuth:false},
     {id:'notes',name:'Notes',endpointUrl:'https://single-label',requiresAuth:false},
     {id:'notes',name:'Notes',endpointUrl:'https://bad..example',requiresAuth:false},
     {id:'notes',name:'Notes',endpointUrl:'https://user:pass@notes.example',requiresAuth:false},
     {id:'notes',name:'Notes',endpointUrl:'https://notes.example?token=x',requiresAuth:false},
+    {id:'notes',name:'Notes',endpointUrl:'https://0177.0.0.1',requiresAuth:false},
+    {id:'notes',name:'Notes',endpointUrl:'https://2130706433',requiresAuth:false},
+    {id:'notes',name:'Notes',endpointUrl:'https://0x7f000001',requiresAuth:false},
+    {id:'notes',name:'Notes',endpointUrl:'https://256.0.0.1',requiresAuth:false},
   ]) assert.equal(validCustomMcpService(input),false);
+  assert.equal(validCustomMcpService({id:'notes',name:'Notes',endpointUrl:'https://[::ffff:8.8.8.8]',requiresAuth:false}),true);
+  assert.equal(validCustomMcpService({id:'notes',name:'Notes',endpointUrl:'https://134744072',requiresAuth:false}),true);
 });
 
 test('fixed host error codes map to localized messages without echoing host errors', () => {
@@ -96,6 +106,8 @@ test('store UI is bilingual, keeps advanced fields collapsed, and exposes the ap
   assert.deepEqual(zhKeys,enKeys);
   assert.match(en['settings.mcp.permissionBoundary'],/each tool call.*approval/i);
   assert.match(zh['settings.mcp.permissionBoundary'],/每次.*调用.*确认/u);
+  assert.match(en['settings.mcp.nameHint'],/leading or trailing spaces/i);
+  assert.match(zh['settings.mcp.nameHint'],/首尾.*空格/u);
   const panel = readFileSync(new URL('../src/mcp-store-panel.tsx',import.meta.url),'utf8');
   assert.match(panel,/<details(?:\s|>)/u);
   assert.doesNotMatch(panel,/<details[^>]*\bopen\b/u);
@@ -105,6 +117,8 @@ test('store UI is bilingual, keeps advanced fields collapsed, and exposes the ap
   assert.match(panel,/onCancel/u);
   assert.match(panel,/showModal/u);
   assert.match(panel,/opener\?\.isConnected\)opener\.focus\(\)/u);
+  assert.match(panel,/row\.hasAuthorization/u);
+  assert.match(panel,/settings\.mcp\.nameHint/u);
   const conversation = readFileSync(new URL('../src/conversation-panel.tsx',import.meta.url),'utf8');
   assert.match(conversation,/McpStoreButton/u);
   assert.match(conversation,/disabled=\{busy \|\| confirmLeave\}/u);

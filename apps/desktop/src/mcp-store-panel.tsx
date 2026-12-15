@@ -35,8 +35,9 @@ function McpDialog({locale,close,opener}:{locale:UiLocale;close:()=>void;opener:
       <label><input type="checkbox" role="switch" aria-label={text('settings.mcp.enable',{name:name(row)})}
         checked={row.enabled} disabled={view.busy} onChange={event=>void controller.current?.toggle(row.id,event.currentTarget.checked)}/>
         {text('settings.mcp.enabled')}</label>
-      <div className="actions"><button type="button" className="secondary" disabled={view.busy}
-        onClick={()=>void controller.current?.revoke(row.id)}>{text('settings.mcp.revoke')}</button>
+      <div className="actions">
+        {row.hasAuthorization&&<button type="button" className="secondary" disabled={view.busy}
+          onClick={()=>void controller.current?.revoke(row.id)}>{text('settings.mcp.revoke')}</button>}
         {!row.builtin&&<button type="button" className="secondary" disabled={view.busy}
           onClick={()=>void controller.current?.remove(row.id)}>{text('settings.mcp.remove')}</button>}</div>
     </li>)}</ul>}
@@ -48,7 +49,9 @@ function McpDialog({locale,close,opener}:{locale:UiLocale;close:()=>void;opener:
         <fieldset disabled={view.busy}><label htmlFor="mcp-service-id">{text('settings.mcp.id')}</label>
           <input id="mcp-service-id" autoComplete="off" value={form.id} onChange={event=>setForm({...form,id:event.currentTarget.value})}/>
           <label htmlFor="mcp-service-name">{text('settings.mcp.name')}</label>
-          <input id="mcp-service-name" maxLength={64} value={form.name} onChange={event=>setForm({...form,name:event.currentTarget.value})}/>
+          <input id="mcp-service-name" maxLength={64} aria-describedby="mcp-service-name-hint" value={form.name}
+            onChange={event=>setForm({...form,name:event.currentTarget.value})}/>
+          <small id="mcp-service-name-hint">{text('settings.mcp.nameHint')}</small>
           <label htmlFor="mcp-service-endpoint">{text('settings.mcp.endpoint')}</label>
           <input id="mcp-service-endpoint" type="url" value={form.endpointUrl} onChange={event=>setForm({...form,endpointUrl:event.currentTarget.value})}/>
           <label htmlFor="mcp-requires-auth"><input id="mcp-requires-auth" type="checkbox" checked={form.requiresAuth}

@@ -73,6 +73,7 @@
   "settings.mcp.advanced": "高级",
   "settings.mcp.id": "服务标识",
   "settings.mcp.name": "名称",
+  "settings.mcp.nameHint": "名称限 1–64 个字符，首尾不要留空格。",
   "settings.mcp.endpoint": "HTTPS 地址",
   "settings.mcp.requiresAuth": "需要登录",
   "settings.mcp.add": "添加服务",

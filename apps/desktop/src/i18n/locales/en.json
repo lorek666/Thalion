@@ -73,6 +73,7 @@
   "settings.mcp.advanced": "Advanced",
   "settings.mcp.id": "Service ID",
   "settings.mcp.name": "Name",
+  "settings.mcp.nameHint": "Use 1–64 characters with no leading or trailing spaces.",
   "settings.mcp.endpoint": "HTTPS address",
   "settings.mcp.requiresAuth": "Requires sign-in",
   "settings.mcp.add": "Add service",
