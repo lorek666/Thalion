@@ -153,6 +153,13 @@ button.secondary { background: var(--surface); color: var(--accent); }
 .memory-dialog textarea { resize: vertical; }
 .memory-list { list-style: none; padding: 0; margin: .5rem 0 0; }
 .memory-row { border-top: 1px solid var(--line); padding-top: .6rem; }
+.mcp-store-dialog { width: min(38rem, 94vw); }
+.mcp-store-dialog h2:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.mcp-service-list { list-style: none; padding: 0; }
+.mcp-service-row { border-top: 1px solid var(--line); padding: .65rem 0; }
+.mcp-service-row h3 { display: inline; margin-inline-end: .6rem; }
+.mcp-store-dialog fieldset { display: grid; gap: .45rem; margin-top: .8rem; }
+.mcp-store-dialog input:not([type="checkbox"]) { width: 100%; min-width: 0; padding: .45rem; font: inherit; }
 .usage-dialog h2:focus-visible, .usage-dialog summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .usage-dialog fieldset { margin: 1rem 0; }
 .usage-axes { display: flex; flex-wrap: wrap; gap: .4rem; }
