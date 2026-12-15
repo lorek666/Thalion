@@ -398,6 +398,7 @@ async fn sqlite_write_lock_does_not_delay_memory_extract_cancellation() {
         .await
         .unwrap()
         .unwrap();
+    runner.synchronize_actor().await.unwrap();
 
     let mut blocker =
         rusqlite::Connection::open(fixture.profile.join(crate::store::DATABASE_FILE)).unwrap();
@@ -464,6 +465,7 @@ async fn prolonged_sqlite_write_lock_bounds_memory_extract_cancellation_failure(
         .await
         .unwrap()
         .unwrap();
+    runner.synchronize_actor().await.unwrap();
 
     let mut blocker =
         rusqlite::Connection::open(fixture.profile.join(crate::store::DATABASE_FILE)).unwrap();

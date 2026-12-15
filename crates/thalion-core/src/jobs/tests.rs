@@ -348,6 +348,8 @@ async fn active_cancel_skips_database_pump_before_finishing_the_worker() {
         .await
         .unwrap();
     assert_eq!(started.recv().await.unwrap().0, active);
+    // Starting the handler does not mean the actor has finished its initial pump.
+    runner.synchronize_actor().await.unwrap();
 
     let mut blocker =
         rusqlite::Connection::open(home.path().join(crate::store::DATABASE_FILE)).unwrap();
