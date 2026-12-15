@@ -140,6 +140,9 @@ pub(super) fn run(start: Start, mut rx: mpsc::UnboundedReceiver<Command>) {
                     let first_cancel = !worker.cancel_requested;
                     worker.cancel_requested = true;
                     worker.waiters.push((reply, first_cancel));
+                    // The handler's Done command persists cancellation after cleanup.
+                    // Avoid claiming or publishing unrelated queue state while it exits.
+                    continue;
                 } else {
                     let _ = reply.send(queue.cancel(id));
                 }

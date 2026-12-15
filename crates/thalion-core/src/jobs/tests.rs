@@ -329,6 +329,69 @@ async fn repeated_cancel_reports_first_change_and_keeps_cancelled_on_shutdown() 
 }
 
 #[tokio::test]
+async fn active_cancel_skips_database_pump_before_finishing_the_worker() {
+    let home = tempdir().unwrap();
+    let (starts, mut started) = mpsc::unbounded_channel();
+    let (cleanups, mut cleaning) = mpsc::unbounded_channel();
+    let cleanup_gate = Arc::new(Semaphore::new(0));
+    let mut runner = JobRunner::open_at(
+        home.path(),
+        GatedCleanupHandler {
+            starts,
+            cleaning: cleanups,
+            cleanup_gate: cleanup_gate.clone(),
+        },
+    )
+    .unwrap();
+    let active = runner
+        .enqueue(JobKind::Scheduled, Ulid::generate())
+        .await
+        .unwrap();
+    assert_eq!(started.recv().await.unwrap().0, active);
+
+    let mut blocker =
+        rusqlite::Connection::open(home.path().join(crate::store::DATABASE_FILE)).unwrap();
+    blocker.busy_timeout(Duration::from_secs(2)).unwrap();
+    let transaction = blocker
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+
+    let (cancel_reply, cancel_result) = oneshot::channel();
+    runner
+        .commands
+        .send(actor::Command::Cancel(active, cancel_reply))
+        .unwrap();
+    assert_eq!(cleaning.recv().await.unwrap(), active);
+
+    let (query_entered, query_was_entered) = oneshot::channel();
+    let (query_release, release_query) = std::sync::mpsc::channel();
+    runner
+        .commands
+        .send(actor::Command::Query(Box::new(move |_| {
+            let _ = query_entered.send(());
+            let _ = release_query.recv();
+        })))
+        .unwrap();
+    let query_was_entered = query_was_entered.await.is_ok();
+
+    // Release every gate before asserting, so the regression cannot strand the actor.
+    transaction.commit().unwrap();
+    let _ = query_release.send(());
+    cleanup_gate.add_permits(1);
+    let cancel = cancel_result.await.unwrap();
+    let shutdown = runner.shutdown().await;
+
+    assert!(
+        query_was_entered,
+        "active Cancel performed a blocking database pump before receiving the next command"
+    );
+    assert!(cancel.unwrap());
+    shutdown.unwrap();
+    let queue = crate::store::JobQueue::open_at(home.path()).unwrap();
+    assert_eq!(queue.list().unwrap()[0].status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
 async fn closing_rejects_cancel_and_stop_all_and_joins_repeated_shutdown() {
     let home = tempdir().unwrap();
     let (starts, mut started) = mpsc::unbounded_channel();
