@@ -964,20 +964,19 @@ fn inbox_write_lock_wait_is_bounded_by_the_profile_timeout() {
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let mut contender = contender;
-        done_tx
-            .send(contender.save_inbox_candidate(
-                MemoryScope::Workspace,
-                "Writer lock should have a bounded wait",
-                OffsetDateTime::UNIX_EPOCH,
-            ))
-            .unwrap();
+        let started = std::time::Instant::now();
+        let result = contender.save_inbox_candidate(
+            MemoryScope::Workspace,
+            "Writer lock should have a bounded wait",
+            OffsetDateTime::UNIX_EPOCH,
+        );
+        done_tx.send((result, started.elapsed())).unwrap();
     });
-    let started = std::time::Instant::now();
-    let result = done_rx
-        .recv_timeout(std::time::Duration::from_secs(1))
+    let (result, elapsed) = done_rx
+        .recv_timeout(std::time::Duration::from_millis(900))
         .unwrap();
     assert!(result.is_err());
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(elapsed < std::time::Duration::from_secs(1));
     transaction.commit().unwrap();
     worker.join().unwrap();
     assert!(

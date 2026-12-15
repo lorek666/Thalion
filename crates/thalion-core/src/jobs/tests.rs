@@ -211,6 +211,124 @@ async fn stop_all_starts_jobs_enqueued_during_worker_cleanup() {
 }
 
 #[tokio::test]
+async fn repeated_stop_all_does_not_make_late_cancel_report_a_change() {
+    let home = tempdir().unwrap();
+    let (starts, mut started) = mpsc::unbounded_channel();
+    let (cleanups, mut cleaning) = mpsc::unbounded_channel();
+    let cleanup_gate = Arc::new(Semaphore::new(0));
+    let mut runner = JobRunner::open_at(
+        home.path(),
+        GatedCleanupHandler {
+            starts,
+            cleaning: cleanups,
+            cleanup_gate: cleanup_gate.clone(),
+        },
+    )
+    .unwrap();
+    let active = runner
+        .enqueue(JobKind::Scheduled, Ulid::generate())
+        .await
+        .unwrap();
+    assert_eq!(started.recv().await.unwrap().0, active);
+
+    let (first_stop_reply, first_stop_result) = oneshot::channel();
+    runner
+        .commands
+        .send(actor::Command::Stop(false, Some(first_stop_reply)))
+        .unwrap();
+    assert_eq!(cleaning.recv().await.unwrap(), active);
+    assert_eq!(
+        runner
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .find(|job| job.id == active)
+            .unwrap()
+            .status,
+        JobStatus::Cancelled
+    );
+
+    let (cancel_reply, cancel_result) = oneshot::channel();
+    runner
+        .commands
+        .send(actor::Command::Cancel(active, cancel_reply))
+        .unwrap();
+    let (second_stop_reply, second_stop_result) = oneshot::channel();
+    runner
+        .commands
+        .send(actor::Command::Stop(false, Some(second_stop_reply)))
+        .unwrap();
+
+    cleanup_gate.add_permits(1);
+    let (cancel, first_stop, second_stop) =
+        tokio::join!(cancel_result, first_stop_result, second_stop_result,);
+    runner.shutdown().await.unwrap();
+
+    assert!(!cancel.unwrap().unwrap());
+    first_stop.unwrap().unwrap();
+    second_stop.unwrap().unwrap();
+    let queue = crate::store::JobQueue::open_at(home.path()).unwrap();
+    assert_eq!(queue.list().unwrap()[0].status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn repeated_cancel_reports_first_change_and_keeps_cancelled_on_shutdown() {
+    let home = tempdir().unwrap();
+    let (starts, mut started) = mpsc::unbounded_channel();
+    let (cleanups, mut cleaning) = mpsc::unbounded_channel();
+    let cleanup_gate = Arc::new(Semaphore::new(0));
+    let mut runner = JobRunner::open_at(
+        home.path(),
+        GatedCleanupHandler {
+            starts,
+            cleaning: cleanups,
+            cleanup_gate: cleanup_gate.clone(),
+        },
+    )
+    .unwrap();
+    let active = runner
+        .enqueue(JobKind::Scheduled, Ulid::generate())
+        .await
+        .unwrap();
+    assert_eq!(started.recv().await.unwrap().0, active);
+
+    let (first_cancel_reply, first_cancel_result) = oneshot::channel();
+    runner
+        .commands
+        .send(actor::Command::Cancel(active, first_cancel_reply))
+        .unwrap();
+    let (second_cancel_reply, second_cancel_result) = oneshot::channel();
+    runner
+        .commands
+        .send(actor::Command::Cancel(active, second_cancel_reply))
+        .unwrap();
+    assert_eq!(cleaning.recv().await.unwrap(), active);
+    // A query sent after both cancels forms an actor-ordering barrier.
+    assert_eq!(runner.list().await.unwrap()[0].status, JobStatus::Running);
+
+    let (shutdown_reply, shutdown_result) = oneshot::channel();
+    runner
+        .commands
+        .send(actor::Command::Stop(true, Some(shutdown_reply)))
+        .unwrap();
+    cleanup_gate.add_permits(1);
+    let (first_cancel, second_cancel, shutdown) =
+        tokio::join!(first_cancel_result, second_cancel_result, shutdown_result,);
+    let thread = runner.thread.take().unwrap();
+    tokio::task::spawn_blocking(move || thread.join())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(first_cancel.unwrap().unwrap());
+    assert!(!second_cancel.unwrap().unwrap());
+    shutdown.unwrap().unwrap();
+    let queue = crate::store::JobQueue::open_at(home.path()).unwrap();
+    assert_eq!(queue.list().unwrap()[0].status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
 async fn closing_rejects_cancel_and_stop_all_and_joins_repeated_shutdown() {
     let home = tempdir().unwrap();
     let (starts, mut started) = mpsc::unbounded_channel();

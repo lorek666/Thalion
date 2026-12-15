@@ -360,7 +360,12 @@ async fn cancelling_a_slow_provider_finishes_under_one_second_without_writing() 
         .unwrap()
         .unwrap();
     let started = tokio::time::Instant::now();
-    assert!(runner.cancel(id).await.unwrap());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(900), runner.cancel(id))
+            .await
+            .unwrap()
+            .unwrap()
+    );
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(terminal_status(&mut events, id).await, JobStatus::Cancelled);
     let memory = ExplicitMemory::open_at(&fixture.profile, &fixture.workspace).unwrap();
@@ -400,9 +405,12 @@ async fn sqlite_write_lock_does_not_delay_memory_extract_cancellation() {
     let transaction = blocker
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    let started = tokio::time::Instant::now();
-    let elapsed = {
-        let cancel_future = runner.cancel(id);
+    {
+        let cancel_future = async {
+            let started = tokio::time::Instant::now();
+            let result = runner.cancel(id).await;
+            (result, started.elapsed())
+        };
         tokio::pin!(cancel_future);
         let dropped_while_locked = tokio::time::timeout(Duration::from_millis(300), async {
             tokio::select! {
@@ -413,7 +421,8 @@ async fn sqlite_write_lock_does_not_delay_memory_extract_cancellation() {
         .await
         .is_ok();
         transaction.commit().unwrap();
-        let cancel_result = tokio::time::timeout(Duration::from_secs(1), &mut cancel_future).await;
+        let cancel_result =
+            tokio::time::timeout(Duration::from_millis(900), &mut cancel_future).await;
 
         assert!(
             dropped_while_locked,
@@ -423,10 +432,10 @@ async fn sqlite_write_lock_does_not_delay_memory_extract_cancellation() {
             cancel_result.is_ok(),
             "cancel waited for the SQLite writer lock"
         );
-        assert!(cancel_result.as_ref().unwrap().as_ref().unwrap());
-        started.elapsed()
-    };
-    assert!(elapsed < Duration::from_secs(1));
+        let (result, elapsed) = cancel_result.unwrap();
+        assert!(result.unwrap());
+        assert!(elapsed < Duration::from_secs(1));
+    }
     assert_eq!(terminal_status(&mut events, id).await, JobStatus::Cancelled);
     runner.shutdown().await.unwrap();
 }
@@ -462,24 +471,25 @@ async fn prolonged_sqlite_write_lock_bounds_memory_extract_cancellation_failure(
     let transaction = blocker
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    let started = tokio::time::Instant::now();
-    let (stream_drop, cancellation_result, elapsed) = {
-        let cancellation = runner.cancel(id);
+    let (stream_drop, cancellation_result) = {
+        let cancellation = async {
+            let started = tokio::time::Instant::now();
+            let result = runner.cancel(id).await;
+            (result, started.elapsed())
+        };
         tokio::pin!(cancellation);
         let (stream_drop, cancellation_result) = tokio::join!(
             tokio::time::timeout(Duration::from_millis(300), &mut stream_dropped),
-            tokio::time::timeout(Duration::from_secs(1), &mut cancellation),
+            tokio::time::timeout(Duration::from_millis(900), &mut cancellation),
         );
-        (stream_drop, cancellation_result, started.elapsed())
+        (stream_drop, cancellation_result)
     };
     transaction.commit().unwrap();
 
     assert!(stream_drop.is_ok(), "handler did not observe cancellation");
+    let (result, elapsed) = cancellation_result.unwrap();
+    assert!(matches!(result, Err(crate::store::JobError::Unavailable)));
     assert!(elapsed < Duration::from_secs(1));
-    assert!(matches!(
-        cancellation_result,
-        Ok(Err(crate::store::JobError::Unavailable))
-    ));
     assert_eq!(
         runner.shutdown().await,
         Err(crate::store::JobError::Unavailable)
