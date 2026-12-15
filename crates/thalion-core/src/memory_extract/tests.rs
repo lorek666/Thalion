@@ -133,6 +133,10 @@ async fn input_projection_keeps_only_safe_user_text_and_task_summary() {
                     .into(),
             ),
         ),
+        message(
+            Role::User,
+            Part::Text("<mcp_response>mcp-unclosed-marker".into()),
+        ),
         message(Role::User, Part::Text(SECRET.into())),
     ];
     let input =
@@ -148,6 +152,7 @@ async fn input_projection_keeps_only_safe_user_text_and_task_summary() {
         "web-page-and-tool-result-marker",
         "untrusted-page-marker",
         "tail-marker",
+        "mcp-unclosed-marker",
         "synthetic-memory-secret",
     ] {
         let projection = format!("{:?}", input);

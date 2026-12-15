@@ -527,7 +527,10 @@ fn inbox_candidates_are_scoped_unindexed_and_require_compare_and_swap_confirmati
     assert!(first.recall("violet").unwrap().is_empty());
     assert!(first.recall_tail("violet").unwrap().is_empty());
     assert!(second.list_inbox().unwrap().is_empty());
-    assert_eq!(first.list_inbox().unwrap(), [candidate.clone()]);
+    assert_eq!(
+        first.list_inbox().unwrap().as_slice(),
+        std::slice::from_ref(&candidate)
+    );
     assert_eq!(
         first
             .conn
@@ -624,7 +627,10 @@ fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
         ),
         Err(MemoryError::Sensitive)
     ));
-    assert_eq!(store.list_inbox().unwrap(), [reserved.clone()]);
+    assert_eq!(
+        store.list_inbox().unwrap().as_slice(),
+        std::slice::from_ref(&reserved)
+    );
 
     for index in 0..500 {
         store
@@ -639,7 +645,10 @@ fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
         store.confirm_inbox(reserved.id, &reserved.content, None, now),
         Err(MemoryError::ScopeFull)
     ));
-    assert_eq!(store.list_inbox().unwrap(), [reserved.clone()]);
+    assert_eq!(
+        store.list_inbox().unwrap().as_slice(),
+        std::slice::from_ref(&reserved)
+    );
     for index in 0..499 {
         store
             .save_inbox_candidate(
@@ -649,8 +658,23 @@ fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
             )
             .unwrap();
     }
+    assert_eq!(store.list_inbox().unwrap().len(), 500);
     assert!(matches!(
-        store.save_inbox_candidate(MemoryScope::Workspace, "One inbox item too many", now),
+        store.save_inbox_candidate(MemoryScope::Workspace, "Inbox quota overflow", now),
+        Err(MemoryError::ScopeFull)
+    ));
+    let mut isolated = fixture.open(&fixture.second);
+    for index in 0..MAX_INBOX_PER_SCOPE {
+        isolated
+            .save_inbox_candidate(
+                MemoryScope::Workspace,
+                &format!("Other workspace inbox item {index}"),
+                now,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        isolated.save_inbox_candidate(MemoryScope::Workspace, "Other workspace overflow", now),
         Err(MemoryError::ScopeFull)
     ));
     assert_eq!(store.list_active().unwrap().len(), 500);
@@ -658,8 +682,8 @@ fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
         store
             .conn
             .query_row(
-                "SELECT count(*) FROM memories WHERE status='inbox'",
-                [],
+                "SELECT count(*) FROM memories WHERE status='inbox' AND scope=?1",
+                [&store.workspace_scope],
                 |row| row.get::<_, i64>(0)
             )
             .unwrap(),

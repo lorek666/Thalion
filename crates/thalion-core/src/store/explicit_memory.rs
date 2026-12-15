@@ -212,18 +212,12 @@ impl ExplicitMemory {
         now: OffsetDateTime,
     ) -> Result<MemoryEntry, MemoryError> {
         let content = validate(content, &self.workspace)?;
-        let scope_key = match scope {
-            MemoryScope::Global => "global",
-            MemoryScope::Workspace => &self.workspace_scope,
-        };
-        let time = now
-            .to_offset(time::UtcOffset::UTC)
-            .format(&Rfc3339)
-            .map_err(|_| MemoryError::Unavailable)?;
+        let scope_key = self.scope_key(scope);
+        let time = format_time(now)?;
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = Self::insert(&transaction, scope_key, content, &time)?;
+        let id = Self::insert(&transaction, &scope_key, content, &time)?;
         transaction.commit()?;
         Ok(MemoryEntry {
             id,
@@ -240,14 +234,8 @@ impl ExplicitMemory {
         now: OffsetDateTime,
     ) -> Result<Option<MemoryEntry>, MemoryError> {
         let content = validate(content, &self.workspace)?;
-        let scope_key = match scope {
-            MemoryScope::Global => "global",
-            MemoryScope::Workspace => &self.workspace_scope,
-        };
-        let time = now
-            .to_offset(time::UtcOffset::UTC)
-            .format(&Rfc3339)
-            .map_err(|_| MemoryError::Unavailable)?;
+        let scope_key = self.scope_key(scope);
+        let time = format_time(now)?;
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -262,7 +250,7 @@ impl ExplicitMemory {
         }
         let count: i64 = transaction.query_row(
             "SELECT count(*) FROM memories WHERE scope=?1 AND status='inbox'",
-            [scope_key],
+            [&scope_key],
             |row| row.get(0),
         )?;
         if count >= MAX_INBOX_PER_SCOPE {
@@ -324,10 +312,7 @@ impl ExplicitMemory {
         if active >= MAX_PER_SCOPE {
             return Err(MemoryError::ScopeFull);
         }
-        let time = now
-            .to_offset(time::UtcOffset::UTC)
-            .format(&Rfc3339)
-            .map_err(|_| MemoryError::Unavailable)?;
+        let time = format_time(now)?;
         let updated = transaction.execute(
             "UPDATE memories SET content=?1,status='active',updated_at=?2
              WHERE rowid=?3 AND id=?4 AND scope=?5 AND status='inbox' AND content=?6",
@@ -352,6 +337,13 @@ impl ExplicitMemory {
             params![id.to_string(), self.workspace_scope, expected],
         )?;
         Ok(deleted == 1)
+    }
+
+    fn scope_key(&self, scope: MemoryScope) -> String {
+        match scope {
+            MemoryScope::Global => "global".into(),
+            MemoryScope::Workspace => self.workspace_scope.clone(),
+        }
     }
 
     fn insert(
@@ -611,6 +603,12 @@ impl ExplicitMemory {
         tail.push_str(FOOTER);
         Ok(tail)
     }
+}
+
+fn format_time(now: OffsetDateTime) -> Result<String, MemoryError> {
+    now.to_offset(time::UtcOffset::UTC)
+        .format(&Rfc3339)
+        .map_err(|_| MemoryError::Unavailable)
 }
 
 fn read_entry(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
