@@ -66,12 +66,12 @@ impl ModelHost {
 
     pub(crate) fn auto_extract_flag(&self) -> impl Fn() -> bool + Send + Sync + 'static {
         let enabled = self.auto_extract_enabled.clone();
-        move || enabled.load(Ordering::Relaxed)
+        move || enabled.load(Ordering::Acquire)
     }
 
     fn auto_extract_setter(&self) -> impl Fn(bool) + Send + Sync + 'static {
         let enabled = self.auto_extract_enabled.clone();
-        move |value| enabled.store(value, Ordering::Relaxed)
+        move |value| enabled.store(value, Ordering::Release)
     }
 }
 

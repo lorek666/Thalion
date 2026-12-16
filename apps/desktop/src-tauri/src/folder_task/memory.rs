@@ -119,30 +119,44 @@ impl FolderConversation {
         change: MemoryInboxChange,
         set_enabled: impl Fn(bool) + Send + 'static,
     ) -> Result<(), MemoryCommandError> {
-        self.with_memory(move |store| {
-            let changed = match change {
-                MemoryInboxChange::Confirm {
-                    id,
-                    expected,
-                    edited,
-                } => store.confirm_inbox(
-                    id.parse().map_err(|_| MemoryCommandError::Missing)?,
-                    &expected,
-                    edited.as_deref(),
-                    SystemTime::now().into(),
-                )?,
-                MemoryInboxChange::Dismiss { id, expected } => store.dismiss_inbox(
-                    id.parse().map_err(|_| MemoryCommandError::Missing)?,
-                    &expected,
-                )?,
-                MemoryInboxChange::SetAutoExtract { enabled } => {
-                    set_enabled(enabled);
-                    true
-                }
-            };
-            changed.then_some(()).ok_or(MemoryCommandError::Missing)
-        })
-        .await
+        match change {
+            MemoryInboxChange::SetAutoExtract { enabled } => {
+                self.with_memory_access(
+                    |_| Ok(()),
+                    move |()| {
+                        set_enabled(enabled);
+                        Ok(())
+                    },
+                )
+                .await
+            }
+            MemoryInboxChange::Confirm {
+                id,
+                expected,
+                edited,
+            } => {
+                self.with_memory(move |store| {
+                    let changed = store.confirm_inbox(
+                        id.parse().map_err(|_| MemoryCommandError::Missing)?,
+                        &expected,
+                        edited.as_deref(),
+                        SystemTime::now().into(),
+                    )?;
+                    changed.then_some(()).ok_or(MemoryCommandError::Missing)
+                })
+                .await
+            }
+            MemoryInboxChange::Dismiss { id, expected } => {
+                self.with_memory(move |store| {
+                    let changed = store.dismiss_inbox(
+                        id.parse().map_err(|_| MemoryCommandError::Missing)?,
+                        &expected,
+                    )?;
+                    changed.then_some(()).ok_or(MemoryCommandError::Missing)
+                })
+                .await
+            }
+        }
     }
 
     pub(crate) async fn change_memory(
@@ -185,6 +199,21 @@ impl FolderConversation {
         self: &Arc<Self>,
         operation: impl FnOnce(&mut ExplicitMemory) -> Result<T, MemoryCommandError> + Send + 'static,
     ) -> Result<T, MemoryCommandError> {
+        self.with_memory_access(
+            |chat| {
+                ExplicitMemory::open_at(chat.workspace.application_home(), chat.workspace.path())
+                    .map_err(Into::into)
+            },
+            move |mut store| operation(&mut store),
+        )
+        .await
+    }
+
+    async fn with_memory_access<R: Send + 'static, T: Send + 'static>(
+        self: &Arc<Self>,
+        prepare: impl FnOnce(&Self) -> Result<R, MemoryCommandError> + Send + 'static,
+        operation: impl FnOnce(R) -> Result<T, MemoryCommandError> + Send + 'static,
+    ) -> Result<T, MemoryCommandError> {
         let exclusive = self
             .history
             .clone()
@@ -204,8 +233,7 @@ impl FolderConversation {
             chat.workspace
                 .verify_location()
                 .map_err(|_| MemoryCommandError::Changed)?;
-            let mut store =
-                ExplicitMemory::open_at(chat.workspace.application_home(), chat.workspace.path())?;
+            let prepared = prepare(&chat)?;
             chat.workspace
                 .verify_location()
                 .map_err(|_| MemoryCommandError::Changed)?;
@@ -219,7 +247,7 @@ impl FolderConversation {
             if state.picking || state.live.is_some() {
                 return Err(MemoryCommandError::Busy);
             }
-            operation(&mut store)
+            operation(prepared)
         })
         .await
         .map_err(|_| MemoryCommandError::Unavailable)?

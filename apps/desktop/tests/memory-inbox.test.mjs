@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {createMemoryPanel, parseMemoryInbox} from '../src/memory-controller.ts';
+import {clearsInboxDraft, createMemoryPanel, initialMemoryPanelInteraction,
+  memoryPanelInteractionReducer, parseMemoryInbox} from '../src/memory-controller.ts';
 import en from '../src/i18n/locales/en.json' with {type: 'json'};
 import zh from '../src/i18n/locales/zh-CN.json' with {type: 'json'};
 
@@ -111,6 +112,32 @@ test('the extraction toggle refreshes actual host state and keeps existing candi
   }
 });
 
+test('inbox draft state survives toggles and unrelated candidates, while cancel and delete clear it', () => {
+  const editing = {...row, content: 'Unsaved draft'};
+  const state = memoryPanelInteractionReducer(initialMemoryPanelInteraction, {type: 'edit-inbox', row: editing});
+  assert.equal(clearsInboxDraft({action: 'set_auto_extract', enabled: false}, editing), false);
+  assert.equal(clearsInboxDraft({action: 'confirm', id: '01ARZ3NDEKTSV4RRFFQ69G5FAW', expected: row.content,
+    edited: null}, editing), false);
+  const toggle = memoryPanelInteractionReducer(state, {type: 'inbox-change-succeeded',
+    change: {action: 'set_auto_extract', enabled: false}});
+  assert.deepEqual(toggle, {...state, focusTarget: 'auto-extract', focusRequest: state.focusRequest + 1});
+  const unrelated = memoryPanelInteractionReducer(state, {type: 'inbox-change-succeeded',
+    change: {action: 'dismiss', id: '01ARZ3NDEKTSV4RRFFQ69G5FAW', expected: row.content}});
+  assert.deepEqual(unrelated, {...state, focusTarget: 'inbox-input', focusRequest: state.focusRequest + 1});
+  const confirmed = memoryPanelInteractionReducer(state, {type: 'inbox-change-succeeded',
+    change: {action: 'confirm', id: editing.id, expected: editing.content, edited: 'Edited'}});
+  assert.deepEqual(confirmed, {...state, inboxEditing: null, inboxContent: '', focusTarget: 'heading',
+    focusRequest: state.focusRequest + 1});
+  assert.deepEqual(memoryPanelInteractionReducer(confirmed, {type: 'focus-complete', request: state.focusRequest}),
+    confirmed);
+  assert.deepEqual(memoryPanelInteractionReducer(confirmed, {type: 'focus-complete', request: confirmed.focusRequest}),
+    {...confirmed, focusTarget: null});
+  assert.deepEqual(memoryPanelInteractionReducer(state, {type: 'cancel-inbox-edit'}),
+    {...initialMemoryPanelInteraction});
+  assert.deepEqual(memoryPanelInteractionReducer(state, {type: 'begin-remove', row}),
+    {...initialMemoryPanelInteraction, removing: row});
+});
+
 test('closing the dialog suppresses late inbox receipts and never refreshes a disposed panel', async () => {
   const f = fixture();
   await load(f);
@@ -155,4 +182,50 @@ test('inbox copy is bilingual, explains consent and current scope, and uses sepa
     'data-inbox-confirm', 'data-inbox-edit', 'data-inbox-dismiss']) assert.ok(panel.includes(selector));
   assert.match(panel, /edited: null/u);
   assert.match(panel, /expected: row\.content/u);
+});
+
+
+test('disposing during the inbox read does not inspect a late payload', async () => {
+  const f = fixture();
+  const read = f.panel.load();
+  f.calls[0].resolve([]);
+  await Promise.resolve();
+  assert.equal(f.calls[1].command, 'read_memory_inbox');
+  f.panel.dispose();
+  const count = f.views.length;
+  let inspected = false;
+  f.calls[1].resolve({get autoExtractEnabled() { inspected = true; throw Error('late payload'); }, candidates: []});
+  await read;
+  assert.equal(inspected, false);
+  assert.equal(f.views.length, count);
+});
+
+test('either list read failing clears the partial view and a manual refresh recovers', async () => {
+  for (const failed of ['read_confirmed_memories', 'read_memory_inbox']) {
+    const f = fixture();
+    await load(f);
+    const offset = f.calls.length;
+    const reload = f.panel.load();
+    if (failed === 'read_memory_inbox') {
+      f.calls[offset].resolve([row]);
+      await Promise.resolve();
+    }
+    f.calls.at(-1).reject('busy');
+    await reload;
+    assert.equal(f.last().busy, false);
+    assert.equal(f.last().error, 'errors.memory.busy');
+    assert.equal(f.last().rows, null);
+    assert.equal(f.last().candidates, null);
+    assert.equal(f.last().autoExtractEnabled, null);
+    const retryOffset = f.calls.length;
+    const retry = f.panel.load();
+    f.calls[retryOffset].resolve([row]);
+    await Promise.resolve();
+    f.calls[retryOffset + 1].resolve(inbox);
+    await retry;
+    assert.equal(f.last().error, null);
+    assert.deepEqual(f.last().rows, [row]);
+    assert.deepEqual(f.last().candidates, [row]);
+    assert.equal(f.last().autoExtractEnabled, true);
+  }
 });

@@ -38,14 +38,14 @@ impl Fixture {
     async fn read(&self) -> Result<MemoryInboxView, MemoryCommandError> {
         let enabled = self.enabled.clone();
         self.chat
-            .read_memory_inbox(move || enabled.load(Ordering::Relaxed))
+            .read_memory_inbox(move || enabled.load(Ordering::Acquire))
             .await
     }
 
     async fn change(&self, change: MemoryInboxChange) -> Result<(), MemoryCommandError> {
         let enabled = self.enabled.clone();
         self.chat
-            .change_memory_inbox(change, move |value| enabled.store(value, Ordering::Relaxed))
+            .change_memory_inbox(change, move |value| enabled.store(value, Ordering::Release))
             .await
     }
 }
@@ -229,7 +229,7 @@ async fn inbox_toggle_preserves_data_and_obeys_busy_closed_and_location_checks()
             .await,
         Err(MemoryCommandError::Busy)
     );
-    assert!(!fixture.enabled.load(Ordering::Relaxed));
+    assert!(!fixture.enabled.load(Ordering::Acquire));
     fixture.chat.resume_after_picker();
     fixture
         .change(MemoryInboxChange::SetAutoExtract { enabled: true })
@@ -250,7 +250,7 @@ async fn inbox_toggle_preserves_data_and_obeys_busy_closed_and_location_checks()
             .await,
         Err(MemoryCommandError::Changed)
     );
-    assert!(fixture.enabled.load(Ordering::Relaxed));
+    assert!(fixture.enabled.load(Ordering::Acquire));
 
     let moved = Fixture::new();
     let replacement = moved.folder.path().with_extension("moved");
@@ -301,5 +301,28 @@ fn inbox_payloads_reject_unknown_fields_and_view_contains_only_projected_data() 
         !value
             .to_string()
             .contains(&fixture.folder.path().display().to_string())
+    );
+}
+
+#[tokio::test]
+async fn inbox_toggle_does_not_open_or_depend_on_the_database() {
+    let fixture = Fixture::new();
+    let database = fixture
+        .profile
+        .path()
+        .join(thalion_core::store::DATABASE_FILE);
+    assert!(!database.exists());
+    std::fs::create_dir(&database).unwrap();
+    for enabled in [false, true] {
+        fixture
+            .change(MemoryInboxChange::SetAutoExtract { enabled })
+            .await
+            .unwrap();
+        assert_eq!(fixture.enabled.load(Ordering::Acquire), enabled);
+        assert!(database.is_dir());
+    }
+    assert_eq!(
+        fixture.read().await.unwrap_err(),
+        MemoryCommandError::Unavailable
     );
 }

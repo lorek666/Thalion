@@ -13,6 +13,54 @@ type Selection = {session: number; folderId: number};
 type MemoryView = {busy: boolean; rows: MemoryRow[] | null; error: MessageKey | null; updated: boolean;
   autoExtractEnabled: boolean | null; candidates: MemoryRow[] | null};
 
+export type MemoryPanelInteraction = {inboxEditing: MemoryRow | null; inboxContent: string;
+  removing: MemoryRow | null; focusTarget: 'auto-extract' | 'heading' | 'inbox-input' | null;
+  focusRequest: number};
+export type MemoryPanelInteractionChange =
+  | {type: 'edit-inbox'; row: MemoryRow}
+  | {type: 'edit-inbox-content'; content: string}
+  | {type: 'cancel-inbox-edit'}
+  | {type: 'begin-remove'; row: MemoryRow}
+  | {type: 'cancel-remove'}
+  | {type: 'inbox-change-succeeded'; change: MemoryInboxChange}
+  | {type: 'focus-complete'; request: number};
+
+export const initialMemoryPanelInteraction: MemoryPanelInteraction = {
+  inboxEditing: null, inboxContent: '', removing: null, focusTarget: null, focusRequest: 0,
+};
+
+export function clearsInboxDraft(change: MemoryInboxChange, editing: MemoryRow | null): boolean {
+  return change.action !== 'set_auto_extract' && editing?.id === change.id;
+}
+
+export function memoryPanelInteractionReducer(state: MemoryPanelInteraction,
+  change: MemoryPanelInteractionChange): MemoryPanelInteraction {
+  switch (change.type) {
+    case 'edit-inbox':
+      return {...state, inboxEditing: change.row, inboxContent: change.row.content, removing: null};
+    case 'edit-inbox-content':
+      return {...state, inboxContent: change.content};
+    case 'cancel-inbox-edit':
+      return {...state, inboxEditing: null, inboxContent: '', removing: null};
+    case 'begin-remove':
+      return {...state, inboxEditing: null, inboxContent: '', removing: change.row};
+    case 'cancel-remove':
+      return {...state, removing: null};
+    case 'inbox-change-succeeded': {
+      const clearDraft = clearsInboxDraft(change.change, state.inboxEditing);
+      const focusTarget = change.change.action === 'set_auto_extract' ? 'auto-extract'
+        : clearDraft || !state.inboxEditing ? 'heading' : 'inbox-input';
+      return { ...state,
+        ...(clearDraft ? {inboxEditing: null, inboxContent: ''} : {}),
+        focusTarget, focusRequest: state.focusRequest + 1,
+      };
+    }
+    case 'focus-complete':
+      return change.request === state.focusRequest ? {...state, focusTarget: null} : state;
+  }
+  return state;
+}
+
 export const initialMemory: MemoryView = {busy: false, rows: null, error: null, updated: false,
   autoExtractEnabled: null, candidates: null};
 const errors = new Map<unknown, MessageKey>([
@@ -64,6 +112,7 @@ export function createMemoryPanel(selection: Selection, invoke: ModelInvoke, not
       const rows = parseMemories(await invoke('read_confirmed_memories', selection));
       if (!live) return;
       const inbox = withInbox ? await invoke('read_memory_inbox', selection) : null;
+      if (!live) return;
       update({rows, updated, ...(withInbox ? parseMemoryInbox(inbox) : {})});
     } catch (error) {
       update({rows: null, candidates: null, autoExtractEnabled: null, updated, error: memoryProblem(error)});
