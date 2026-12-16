@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 mod folder_task;
+mod jobs_host;
 pub mod mcp_store;
 mod model_commands;
 mod model_editor;
@@ -116,10 +117,13 @@ fn build_host(
     home: PathBuf,
     source: model_commands::folder::DirectorySource,
 ) -> tauri::Builder<tauri::Wry> {
+    let model = model_commands::ModelHost::new(home.clone());
+    let jobs = jobs_host::JobsHost::new(home.clone(), model.job_document());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(source)
-        .manage(model_commands::ModelHost::new(home.clone()))
+        .manage(model)
+        .manage(jobs)
         .manage(mcp_store::McpStoreHost::new(home.clone()))
         .manage(LanguageHome(home))
         .on_page_load(|webview, page| {
@@ -136,6 +140,10 @@ fn build_host(
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<model_commands::ModelHost>().reset_document();
                 window.state::<mcp_store::McpStoreHost>().reset_document();
+                let jobs = window.state::<jobs_host::JobsHost>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = jobs.shutdown().await;
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -143,6 +151,10 @@ fn build_host(
             read_ui_language,
             set_ui_language,
             read_usage_dashboard,
+            jobs_host::read_background_jobs,
+            jobs_host::resume_background_job,
+            jobs_host::cancel_background_job,
+            jobs_host::emergency_stop_jobs,
             mcp_store::list_mcp_store,
             mcp_store::toggle_mcp_service,
             mcp_store::revoke_mcp_service,
@@ -203,3 +215,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "jobs_host_tests.rs"]
+mod jobs_host_tests;

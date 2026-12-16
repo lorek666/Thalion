@@ -13,7 +13,7 @@ use crate::folder_task::{
 };
 
 #[derive(Default)]
-pub(super) struct Document(Mutex<(CancelToken, Weak<FolderConversation>)>);
+pub(crate) struct Document(Mutex<(CancelToken, Weak<FolderConversation>)>);
 
 impl Document {
     pub(super) fn current(&self) -> CancelToken {
@@ -40,6 +40,25 @@ impl Document {
             chat.close();
         }
         *page = Default::default();
+    }
+
+    pub(crate) fn stop_active(&self) -> bool {
+        let page = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if page.0.is_cancelled() {
+            return false;
+        }
+        page.1.upgrade().is_some_and(|chat| chat.stop_active())
+    }
+
+    pub(crate) fn checkpoint_gc_store(&self) -> Option<Arc<thalion_tools::FileCheckpointStore>> {
+        let chat = {
+            let page = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if page.0.is_cancelled() {
+                return None;
+            }
+            page.1.upgrade()
+        }?;
+        chat.checkpoint_gc_store()
     }
 }
 
@@ -211,6 +230,24 @@ pub(crate) async fn change_memory_inbox(
 mod tests {
     use super::*;
     use thalion_tools::SelectedWorkspace;
+
+    #[test]
+    fn emergency_foreground_stop_follows_the_live_document_without_closing_it() {
+        let profile = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let host = ModelHost::new(profile.path().to_owned());
+        let chat = Arc::new(FolderConversation::new(
+            SelectedWorkspace::select(profile.path(), folder.path()).unwrap(),
+        ));
+        let cancel = chat.install_test_activity();
+        let document = host.job_document();
+        let current = document.current();
+        assert!(document.bind(&current, &chat));
+
+        assert!(host.stop_active_task());
+        assert!(cancel.is_cancelled());
+        assert!(!host.stop_active_task());
+    }
 
     #[tokio::test]
     async fn automatic_extraction_flag_survives_document_reset() {

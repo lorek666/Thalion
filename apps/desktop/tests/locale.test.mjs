@@ -25,7 +25,8 @@ test('both desktop catalogs have matching complete sets',()=>{
   const diagnosticsKeys = Object.keys(en).filter(key => key.startsWith('settings.diagnostics.'));
   const memoryKeys = Object.keys(en).filter(key => /^(settings|errors)\.memory\./u.test(key));
   const mcpKeys = Object.keys(en).filter(key => /^(settings|errors)\.mcp\./u.test(key));
-  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length - usageKeys.length - memoryKeys.length - mcpKeys.length - diagnosticsKeys.length,19);
+  const jobsKeys = Object.keys(en).filter(key => /^(settings|errors)\.jobs\./u.test(key));
+  assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length - usageKeys.length - memoryKeys.length - mcpKeys.length - jobsKeys.length - diagnosticsKeys.length,19);
   assert.equal(diagnosticsKeys.length,14);
   assert.equal(memoryKeys.length,40);
   assert.match(en['settings.memory.archivePrevious'],/archive/i);
@@ -33,6 +34,7 @@ test('both desktop catalogs have matching complete sets',()=>{
   assert.match(en['settings.memory.replace'],/Replace/u);
   assert.match(zh['settings.memory.replace'],/替换/u);
   assert.equal(usageKeys.length,23);
+  assert.equal(jobsKeys.length,31);
   assert.equal(chatKeys.length,61);
   assert.match(en['onboarding.chat.projectTruncated'],/truncated at 4 KiB/u);
   assert.match(zh['onboarding.chat.projectTruncated'],/4 KiB.*截断/u);
