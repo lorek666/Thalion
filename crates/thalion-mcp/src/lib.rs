@@ -20,7 +20,7 @@ pub use auth::{
     mcp_account_partition, validate_mcp_account,
 };
 pub use connected::DirectoryBinding;
-pub use http::{AuthenticatedHttpBinding, HttpDirectoryBinding};
+pub use http::{AuthenticatedHttpBinding, HttpDirectoryBinding, is_public_https_endpoint};
 pub use pool::{AuthenticatedHttpPool, DirectoryPool};
 pub use received::{DirectoryUpdate, ReceivedDirectory};
 pub use restart::{ProcessAttempt, ProcessRestart, RestartStatus};
