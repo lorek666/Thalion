@@ -5,7 +5,9 @@ use thalion_core::store::{MemoryEntry, MemoryIntent, MemoryScope, UiLanguage};
 use thalion_core::tool::CancelToken;
 
 use super::ModelHost;
-use crate::folder_task::memory::{MemoryChange, MemoryCommandError};
+use crate::folder_task::memory::{
+    MemoryChange, MemoryCommandError, MemoryInboxChange, MemoryInboxView,
+};
 use crate::folder_task::{
     FolderConversation, ReviewKey, TaskError, TaskNotice, TaskReply, UndoReply,
 };
@@ -180,10 +182,80 @@ pub(crate) async fn change_confirmed_memory(
         .await
 }
 
+#[tauri::command]
+pub(crate) async fn read_memory_inbox(
+    host: State<'_, ModelHost>,
+    session: u32,
+    folder_id: u32,
+) -> Result<MemoryInboxView, MemoryCommandError> {
+    folder(&host, session, folder_id)
+        .await?
+        .read_memory_inbox(host.auto_extract_flag())
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn change_memory_inbox(
+    host: State<'_, ModelHost>,
+    session: u32,
+    folder_id: u32,
+    change: MemoryInboxChange,
+) -> Result<(), MemoryCommandError> {
+    folder(&host, session, folder_id)
+        .await?
+        .change_memory_inbox(change, host.auto_extract_setter())
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use thalion_tools::SelectedWorkspace;
+
+    #[tokio::test]
+    async fn automatic_extraction_flag_survives_document_reset() {
+        let profile = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let host = ModelHost::new(profile.path().to_owned());
+        assert!((host.auto_extract_flag())());
+        let open = |path: &std::path::Path| {
+            Arc::new(FolderConversation::new(
+                SelectedWorkspace::select(profile.path(), path).unwrap(),
+            ))
+        };
+        let first_chat = open(first.path());
+        let document = host.document.current();
+        assert!(host.document.bind(&document, &first_chat));
+        (host.auto_extract_setter())(false);
+        host.reset_document();
+        assert!(!(host.auto_extract_flag())());
+        assert_eq!(
+            first_chat
+                .read_memory_inbox(host.auto_extract_flag())
+                .await
+                .unwrap_err(),
+            MemoryCommandError::Changed
+        );
+        assert_eq!(
+            first_chat
+                .change_memory_inbox(
+                    MemoryInboxChange::SetAutoExtract { enabled: true },
+                    host.auto_extract_setter()
+                )
+                .await,
+            Err(MemoryCommandError::Changed)
+        );
+        let second_chat = open(second.path());
+        assert!(
+            !second_chat
+                .read_memory_inbox(host.auto_extract_flag())
+                .await
+                .unwrap()
+                .auto_extract_enabled
+        );
+        assert!(matches!(folder(&host, 1, 1).await, Err(TaskError::Changed)));
+    }
 
     #[tokio::test]
     async fn local_save_is_scoped_and_a_closed_page_cannot_save_again() {

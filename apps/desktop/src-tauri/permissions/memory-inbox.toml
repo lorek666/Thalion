@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "manage-memory-inbox"
+description = "Manage memory candidates through the local main webview."
+commands.allow = ["read_memory_inbox", "change_memory_inbox"]

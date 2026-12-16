@@ -44,6 +44,12 @@
         "webviews": ["main"],
         "permissions": ["manage-confirmed-memory"]
       }, {
+        "identifier": "main-memory-inbox",
+        "description": "Manage memory candidates in the local main webview",
+        "local": true,
+        "webviews": ["main"],
+        "permissions": ["manage-memory-inbox"]
+      }, {
         "identifier": "main-mcp-store",
         "description": "Manage MCP connection authorization in the local main webview",
         "local": true,

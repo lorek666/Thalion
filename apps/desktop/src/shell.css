@@ -153,6 +153,8 @@ button.secondary { background: var(--surface); color: var(--accent); }
 .memory-dialog textarea { resize: vertical; }
 .memory-list { list-style: none; padding: 0; margin: .5rem 0 0; }
 .memory-row { border-top: 1px solid var(--line); padding-top: .6rem; }
+.memory-inbox-list { list-style: none; padding: 0; margin: .5rem 0 0; }
+.memory-inbox-row { border-top: 1px solid var(--line); padding-top: .6rem; }
 .mcp-store-dialog { width: min(38rem, 94vw); }
 .mcp-store-dialog h2:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .mcp-service-list { list-style: none; padding: 0; }
