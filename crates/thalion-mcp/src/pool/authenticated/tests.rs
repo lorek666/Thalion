@@ -824,31 +824,40 @@ async fn private_cold_read_returns_before_refresh_and_never_crosses_account_part
 // Hold the selected loopback request until the test observes the preceding
 // state. POST responses use Connection: close so the listener GET has its own
 // stream regardless of connection reuse or the time spent opening SQLite.
-async fn gated_fixture(server: &MockServer, initial: u8) -> (String, watch::Sender<bool>) {
+async fn gated_fixture(
+    server: &MockServer,
+    initial: u8,
+) -> (String, watch::Sender<bool>, Arc<tokio::sync::Notify>) {
     use tokio::net::{TcpListener, TcpStream};
 
     let upstream = server.uri().strip_prefix("http://").unwrap().to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (release, gate) = watch::channel(false);
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let task_reached = reached.clone();
     tokio::spawn(async move {
         while let Ok((mut client, _)) = listener.accept().await {
             let upstream = upstream.clone();
             let mut gate = gate.clone();
+            let reached = task_reached.clone();
             tokio::spawn(async move {
                 let mut first = [0];
                 if client.peek(&mut first).await.ok() != Some(1) {
                     return;
                 }
-                if first[0] == initial && gate.wait_for(|released| *released).await.is_err() {
-                    return;
+                if first[0] == initial {
+                    reached.notify_one();
+                    if gate.wait_for(|released| *released).await.is_err() {
+                        return;
+                    }
                 }
                 let mut mock = TcpStream::connect(upstream).await.unwrap();
                 let _ = tokio::io::copy_bidirectional(&mut client, &mut mock).await;
             });
         }
     });
-    (endpoint, release)
+    (endpoint, release, reached)
 }
 
 #[tokio::test]
@@ -890,7 +899,7 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             .unwrap();
         let cache_dir = tempdir().unwrap();
         let cache_home = std::fs::canonicalize(cache_dir.path()).unwrap();
-        let (endpoint, reject) = gated_fixture(&server, b'G').await;
+        let (endpoint, reject, gate_reached) = gated_fixture(&server, b'G').await;
         let pool = AuthenticatedHttpPool::fixture(binding(
             endpoint,
             "account-a",
@@ -930,6 +939,9 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             read_partition(&cache_home, "account-a").unwrap(),
             ["office__availability"]
         );
+        tokio::time::timeout(Duration::from_secs(5), gate_reached.notified())
+            .await
+            .expect("listener GET must reach the test gate before rejection");
         reject.send_replace(true);
         assert!(
             tokio::time::timeout(
@@ -1116,10 +1128,13 @@ async fn cold_refresh_rejection_clears_only_the_rejected_partition() {
         let temp = tempdir().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
         let mut binding = cached_binding(&server, &home);
-        let (endpoint, reject) = gated_fixture(&server, b'P').await;
+        let (endpoint, reject, gate_reached) = gated_fixture(&server, b'P').await;
         binding.endpoint = endpoint;
         let pool = AuthenticatedHttpPool::fixture(binding.clone()).unwrap();
         assert_eq!(&*pool.directory().await.unwrap(), &["office__calendar"]);
+        tokio::time::timeout(Duration::from_secs(5), gate_reached.notified())
+            .await
+            .expect("cold refresh must reach the test gate before rejection");
         reject.send_replace(true);
         let mut done = pool.pool.worker("office").unwrap().finished.clone();
         timeout(Duration::from_secs(5), done.wait_for(Option::is_some))

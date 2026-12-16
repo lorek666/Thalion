@@ -3,7 +3,10 @@ use std::{
     net::{IpAddr, SocketAddr, ToSocketAddrs},
     path::PathBuf,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,18 +26,55 @@ use transport::DirectoryHttpClient;
 
 type DnsAttempt = Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, ()>> + Send>>;
 pub(crate) type DnsResolver = Arc<dyn Fn(String, u16) -> DnsAttempt + Send + Sync>;
+static DNS_LOOKUPS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+const MAX_DNS_LOOKUPS_IN_FLIGHT: usize = 16;
 
 fn system_resolver() -> DnsResolver {
-    Arc::new(|host, port| {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                (host.as_str(), port)
-                    .to_socket_addrs()
-                    .map(|addresses| addresses.take(17).collect())
-                    .map_err(|_| ())
+    detached_resolver(Arc::new(|host, port| {
+        (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.take(17).collect())
+            .map_err(|_| ())
+    }))
+}
+
+fn detached_resolver(
+    lookup: Arc<dyn Fn(String, u16) -> Result<Vec<SocketAddr>, ()> + Send + Sync>,
+) -> DnsResolver {
+    Arc::new(move |host, port| -> DnsAttempt {
+        let mut in_flight = DNS_LOOKUPS_IN_FLIGHT.load(Ordering::Acquire);
+        loop {
+            if in_flight >= MAX_DNS_LOOKUPS_IN_FLIGHT {
+                return Box::pin(async { Err(()) });
+            }
+            match DNS_LOOKUPS_IN_FLIGHT.compare_exchange_weak(
+                in_flight,
+                in_flight + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(current) => in_flight = current,
+            }
+        }
+        let lookup = lookup.clone();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("thalion-mcp-dns".into())
+            .spawn(move || {
+                let result = lookup(host, port);
+                DNS_LOOKUPS_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+                let _ = send.send(result);
             })
-            .await
-            .map_err(|_| ())?
+            .is_ok();
+        if !spawned {
+            DNS_LOOKUPS_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        }
+        Box::pin(async move {
+            if !spawned {
+                return Err(());
+            }
+            receive.await.map_err(|_| ())?
         })
     })
 }
@@ -69,7 +109,7 @@ async fn resolve_public_peer(url: &Url, resolver: &DnsResolver) -> Option<Socket
 pub(crate) struct HttpPeer {
     url: Url,
     resolver: DnsResolver,
-    peer: tokio::sync::OnceCell<Option<SocketAddr>>,
+    peer: tokio::sync::OnceCell<SocketAddr>,
     #[cfg(test)]
     fixture: Option<(bool, Option<Vec<u8>>)>,
 }
@@ -100,33 +140,38 @@ impl HttpPeer {
     }
 
     pub(crate) async fn checked(&self) -> Option<SocketAddr> {
-        *self
-            .peer
-            .get_or_init(|| async {
+        self.peer
+            .get_or_try_init(|| async {
                 #[cfg(test)]
                 if self.fixture.is_some() {
                     let host = self
                         .url
-                        .host_str()?
+                        .host_str()
+                        .ok_or(())?
                         .trim_start_matches('[')
                         .trim_end_matches(']');
-                    let port = self.url.port_or_known_default()?;
+                    let port = self.url.port_or_known_default().ok_or(())?;
                     if let Ok(ip) = host.parse() {
-                        return Some(SocketAddr::new(ip, port));
+                        return Ok(SocketAddr::new(ip, port));
                     }
                     return tokio::time::timeout(
                         Duration::from_secs(5),
                         (self.resolver)(host.into(), port),
                     )
                     .await
-                    .ok()?
-                    .ok()?
+                    .map_err(|_| ())?
+                    .map_err(|_| ())?
                     .first()
-                    .copied();
+                    .copied()
+                    .ok_or(());
                 }
-                resolve_public_peer(&self.url, &self.resolver).await
+                resolve_public_peer(&self.url, &self.resolver)
+                    .await
+                    .ok_or(())
             })
             .await
+            .ok()
+            .copied()
     }
 
     #[cfg(test)]
@@ -187,16 +232,17 @@ pub fn is_public_https_endpoint(raw: &str) -> bool {
         || raw.len() > 2048
         || !raw.starts_with("https://")
         || raw.contains('\\')
-        || raw.contains('@')
         || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control())
     {
         return false;
     }
-    if raw
+    let Some(authority) = raw
         .strip_prefix("https://")
         .and_then(|rest| rest.split(['/', '?', '#']).next())
-        .is_none_or(str::is_empty)
-    {
+    else {
+        return false;
+    };
+    if authority.is_empty() || authority.contains('@') {
         return false;
     }
     let Ok(url) = Url::parse(raw) else {
@@ -300,6 +346,17 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn dns_override_host(url: &Url) -> Option<&str> {
+    let host = url.host_str()?;
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse::<IpAddr>()
+        .is_ok();
+    (!literal).then_some(host)
+}
+
 fn safe_builder() -> ClientBuilder {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -344,9 +401,10 @@ pub(crate) fn create_pool(
                     }
                     None => None,
                 };
-                let builder = safe_builder()
-                    .https_only(true)
-                    .resolve(url.host_str()?, pinned);
+                let mut builder = safe_builder().https_only(true);
+                if let Some(host) = dns_override_host(&url) {
+                    builder = builder.resolve(host, pinned);
+                }
                 #[cfg(test)]
                 let builder = if let Some((https, root)) = &peer.fixture {
                     let builder = builder.https_only(*https);

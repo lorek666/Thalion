@@ -120,6 +120,7 @@ fn accepts_only_public_https_literals_and_well_formed_public_names() {
         "https://93.184.216.34/mcp",
         "https://192.0.1.1/mcp",
         "https://[2606:4700:4700::1111]/mcp",
+        "https://[::ffff:93.184.216.34]/mcp",
     ] {
         assert!(
             endpoint(value).is_some(),
@@ -143,6 +144,8 @@ fn accepts_only_public_https_literals_and_well_formed_public_names() {
         "https://foo..example.com/mcp",
         "https://foo-.example.com/mcp",
         "https://-foo.example.com/mcp",
+        "https://example.com./mcp",
+        "https://example.com../mcp",
         "https://127.0.0.1/mcp",
         "https://0.0.0.0/mcp",
         "https://10.0.0.1/mcp",
@@ -175,6 +178,29 @@ fn accepts_only_public_https_literals_and_well_formed_public_names() {
             "unexpected public endpoint: {value}"
         );
     }
+}
+
+#[test]
+fn path_at_sign_is_allowed_while_userinfo_is_rejected() {
+    assert!(endpoint("https://mcp.example.com/@org/server").is_some());
+    assert!(endpoint("https://user@mcp.example.com/server").is_none());
+    assert!(endpoint("https://user:pass@mcp.example.com/server").is_none());
+}
+
+#[test]
+fn dns_override_is_registered_for_names_but_not_ip_literals() {
+    assert_eq!(
+        dns_override_host(&Url::parse("https://mcp.example.com/mcp").unwrap()),
+        Some("mcp.example.com")
+    );
+    assert_eq!(
+        dns_override_host(&Url::parse("https://93.184.216.34/mcp").unwrap()),
+        None
+    );
+    assert_eq!(
+        dns_override_host(&Url::parse("https://[2606:4700:4700::1111]/mcp").unwrap()),
+        None
+    );
 }
 
 #[tokio::test]
@@ -241,6 +267,71 @@ async fn dns_answer_policy_rejects_private_mixed_empty_oversized_and_mismatched_
         Some(public)
     );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn http_peer_retries_after_a_transient_dns_failure() {
+    let url = Url::parse("https://mcp.example.com/mcp").unwrap();
+    let calls = Arc::new(AtomicUsize::default());
+    let attempts = calls.clone();
+    let resolver: DnsResolver = Arc::new(move |_, port| {
+        let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if attempt == 0 {
+                Err(())
+            } else {
+                Ok(vec![SocketAddr::from(([93, 184, 216, 34], port))])
+            }
+        })
+    });
+    let peer = HttpPeer::with_resolver(url, resolver);
+
+    assert_eq!(peer.checked().await, None);
+    assert_eq!(
+        peer.checked().await,
+        Some("93.184.216.34:443".parse().unwrap())
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn detached_dns_timeout_does_not_hold_the_callers_runtime_open() {
+    use std::{sync::mpsc, thread, time::Instant};
+
+    let (started, started_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let resolver = detached_resolver(Arc::new(move |_, port| {
+        started.send(()).unwrap();
+        release_rx.lock().unwrap().recv().unwrap();
+        Ok(vec![SocketAddr::from(([93, 184, 216, 34], port))])
+    }));
+    let (finished, finished_rx) = mpsc::channel();
+    let caller = thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_millis(50),
+                resolver("mcp.example.com".into(), 443),
+            )
+            .await
+        });
+        assert!(result.is_err(), "the blocked lookup should time out");
+        let start = Instant::now();
+        runtime.shutdown_timeout(Duration::from_millis(100));
+        finished.send(start.elapsed()).unwrap();
+    });
+
+    started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(
+        finished_rx.recv_timeout(Duration::from_millis(500)).is_ok(),
+        "DNS worker must not keep the caller's runtime alive"
+    );
+    release.send(()).unwrap();
+    caller.join().unwrap();
 }
 
 #[tokio::test]
