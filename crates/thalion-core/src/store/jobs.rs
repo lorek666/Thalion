@@ -14,7 +14,7 @@ const LIMIT: i64 = 2;
 const JOB_QUEUE_BUSY_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Recognized job categories. A row never contains executable text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
     /// Compress a conversation before it reaches the context limit.

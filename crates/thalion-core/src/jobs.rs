@@ -1,7 +1,14 @@
 //! Single-profile Tokio workers with blocking storage owned by a dedicated thread.
 mod actor;
+mod router;
+#[cfg(test)]
+mod router_integration_tests;
+#[cfg(test)]
+mod router_tests;
 #[cfg(test)]
 mod tests;
+
+pub use router::{JobRouter, JobRouterBuilder, JobRouterError};
 
 pub use crate::store::{JobError, JobKind, JobRecord, JobStatus};
 use crate::{
@@ -18,6 +25,44 @@ use std::{
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use ulid::Ulid;
+
+/// One consistent, safe-to-display view of persisted job state.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobSnapshot {
+    /// Safe job fields in persistent insertion order.
+    pub jobs: Vec<JobRecord>,
+    /// Number of currently running jobs.
+    pub running_count: usize,
+    /// Number of jobs waiting for a worker.
+    pub queued_count: usize,
+    /// Number of jobs paused for explicit recovery.
+    pub paused_count: usize,
+}
+
+impl JobSnapshot {
+    /// Build counts from the same records returned to the caller.
+    pub fn from_records(jobs: Vec<JobRecord>) -> Self {
+        let running_count = jobs
+            .iter()
+            .filter(|job| job.status == JobStatus::Running)
+            .count();
+        let queued_count = jobs
+            .iter()
+            .filter(|job| job.status == JobStatus::Queued)
+            .count();
+        let paused_count = jobs
+            .iter()
+            .filter(|job| job.status == JobStatus::Paused)
+            .count();
+        Self {
+            jobs,
+            running_count,
+            queued_count,
+            paused_count,
+        }
+    }
+}
 
 type ActiveCancels = Arc<Mutex<HashMap<Ulid, CancelToken>>>;
 
@@ -171,6 +216,10 @@ impl JobRunner {
     /// Return supported jobs in persistent insertion order.
     pub async fn list(&self) -> Result<Vec<JobRecord>, JobError> {
         self.query(|queue| queue.list()).await
+    }
+    /// Return safe job records and their counts from one storage query.
+    pub async fn snapshot(&self) -> Result<JobSnapshot, JobError> {
+        self.list().await.map(JobSnapshot::from_records)
     }
     /// Return the running jobs projected for conversation compaction.
     pub async fn running(&self) -> Result<Vec<BackgroundTask>, JobError> {
