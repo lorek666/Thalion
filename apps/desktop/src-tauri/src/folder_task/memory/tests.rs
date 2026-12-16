@@ -254,15 +254,24 @@ async fn inbox_toggle_preserves_data_and_obeys_busy_closed_and_location_checks()
 
     let moved = Fixture::new();
     let replacement = moved.folder.path().with_extension("moved");
-    std::fs::rename(moved.folder.path(), &replacement).unwrap();
-    assert_eq!(moved.read().await.unwrap_err(), MemoryCommandError::Changed);
-    assert_eq!(
-        moved
-            .change(MemoryInboxChange::SetAutoExtract { enabled: false })
-            .await,
-        Err(MemoryCommandError::Changed)
-    );
-    std::fs::rename(replacement, moved.folder.path()).unwrap();
+    #[cfg(windows)]
+    {
+        let error = std::fs::rename(moved.folder.path(), &replacement).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(32));
+        assert!(moved.read().await.is_ok());
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(moved.folder.path(), &replacement).unwrap();
+        assert_eq!(moved.read().await.unwrap_err(), MemoryCommandError::Changed);
+        assert_eq!(
+            moved
+                .change(MemoryInboxChange::SetAutoExtract { enabled: false })
+                .await,
+            Err(MemoryCommandError::Changed)
+        );
+        std::fs::rename(replacement, moved.folder.path()).unwrap();
+    }
 }
 
 #[test]
