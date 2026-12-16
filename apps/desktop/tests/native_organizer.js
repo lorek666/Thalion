@@ -46,6 +46,54 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
     get('memory-close').click();
     await wait('memory-close', () => !get('memory-title') && document.activeElement === get('memory-open'));
   }
+  async function checkInboxDrafts() {
+    const candidate = text => all('.memory-inbox-row').find(row => row.querySelector('.chat-text')?.textContent === text);
+    const startEdit = async () => {
+      candidate('Inbox sample A').querySelector('[data-inbox-edit]').click();
+      await wait('inbox-edit-focus', () => get('memory-inbox-content')?.value === 'Inbox sample A' &&
+        document.activeElement === get('memory-inbox-content'));
+      edit('memory-inbox-content', 'Unsaved candidate draft');
+    };
+    await wait('inbox-two-candidates', () => all('.memory-inbox-row').length === 2);
+    await startEdit();
+    for (const enabled of [false, true]) {
+      get('memory-auto-extract').focus();
+      get('memory-auto-extract').click();
+      await wait('inbox-toggle-preserves-draft', () => get('memory-auto-extract')?.disabled === false &&
+        get('memory-auto-extract').checked === enabled &&
+        get('memory-inbox-content')?.value === 'Unsaved candidate draft' &&
+        document.activeElement === get('memory-auto-extract'));
+    }
+    candidate('Inbox sample B').querySelector('[data-inbox-dismiss]').click();
+    await wait('inbox-unrelated-dismiss-preserves-draft', () => all('.memory-inbox-row').length === 1 &&
+      get('memory-inbox-content')?.value === 'Unsaved candidate draft' &&
+      document.activeElement === get('memory-inbox-content'));
+    get('memory-inbox-content').closest('form').querySelector('button[type="button"]').click();
+    await wait('inbox-cancel-edit', () => !get('memory-inbox-content') && document.activeElement === get('memory-title'));
+    await startEdit();
+    document.querySelector('[data-memory-edit]').click();
+    await wait('inbox-saved-edit-exclusive', () => !get('memory-inbox-content') &&
+      get('memory-content')?.value === updatedMemory && document.activeElement === get('memory-content'));
+    get('memory-content').closest('form').querySelector('button[type="button"]').click();
+    await startEdit();
+    document.querySelector('[data-memory-delete]').click();
+    await wait('inbox-delete-exclusive', () => !get('memory-inbox-content') &&
+      document.querySelector('[data-memory-confirm]') &&
+      document.activeElement?.textContent === (zh ? '保留记忆' : 'Keep memory'));
+    document.activeElement.click();
+    await wait('inbox-delete-kept', () => !document.querySelector('[data-memory-confirm]'));
+    await startEdit();
+    edit('memory-inbox-content', 'Inbox edited sample');
+    document.querySelector('[data-inbox-save]').click();
+    await wait('inbox-edited-confirmed', () => all('.memory-inbox-row').length === 0 &&
+      !get('memory-inbox-content') && all('.memory-row').length === 2 &&
+      document.activeElement === get('memory-title'));
+    const confirmed = all('.memory-row').find(row => row.querySelector('.chat-text')?.textContent === 'Inbox edited sample');
+    confirmed.querySelector('[data-memory-delete]').click();
+    await wait('inbox-confirmed-delete', () => !!confirmed.querySelector('[data-memory-confirm]'));
+    confirmed.querySelector('[data-memory-confirm]').click();
+    await wait('inbox-confirmed-removed', () => all('.memory-row').length === 1 && memoryRow()?.textContent === updatedMemory);
+  }
   async function addAndEditMemory() {
     await openMemory();
     if (!get('memory-empty') || get('memory-scope').value !== 'workspace') throw Error();
@@ -79,6 +127,7 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
     await wait('memory-replace-back-ready', () => !get('memory-save').disabled);
     get('memory-save').click();
     await wait('memory-replaced-back', () => memoryRow()?.textContent === updatedMemory && !get('archive-previous'));
+    await checkInboxDrafts();
     await closeMemory();
   }
   async function removeMemory() {
