@@ -10,6 +10,7 @@ mod http;
 mod pool;
 mod received;
 mod restart;
+mod runtime;
 mod stdio;
 mod stdio_cache;
 mod stdio_pool;
@@ -24,6 +25,7 @@ pub use http::{AuthenticatedHttpBinding, HttpDirectoryBinding, is_public_https_e
 pub use pool::{AuthenticatedHttpPool, DirectoryPool};
 pub use received::{DirectoryUpdate, ReceivedDirectory};
 pub use restart::{ProcessAttempt, ProcessRestart, RestartStatus};
+pub use runtime::{McpRuntime, McpRuntimeError};
 pub use stdio::{StdioLaunch, StdioPipes, StdioProcess};
 pub use stdio_pool::{StdioDirectoryPool, StdioDirectoryView};
 pub use stdio_refresh::PublicMcpRefreshJob;
