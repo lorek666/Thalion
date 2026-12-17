@@ -71,20 +71,21 @@ impl Connection {
             Self::Public { pool, .. } => pool.register_https_tool(registry, id, name, schema).await,
             Self::Authenticated(pool) => pool.register_https_tool(registry, name, schema).await,
         };
-        result.map_err(|_| "mcp_registration_failed".into())
+        result.map_err(|error| match error.as_str() {
+            "mcp_unavailable" | "mcp_tool_not_discovered" => error,
+            _ => "mcp_registration_failed".into(),
+        })
     }
 
     async fn disconnect(&mut self, id: &str) -> Result<(), McpRuntimeError> {
         match self {
             Self::Public { pool, reopen } => {
                 let reopen = reopen.clone();
+                let next = reopen().ok_or(McpRuntimeError::Unavailable)?;
                 if !pool.close(id).await {
                     return Err(McpRuntimeError::Unavailable);
                 }
-                *self = Self::Public {
-                    pool: reopen().ok_or(McpRuntimeError::Unavailable)?,
-                    reopen,
-                };
+                *self = Self::Public { pool: next, reopen };
             }
             Self::Authenticated(pool) => pool.disconnect().await.map_err(map_credential_error)?,
         }
@@ -223,6 +224,7 @@ impl McpRuntime {
         let service = self.lookup(id).ok()?;
         let mut closing = self.closing.subscribe();
         tokio::select! {
+            biased;
             _ = closing.wait_for(|closed| *closed) => None,
             labels = async {
                 let service = service.lock().await;
@@ -248,6 +250,7 @@ impl McpRuntime {
         })?;
         let mut closing = self.closing.subscribe();
         tokio::select! {
+            biased;
             _ = closing.wait_for(|closed| *closed) => Err("mcp_unavailable".into()),
             result = async {
                 let service = service.lock().await;
@@ -316,19 +319,23 @@ impl McpRuntime {
                         .map(|(id, service)| (id.clone(), service.clone()))
                         .collect::<Vec<_>>()
                 };
-                let mut clean = true;
-                for (id, service) in services {
-                    let connection = service.lock().await;
-                    if let Some(connection) = connection.as_ref() {
-                        clean &= connection.close(&id).await;
-                    }
-                }
-                if clean {
-                    self.services
-                        .lock()
-                        .map_err(|_| McpRuntimeError::Unavailable)?
-                        .clear();
-                }
+                let results = futures::future::join_all(services.into_iter().map(
+                    |(id, service)| async move {
+                        let mut connection = service.lock().await;
+                        let clean = match connection.as_ref() {
+                            Some(connection) => connection.close(&id).await,
+                            None => true,
+                        };
+                        *connection = None;
+                        clean
+                    },
+                ))
+                .await;
+                let clean = results.into_iter().all(|result| result);
+                self.services
+                    .lock()
+                    .map_err(|_| McpRuntimeError::Unavailable)?
+                    .clear();
                 clean.then_some(()).ok_or(McpRuntimeError::Unavailable)
             })
             .await
@@ -390,17 +397,17 @@ impl McpRuntime {
             .services
             .lock()
             .map_err(|_| McpRuntimeError::Unavailable)?;
-        if *self.closing.borrow() {
-            return Err(McpRuntimeError::Closed);
-        }
-        if !services
+        if services
             .get(id)
             .is_some_and(|current| Arc::ptr_eq(current, &service))
         {
-            return Err(McpRuntimeError::NotFound);
+            services.remove(id);
+            return Ok(());
         }
-        services.remove(id);
-        Ok(())
+        if *self.closing.borrow() {
+            return Ok(());
+        }
+        Err(McpRuntimeError::NotFound)
     }
 }
 

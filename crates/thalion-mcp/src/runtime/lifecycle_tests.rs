@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     num::NonZeroUsize,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex, mpsc},
     time::Duration,
 };
 
@@ -87,6 +87,49 @@ impl McpCredentialStore for TestCredentials {
     }
 
     fn delete(&self, _: &str, _: &str) -> Result<(), McpCredentialError> {
+        Ok(())
+    }
+}
+
+struct BlockingDeleteCredentials {
+    started: mpsc::Sender<()>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+}
+
+struct ReleaseDeleteGateOnDrop(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for ReleaseDeleteGateOnDrop {
+    fn drop(&mut self) {
+        let (released, wake) = &*self.0;
+        if let Ok(mut released) = released.lock() {
+            *released = true;
+            wake.notify_all();
+        }
+    }
+}
+
+impl McpCredentialStore for BlockingDeleteCredentials {
+    fn load(&self, _: &str, _: &str) -> Result<McpSecretToken, McpCredentialError> {
+        McpSecretToken::new("synthetic-mcp-runtime-token-b")
+    }
+
+    fn save(&self, _: &str, _: &str, _: &McpSecretToken) -> Result<(), McpCredentialError> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &str, _: &str) -> Result<(), McpCredentialError> {
+        self.started
+            .send(())
+            .map_err(|_| McpCredentialError::Unavailable)?;
+        let (released, wake) = &*self.gate;
+        let mut released = released
+            .lock()
+            .map_err(|_| McpCredentialError::Unavailable)?;
+        while !*released {
+            released = wake
+                .wait(released)
+                .map_err(|_| McpCredentialError::Unavailable)?;
+        }
         Ok(())
     }
 }
@@ -886,4 +929,200 @@ async fn shutdown_cancels_in_flight_directory_lookup_promptly() {
     assert_eq!(shutdown.unwrap(), Ok(()));
     assert!(lookup.await.unwrap().is_none());
     assert!(runtime.service_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn failed_public_reopen_keeps_the_existing_connection_live() {
+    let server = Arc::new(MockServer::start().await);
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(response)
+        .mount(server.as_ref())
+        .await;
+    let endpoint = format!("{}/mcp", server.uri());
+    let pool = create_pool(
+        vec![(
+            fixture_binding("office"),
+            HttpPeer::fixture(&endpoint, false, None).unwrap(),
+        )],
+        None,
+    )
+    .unwrap();
+    let reopen: Arc<dyn Fn() -> Option<DirectoryPool> + Send + Sync> = Arc::new(|| None);
+    let mut connection = Connection::Public { pool, reopen };
+
+    assert_eq!(
+        connection.directory("office").await.as_deref(),
+        Some([String::from("office__availability")].as_slice())
+    );
+    assert_eq!(
+        connection.disconnect("office").await,
+        Err(McpRuntimeError::Unavailable)
+    );
+    assert_eq!(
+        connection.directory("office").await.as_deref(),
+        Some([String::from("office__availability")].as_slice()),
+        "a failed replacement must not retire the live connection"
+    );
+}
+
+#[tokio::test]
+async fn revoke_reports_success_when_shutdown_starts_after_credentials_are_deleted() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let _release_gate = ReleaseDeleteGateOnDrop(gate.clone());
+    let credentials = Arc::new(BlockingDeleteCredentials {
+        started: started_tx,
+        gate: gate.clone(),
+    });
+    let runtime = Arc::new(McpRuntime::default());
+    insert_authenticated_fixture(
+        &runtime,
+        authenticated_fixture_binding(
+            "office",
+            "https://example.com/mcp".into(),
+            "synthetic-account-a",
+            credentials,
+            temporary.path(),
+        ),
+    );
+
+    let revoke_runtime = runtime.clone();
+    let revoke = tokio::spawn(async move { revoke_runtime.revoke("office").await });
+    tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(2)))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut closing = runtime.closing.subscribe();
+    let shutdown_runtime = runtime.clone();
+    let shutdown = tokio::spawn(async move { shutdown_runtime.shutdown().await });
+    tokio::time::timeout(Duration::from_secs(2), closing.wait_for(|closed| *closed))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (released, wake) = &*gate;
+    *released.lock().unwrap() = true;
+    wake.notify_all();
+
+    assert_eq!(revoke.await.unwrap(), Ok(()));
+    assert_eq!(shutdown.await.unwrap(), Ok(()));
+    assert!(runtime.services.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn shutdown_detaches_connections_when_service_close_fails() {
+    let pool = create_pool(
+        vec![(
+            fixture_binding("other"),
+            HttpPeer::fixture("http://127.0.0.1:1/mcp", false, None).unwrap(),
+        )],
+        None,
+    )
+    .unwrap();
+    let runtime = McpRuntime::default();
+    let service = Arc::new(AsyncMutex::new(Some(Connection::Public {
+        pool,
+        reopen: Arc::new(|| None),
+    })));
+    runtime
+        .services
+        .lock()
+        .unwrap()
+        .insert("office".into(), service.clone());
+
+    assert_eq!(runtime.shutdown().await, Err(McpRuntimeError::Unavailable));
+    assert!(runtime.services.lock().unwrap().is_empty());
+    assert!(service.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn cancelled_shutdown_can_be_retried_to_detach_connections() {
+    let pool = create_pool(
+        vec![(
+            fixture_binding("office"),
+            HttpPeer::fixture("http://127.0.0.1:1/mcp", false, None).unwrap(),
+        )],
+        None,
+    )
+    .unwrap();
+    let runtime = Arc::new(McpRuntime::default());
+    let service = Arc::new(AsyncMutex::new(Some(Connection::Public {
+        pool,
+        reopen: Arc::new(|| None),
+    })));
+    runtime
+        .services
+        .lock()
+        .unwrap()
+        .insert("office".into(), service.clone());
+
+    let guard = service.lock().await;
+    let shutdown_runtime = runtime.clone();
+    let shutdown = tokio::spawn(async move { shutdown_runtime.shutdown().await });
+    let mut closing = runtime.closing.subscribe();
+    tokio::time::timeout(Duration::from_secs(2), closing.wait_for(|closed| *closed))
+        .await
+        .unwrap()
+        .unwrap();
+    shutdown.abort();
+    assert!(shutdown.await.unwrap_err().is_cancelled());
+    drop(guard);
+
+    assert_eq!(runtime.shutdown().await, Ok(()));
+    assert!(runtime.services.lock().unwrap().is_empty());
+    assert!(service.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn register_tool_preserves_only_fixed_pool_error_codes() {
+    let missing_server = Arc::new(MockServer::start().await);
+    let unavailable = fixture_runtime(missing_server, "unavailable");
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        unavailable
+            .register_tool(
+                &mut ToolRegistry::at(home.path()),
+                "unavailable",
+                "availability",
+                json!({"type":"object"}),
+            )
+            .await,
+        Err("mcp_unavailable".into())
+    );
+
+    let server = Arc::new(MockServer::start().await);
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(response)
+        .mount(server.as_ref())
+        .await;
+    let runtime = fixture_runtime(server, "office");
+    assert_eq!(
+        runtime
+            .register_tool(
+                &mut ToolRegistry::at(home.path()),
+                "office",
+                "not-discovered",
+                json!({"type":"object"}),
+            )
+            .await,
+        Err("mcp_tool_not_discovered".into())
+    );
+
+    let mut registry = ToolRegistry::at(home.path());
+    let schema = json!({"type":"object","properties":{},"additionalProperties":false});
+    runtime
+        .register_tool(&mut registry, "office", "availability", schema.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime
+            .register_tool(&mut registry, "office", "availability", schema)
+            .await,
+        Err("mcp_registration_failed".into()),
+        "dynamic registry errors must remain folded into a safe error"
+    );
 }
