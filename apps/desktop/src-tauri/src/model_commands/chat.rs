@@ -50,7 +50,12 @@ impl Document {
         page.1.upgrade().is_some_and(|chat| chat.stop_active())
     }
 
-    pub(crate) fn checkpoint_gc_store(&self) -> Option<Arc<thalion_tools::FileCheckpointStore>> {
+    pub(crate) fn checkpoint_gc_source(
+        &self,
+    ) -> Option<(
+        Arc<thalion_tools::FileCheckpointStore>,
+        Arc<FolderConversation>,
+    )> {
         let chat = {
             let page = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             if page.0.is_cancelled() {
@@ -58,7 +63,8 @@ impl Document {
             }
             page.1.upgrade()
         }?;
-        chat.checkpoint_gc_store()
+        let store = chat.checkpoint_gc_store()?;
+        Some((store, chat))
     }
 }
 
@@ -247,6 +253,53 @@ mod tests {
         assert!(host.stop_active_task());
         assert!(cancel.is_cancelled());
         assert!(!host.stop_active_task());
+    }
+
+    #[test]
+    fn checkpoint_gc_source_remains_bound_to_the_conversation_that_owns_its_store() {
+        let profile = tempfile::tempdir().unwrap();
+        let first_folder = tempfile::tempdir().unwrap();
+        let second_folder = tempfile::tempdir().unwrap();
+        let first = Arc::new(FolderConversation::new(
+            SelectedWorkspace::select(profile.path(), first_folder.path()).unwrap(),
+        ));
+        let second = Arc::new(FolderConversation::new(
+            SelectedWorkspace::select(profile.path(), second_folder.path()).unwrap(),
+        ));
+        let document = Document::default();
+        let first_page = CancelToken::new();
+        assert!(document.bind(&first_page, &first));
+        let (store, protected_source) = document.checkpoint_gc_source().unwrap();
+        drop(store);
+
+        let first_task = "protected-from-first-conversation".to_owned();
+        let second_task = "protected-from-second-conversation".to_owned();
+        first.add_test_undoable_task(first_task.clone());
+        second.add_test_undoable_task(second_task.clone());
+        assert!(
+            protected_source
+                .checkpoint_gc_protected_tasks()
+                .contains(&first_task)
+        );
+        assert!(
+            !protected_source
+                .checkpoint_gc_protected_tasks()
+                .contains(&second_task)
+        );
+        let second_page = CancelToken::new();
+        assert!(document.bind(&second_page, &second));
+
+        let (_, second_source) = document.checkpoint_gc_source().unwrap();
+        assert!(
+            protected_source
+                .checkpoint_gc_protected_tasks()
+                .contains(&first_task)
+        );
+        assert!(
+            second_source
+                .checkpoint_gc_protected_tasks()
+                .contains(&second_task)
+        );
     }
 
     #[tokio::test]

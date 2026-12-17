@@ -1,44 +1,37 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::model_commands::{ModelHost, chat::Document};
 use async_trait::async_trait;
 use serde::Serialize;
 use tauri::State;
-use thalion_core::{
-    jobs::{JobError, JobExecution, JobHandler, JobKind, JobRecord, JobRunOutcome, JobRunner},
-    store::JobStatus,
+use thalion_core::jobs::{
+    JobError, JobExecution, JobHandler, JobKind, JobRunOutcome, JobRunner, JobSnapshot,
 };
 use thalion_tools::CheckpointGcJob;
 use tokio::sync::{Mutex, MutexGuard};
 
 type JobsResult<T> = Result<T, &'static str>;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct BackgroundJobsView {
-    pub jobs: Vec<JobRecord>,
-    pub running_count: usize,
-    pub queued_count: usize,
-    pub paused_count: usize,
-}
+pub(crate) type BackgroundJobsView = JobSnapshot;
 
-impl BackgroundJobsView {
-    fn from_records(jobs: Vec<JobRecord>) -> Self {
-        let count = |status| jobs.iter().filter(|job| job.status == status).count();
-        Self {
-            running_count: count(JobStatus::Running),
-            queued_count: count(JobStatus::Queued),
-            paused_count: count(JobStatus::Paused),
-            jobs,
-        }
-    }
+#[derive(Default)]
+struct JobsHostState {
+    runner: Option<JobRunner>,
 }
 
 #[derive(Clone)]
 pub(crate) struct JobsHost {
     home: PathBuf,
     handler: Arc<dyn JobHandler>,
-    runner: Arc<Mutex<Option<JobRunner>>>,
+    state: Arc<Mutex<JobsHostState>>,
+    closed: Arc<AtomicBool>,
+    shutdown_lock: Arc<Mutex<()>>,
 }
 
 struct SharedHandler(Arc<dyn JobHandler>);
@@ -58,16 +51,16 @@ impl JobHandler for CheckpointHandler {
         if execution.kind() != JobKind::CheckpointGc {
             return JobRunOutcome::Failed;
         }
-        let Some(store) = tokio::task::spawn_blocking({
+        let Some((store, conversation)) = tokio::task::spawn_blocking({
             let document = self.0.clone();
-            move || document.checkpoint_gc_store()
+            move || document.checkpoint_gc_source()
         })
         .await
         .ok()
         .flatten() else {
             return JobRunOutcome::Failed;
         };
-        CheckpointGcJob::new(store, Vec::<String>::new)
+        CheckpointGcJob::new(store, move || conversation.checkpoint_gc_protected_tasks())
             .run(execution)
             .await
     }
@@ -82,40 +75,45 @@ impl JobsHost {
         Self {
             home,
             handler,
-            runner: Arc::new(Mutex::new(None)),
+            state: Arc::new(Mutex::new(JobsHostState::default())),
+            closed: Arc::new(AtomicBool::new(false)),
+            shutdown_lock: Arc::new(Mutex::new(())),
         }
     }
 
-    async fn runner(&self) -> JobsResult<MutexGuard<'_, Option<JobRunner>>> {
-        if !self.home.is_absolute() {
+    async fn runner(&self) -> JobsResult<MutexGuard<'_, JobsHostState>> {
+        if !self.home.is_absolute() || self.closed.load(Ordering::Acquire) {
             return Err("unavailable");
         }
-        let mut slot = self.runner.lock().await;
-        if slot.is_none() {
-            *slot = Some(
+        let mut state = self.state.lock().await;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("unavailable");
+        }
+        if state.runner.is_none() {
+            state.runner = Some(
                 JobRunner::open_at(&self.home, SharedHandler(self.handler.clone()))
                     .map_err(|_| "unavailable")?,
             );
         }
-        Ok(slot)
+        Ok(state)
     }
 
     pub(crate) async fn read(&self) -> JobsResult<BackgroundJobsView> {
-        let records = self
-            .runner()
+        self.runner()
             .await?
+            .runner
             .as_ref()
             .ok_or("unavailable")?
-            .list()
+            .snapshot()
             .await
-            .map_err(job_error)?;
-        Ok(BackgroundJobsView::from_records(records))
+            .map_err(job_error)
     }
 
     pub(crate) async fn resume(&self, id: &str) -> JobsResult<bool> {
         let id = id.parse().map_err(|_| "invalid_id")?;
         self.runner()
             .await?
+            .runner
             .as_ref()
             .ok_or("unavailable")?
             .resume(id)
@@ -127,6 +125,7 @@ impl JobsHost {
         let id = id.parse().map_err(|_| "invalid_id")?;
         self.runner()
             .await?
+            .runner
             .as_ref()
             .ok_or("unavailable")?
             .cancel(id)
@@ -135,21 +134,26 @@ impl JobsHost {
     }
 
     pub(crate) async fn stop_all(&self) -> JobsResult<()> {
-        self.runner()
-            .await?
-            .as_ref()
-            .ok_or("unavailable")?
-            .stop_all()
-            .await
-            .map_err(job_error)
+        if !self.home.is_absolute() || self.closed.load(Ordering::Acquire) {
+            return Err("unavailable");
+        }
+        let state = self.state.lock().await;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("unavailable");
+        }
+        let Some(runner) = state.runner.as_ref() else {
+            return Ok(());
+        };
+        runner.stop_all().await.map_err(job_error)
     }
 
     pub(crate) async fn shutdown(&self) -> JobsResult<()> {
-        let mut slot = self.runner.lock().await;
-        if let Some(runner) = slot.as_mut() {
+        self.closed.store(true, Ordering::Release);
+        let _shutdown = self.shutdown_lock.lock().await;
+        let runner = self.state.lock().await.runner.take();
+        if let Some(mut runner) = runner {
             runner.shutdown().await.map_err(job_error)?;
         }
-        *slot = None;
         Ok(())
     }
 
@@ -161,8 +165,10 @@ impl JobsHost {
     #[cfg(test)]
     pub(crate) async fn enqueue_for_test(&self, kind: JobKind, target: &str) -> JobsResult<String> {
         let target = target.parse().map_err(|_| "invalid_id")?;
-        let mut slot = self.runner().await?;
-        slot.as_mut()
+        let mut state = self.runner().await?;
+        state
+            .runner
+            .as_mut()
             .ok_or("unavailable")?
             .enqueue(kind, target)
             .await

@@ -258,6 +258,17 @@ impl FolderConversation {
         self.workspace.open_checkpoints().ok()
     }
 
+    pub(crate) fn checkpoint_gc_protected_tasks(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut protected = state.undoable.iter().cloned().collect::<Vec<_>>();
+        if let Some(live) = &state.live {
+            protected.push(live.id.clone());
+        }
+        protected.sort();
+        protected.dedup();
+        protected
+    }
+
     #[cfg(test)]
     pub(crate) fn install_test_activity(&self) -> thalion_core::tool::CancelToken {
         let activity = Arc::new(Activity::new(self.workspace.path(), |_| true));
@@ -267,6 +278,15 @@ impl FolderConversation {
             .unwrap_or_else(PoisonError::into_inner)
             .live = Some(activity);
         cancel
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_undoable_task(&self, task: String) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .undoable
+            .insert(task);
     }
 
     pub(crate) fn answer(&self, key: &ReviewKey, approve: bool) -> bool {

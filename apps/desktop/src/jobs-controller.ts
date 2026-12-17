@@ -6,8 +6,8 @@ export type BackgroundJobKind = 'compact' | 'memory_extract' | 'mcp_refresh' | '
 export type BackgroundJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'paused';
 export type BackgroundJob = {id: string; kind: BackgroundJobKind; status: BackgroundJobStatus; progress: number};
 export type BackgroundJobsView = {jobs: BackgroundJob[]; runningCount: number; queuedCount: number; pausedCount: number};
-export type JobsViewState = BackgroundJobsView & {busy: boolean; error: MessageKey | null; notice: MessageKey | null};
-export const initialJobsView: JobsViewState = {jobs: [], runningCount: 0, queuedCount: 0, pausedCount: 0, busy: false, error: null, notice: null};
+export type JobsViewState = BackgroundJobsView & {loaded: boolean; busy: boolean; error: MessageKey | null; notice: MessageKey | null};
+export const initialJobsView: JobsViewState = {jobs: [], runningCount: 0, queuedCount: 0, pausedCount: 0, loaded: false, busy: false, error: null, notice: null};
 const kinds: BackgroundJobKind[] = ['compact', 'memory_extract', 'mcp_refresh', 'checkpoint_gc', 'scheduled'];
 const statuses: BackgroundJobStatus[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'paused'];
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
@@ -42,7 +42,7 @@ export function createJobsController(invoke: ModelInvoke, notify: (view: JobsVie
     try {
       const raw = await invoke('read_background_jobs', {});
       if (!live) return false;
-      update({...parseBackgroundJobsView(raw), error: null});
+      update({...parseBackgroundJobsView(raw), loaded: true, error: null});
       return true;
     } catch (error) {
       if (live) update({error: jobsProblem(error)});
@@ -60,7 +60,13 @@ export function createJobsController(invoke: ModelInvoke, notify: (view: JobsVie
     try {
       const result = await invoke(command, args);
       if (!live) return false;
-      if (!valid(result)) throw Error('missing');
+      if (result === false && (command === 'resume_background_job' || command === 'cancel_background_job')) {
+        const refreshed = await read();
+        if (!live) return false;
+        if (refreshed) update({error: 'errors.jobs.missing', notice: null});
+        return false;
+      }
+      if (!valid(result)) throw Error('invalid response');
       if (!await read() || !live) return false;
       update({notice: success});
       return true;

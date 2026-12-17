@@ -102,6 +102,22 @@ async fn jobs_host_rejects_relative_profiles_and_reads_an_empty_safe_view_lazily
 }
 
 #[tokio::test]
+async fn stop_all_does_not_open_a_runner_when_no_background_runner_exists() {
+    let home = tempdir().unwrap();
+    let (starts, _) = mpsc::unbounded_channel();
+    let host = JobsHost::with_handler(
+        home.path().to_owned(),
+        handler(starts, Arc::new(Semaphore::new(0))),
+    );
+    let before = std::fs::read_dir(home.path()).unwrap().count();
+
+    host.stop_all().await.unwrap();
+
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), before);
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn jobs_host_counts_cancels_and_stops_real_queued_jobs() {
     let home = tempdir().unwrap();
     let (starts, mut started) = mpsc::unbounded_channel();
@@ -226,4 +242,69 @@ async fn shutdown_pauses_jobs_and_only_an_explicit_resume_runs_them_again() {
     terminal(&reopened, &first.id, JobStatus::Succeeded).await;
     assert_eq!(reopened.read().await.unwrap().paused_count, 2);
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_closes_the_host_before_waiting_and_late_reads_cannot_reopen_it() {
+    let home = tempdir().unwrap();
+    let (started, mut started_rx) = mpsc::unbounded_channel();
+    let (cleaning, mut cleaning_rx) = mpsc::unbounded_channel();
+    let cleanup = Arc::new(Semaphore::new(0));
+    let host = JobsHost::with_handler(
+        home.path().to_owned(),
+        Arc::new(ShutdownHandler {
+            started,
+            cleaning,
+            cleanup: cleanup.clone(),
+        }),
+    );
+    let _ = host.read().await.unwrap();
+    host.enqueue_for_test(JobKind::Compact, &thalion_core::tool::new_tool_id())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let closing = {
+        let host = host.clone();
+        tokio::spawn(async move { host.shutdown().await })
+    };
+    tokio::time::timeout(Duration::from_secs(2), cleaning_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(host.read().await, Err("unavailable"));
+    assert_eq!(
+        host.resume("01ARZ3NDEKTSV4RRFFQ69G5FAV").await,
+        Err("unavailable")
+    );
+    cleanup.add_permits(1);
+    closing.await.unwrap().unwrap();
+    assert_eq!(host.read().await, Err("unavailable"));
+}
+
+struct ShutdownHandler {
+    started: mpsc::UnboundedSender<()>,
+    cleaning: mpsc::UnboundedSender<()>,
+    cleanup: Arc<Semaphore>,
+}
+
+#[async_trait]
+impl JobHandler for ShutdownHandler {
+    async fn run(&self, execution: JobExecution) -> JobRunOutcome {
+        let cancel = execution.cancel_token();
+        let _ = self.started.send(());
+        cancel.cancelled().await;
+        let _ = self.cleaning.send(());
+        match self.cleanup.acquire().await {
+            Ok(permit) => {
+                permit.forget();
+                JobRunOutcome::Cancelled
+            }
+            Err(_) => JobRunOutcome::Failed,
+        }
+    }
 }

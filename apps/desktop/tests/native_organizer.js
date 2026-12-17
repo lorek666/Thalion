@@ -14,12 +14,12 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
   const get = id => document.getElementById(id);
   const all = selector => [...document.querySelectorAll(selector)];
   let stage = 'organizer-start';
-  async function wait(name, check) {
+  async function wait(name, check, interval = 35) {
     stage = name;
     const start = Date.now();
     while (!check()) {
       if (Date.now() - start > 10000) throw Error();
-      await new Promise(resolve => setTimeout(resolve, 35));
+      await new Promise(resolve => setTimeout(resolve, interval));
     }
   }
   async function checkpoint(name) {
@@ -45,6 +45,50 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
   async function closeMemory() {
     get('memory-close').click();
     await wait('memory-close', () => !get('memory-title') && document.activeElement === get('memory-open'));
+  }
+  async function checkJobs() {
+    const labels = zh
+      ? {loading: '正在加载任务…', empty: '当前没有后台任务。', refresh: '刷新', stop: '紧急停止'}
+      : {loading: 'Loading jobs…', empty: 'There are no background jobs.', refresh: 'Refresh', stop: 'Emergency stop'};
+    const findButton = (dialog, label) => [...dialog.querySelectorAll('button')]
+      .find(button => button.textContent.trim() === label);
+    const jobsDialog = () => get('jobs-title')?.closest('dialog');
+    let sawLoading = false, emptyBeforeLoading = false;
+    const observer = new MutationObserver(() => {
+      const current = jobsDialog();
+      if (!current?.open) return;
+      if (current.querySelector('[role="status"]')?.textContent === labels.loading) sawLoading = true;
+      if (current.textContent.includes(labels.empty) && !sawLoading) emptyBeforeLoading = true;
+    });
+    observer.observe(document.body, {subtree: true, childList: true, characterData: true});
+    get('jobs-open').click();
+    await wait('organizer-jobs-dialog-open', () => !!jobsDialog()?.open, 1);
+    observer.disconnect();
+    const dialog = jobsDialog();
+    if (!dialog) {
+      throw Error();
+    }
+    if (document.activeElement !== get('jobs-title')) {
+      stage = 'organizer-jobs-heading-focus';
+      throw Error();
+    }
+    if (!sawLoading || emptyBeforeLoading) {
+      stage = 'organizer-jobs-initial-loading';
+      throw Error();
+    }
+    await wait('organizer-jobs-empty-state', () => dialog.isConnected &&
+      dialog.querySelector('[role="status"]')?.textContent === '' && dialog.textContent.includes(labels.empty));
+    const refresh = findButton(dialog, labels.refresh);
+    const emergencyStop = findButton(dialog, labels.stop);
+    if (!refresh || !emergencyStop) throw Error();
+    refresh.click();
+    await wait('organizer-jobs-refresh-focus', () => document.activeElement === get('jobs-title') && !refresh.disabled &&
+      dialog.textContent.includes(labels.empty));
+    emergencyStop.click();
+    await wait('organizer-jobs-emergency-stop-focus', () => document.activeElement === get('jobs-title') && !emergencyStop.disabled &&
+      dialog.textContent.includes(labels.empty));
+    findButton(dialog, zh ? '返回' : 'Back').click();
+    await wait('organizer-jobs-close-focus', () => !get('jobs-title') && document.activeElement === get('jobs-open'));
   }
   async function checkInboxDrafts() {
     const candidate = text => all('.memory-inbox-row').find(row => row.querySelector('.chat-text')?.textContent === text);
@@ -184,7 +228,10 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
       await wait('organizer-diagnostics-return', () => document.activeElement === get('chat-diagnostics'));
     }
     if (!document.querySelector('.boundary')?.textContent.includes('THALION.md')) throw Error();
-    if (verifyMemory) await addAndEditMemory();
+    if (verifyMemory) {
+      await checkJobs();
+      await addAndEditMemory();
+    }
     const examples = all('.chat-examples button');
     if (!diagnostics && examples[0].textContent !== (advice ? 'How do I sort files myself?' : zh ? '按类型整理文件' : 'Sort files by type')) throw Error();
     if (parallelReads) {

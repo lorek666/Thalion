@@ -86,6 +86,19 @@ test('background job controller loads a strict view and serializes concurrent op
   controller.dispose();
 });
 
+test('initial loading is distinct from a successfully loaded empty list', async () => {
+  const gate = deferred();
+  const controller = createJobsController(async () => gate.promise, () => {});
+  assert.equal(controller.state().loaded, false);
+  const loading = controller.load();
+  assert.equal(controller.state().loaded, false);
+  gate.resolve(view());
+  await loading;
+  assert.equal(controller.state().loaded, true);
+  assert.deepEqual(controller.state().jobs, []);
+  controller.dispose();
+});
+
 test('resume, cancel, and emergency stop refresh the list and report localized success', async () => {
   const cases = [
     ['resume', 'resume_background_job', {id: ids[0]}, true, 'settings.jobs.feedback.resumed'],
@@ -118,6 +131,52 @@ test('controller maps host errors to fixed localized keys without echoing detail
   assert.equal(await controller.resume(ids[0]), false);
   assert.equal(controller.state().error, 'errors.jobs.unavailable');
   assert.notEqual(controller.state().error, 'private host path and diagnostic detail');
+  controller.dispose();
+});
+
+test('false resume and cancel responses map to missing and refresh the current list', async () => {
+  for (const [method, command] of [['resume', 'resume_background_job'], ['cancel', 'cancel_background_job']]) {
+    const calls = [];
+    const controller = createJobsController(async name => {
+      calls.push(name);
+      if (name === 'read_background_jobs') return calls.filter(row => row === name).length === 1
+        ? view([job({status: 'paused'})]) : view();
+      if (name === command) return false;
+      throw Error('unexpected command');
+    }, () => {});
+
+    await controller.load();
+    assert.equal(await controller[method](ids[0]), false);
+    assert.deepEqual(calls, ['read_background_jobs', command, 'read_background_jobs']);
+    assert.deepEqual(controller.state().jobs, []);
+    assert.equal(controller.state().error, 'errors.jobs.missing');
+    controller.dispose();
+  }
+});
+
+test('failed refresh after a false operation keeps the unavailable error', async () => {
+  let reads = 0;
+  const controller = createJobsController(async command => {
+    if (command === 'read_background_jobs') {
+      reads += 1;
+      if (reads === 1) return view([job({status: 'paused'})]);
+      throw Error('snapshot unavailable');
+    }
+    return false;
+  }, () => {});
+  await controller.load();
+  assert.equal(await controller.cancel(ids[0]), false);
+  assert.equal(controller.state().error, 'errors.jobs.unavailable');
+  assert.deepEqual(controller.state().jobs, [job({status: 'paused'})]);
+  controller.dispose();
+});
+
+test('malformed operation responses remain unavailable and do not masquerade as missing', async () => {
+  const controller = createJobsController(async command => command === 'read_background_jobs'
+    ? view([job({status: 'paused'})]) : {bogus: 1}, () => {});
+  await controller.load();
+  assert.equal(await controller.resume(ids[0]), false);
+  assert.equal(controller.state().error, 'errors.jobs.unavailable');
   controller.dispose();
 });
 
@@ -166,6 +225,8 @@ test('jobs dialog uses synchronous layout focus and exposes recovery and emergen
   assert.doesNotMatch(panel, /requestAnimationFrame/u);
   assert.match(panel, /showModal/u);
   assert.match(panel, /opener\?\.isConnected\)opener\.focus\(\)/u);
+  assert.match(panel, /operationFocusPending/u);
+  assert.match(panel, /if \(view\.busy \|\| !operationFocusPending\.current\)[\s\S]*?heading\.current\?\.focus\(\)/u);
   assert.match(panel, /emergencyStop/u);
   assert.match(panel, /settings\.jobs\.paused/u);
 });
