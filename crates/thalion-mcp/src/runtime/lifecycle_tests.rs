@@ -969,6 +969,7 @@ async fn failed_public_reopen_keeps_the_existing_connection_live() {
 #[tokio::test]
 async fn revoke_reports_success_when_shutdown_starts_after_credentials_are_deleted() {
     let temporary = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(temporary.path()).unwrap();
     let (started_tx, started_rx) = mpsc::channel();
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let _release_gate = ReleaseDeleteGateOnDrop(gate.clone());
@@ -984,7 +985,7 @@ async fn revoke_reports_success_when_shutdown_starts_after_credentials_are_delet
             "https://example.com/mcp".into(),
             "synthetic-account-a",
             credentials,
-            temporary.path(),
+            &home,
         ),
     );
 
