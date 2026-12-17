@@ -262,13 +262,15 @@ impl DirectoryWorker {
                     Builder::new_current_thread().enable_all().build().map_or(
                         (false, false),
                         |runtime| {
-                            runtime.block_on(Self::run(
+                            let result = runtime.block_on(Self::run(
                                 &binding,
                                 open,
                                 &worker_snapshot,
                                 work,
                                 &persist,
-                            ))
+                            ));
+                            runtime.shutdown_timeout(Duration::from_millis(100));
+                            result
                         },
                     )
                 });

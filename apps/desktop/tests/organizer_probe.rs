@@ -179,6 +179,21 @@ fn verify_parallel_reads(folder: &Path) -> std::io::Result<bool> {
 }
 
 pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<(), String> {
+    if matches!(phase, "organizer-en" | "organizer-zh") {
+        let profile = folder.parent().ok_or("inbox-profile")?.join("profile");
+        let mut store = thalion_core::store::ExplicitMemory::open_at(&profile, folder)
+            .map_err(|_| "inbox-store")?;
+        for text in ["Inbox sample A", "Inbox sample B"] {
+            store
+                .save_inbox_candidate(
+                    thalion_core::store::MemoryScope::Workspace,
+                    text,
+                    std::time::SystemTime::now().into(),
+                )
+                .map_err(|_| "inbox-seed")?
+                .ok_or("inbox-duplicate")?;
+        }
+    }
     let project = folder.join("THALION.md");
     let reference = project_reference();
     if phase == "organizer-advice" || phase.starts_with("organizer-diagnostics-") {

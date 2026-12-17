@@ -27,7 +27,7 @@ test('both desktop catalogs have matching complete sets',()=>{
   const mcpKeys = Object.keys(en).filter(key => /^(settings|errors)\.mcp\./u.test(key));
   assert.equal(Object.keys(en).length - modelKeys.length - folderKeys.length - chatKeys.length - usageKeys.length - memoryKeys.length - mcpKeys.length - diagnosticsKeys.length,19);
   assert.equal(diagnosticsKeys.length,14);
-  assert.equal(memoryKeys.length,30);
+  assert.equal(memoryKeys.length,40);
   assert.match(en['settings.memory.archivePrevious'],/archive/i);
   assert.match(zh['settings.memory.archivePrevious'],/归档/u);
   assert.match(en['settings.memory.replace'],/Replace/u);

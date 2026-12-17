@@ -1,4 +1,5 @@
 use super::*;
+use crate::http::HttpPeer;
 use crate::{
     AuthenticatedHttpBinding, McpCredentialError, keyring_service_name, mcp_account_partition,
 };
@@ -9,24 +10,16 @@ use thalion_core::store::McpPrivateDirectoryCache;
 pub struct AuthenticatedHttpPool {
     binding: AuthenticatedHttpBinding,
     pool: Arc<DirectoryPool>,
-    https_only: bool,
-    root_certificate: Option<Vec<u8>>,
+    peer: Arc<HttpPeer>,
 }
 
 impl AuthenticatedHttpPool {
     pub(crate) fn new(binding: AuthenticatedHttpBinding) -> Option<Self> {
-        Self::build(binding, true)
+        let peer = HttpPeer::new(&binding.endpoint)?;
+        Self::build(binding, peer)
     }
 
-    fn build(binding: AuthenticatedHttpBinding, https_only: bool) -> Option<Self> {
-        Self::build_with_root(binding, https_only, None)
-    }
-
-    fn build_with_root(
-        binding: AuthenticatedHttpBinding,
-        https_only: bool,
-        root: Option<Vec<u8>>,
-    ) -> Option<Self> {
+    fn build(binding: AuthenticatedHttpBinding, peer: Arc<HttpPeer>) -> Option<Self> {
         keyring_service_name(&binding.directory.local_id).ok()?;
         if mcp_account_partition(&binding.account).ok()?.as_str() != binding.account_partition {
             return None;
@@ -38,20 +31,9 @@ impl AuthenticatedHttpPool {
         {
             return None;
         }
-        let endpoint = if https_only {
-            crate::http::endpoint(&binding.endpoint)?
-        } else {
-            let endpoint = reqwest::Url::parse(&binding.endpoint).ok()?;
-            if endpoint.scheme() != "http" || !endpoint.has_host() {
-                return None;
-            }
-            endpoint
-        };
-        let mut pool = crate::http::create_pool_with_root(
-            vec![(binding.directory.clone(), endpoint)],
-            https_only,
+        let mut pool = crate::http::create_pool(
+            vec![(binding.directory.clone(), peer.clone())],
             Some((binding.credentials.clone(), binding.account.clone())),
-            root.clone(),
         )?;
         let cache_binding = binding.clone();
         pool.persist = Some(Arc::new(move |policy, labels| {
@@ -83,14 +65,14 @@ impl AuthenticatedHttpPool {
         Some(Self {
             binding,
             pool: Arc::new(pool),
-            https_only,
-            root_certificate: root,
+            peer,
         })
     }
 
     /// Return a private cold snapshot while the worker refreshes it for later reads.
     /// Missing credentials and a failed or retired connection never return a snapshot.
     pub async fn directory(&self) -> Option<Arc<[String]>> {
+        self.peer.checked().await?;
         let service = &self.binding.directory.local_id;
         let live = self.pool.slots.get(service)?.worker.get();
         let read_cache = match live {
@@ -146,12 +128,14 @@ impl AuthenticatedHttpPool {
 
     #[cfg(test)]
     fn fixture(binding: AuthenticatedHttpBinding) -> Option<Self> {
-        Self::build(binding, false)
+        let peer = HttpPeer::fixture(&binding.endpoint, false, None)?;
+        Self::build(binding, peer)
     }
 
     #[cfg(test)]
     fn fixture_https(binding: AuthenticatedHttpBinding, root: Vec<u8>) -> Option<Self> {
-        Self::build_with_root(binding, true, Some(root))
+        let peer = HttpPeer::fixture(&binding.endpoint, true, Some(root))?;
+        Self::build(binding, peer)
     }
 
     /// Register a live, locally discovered tool; normal PermissionService approvals apply.
@@ -183,8 +167,8 @@ impl AuthenticatedHttpPool {
         let mut binding = self.binding.clone();
         binding.account = account;
         binding.account_partition = partition;
-        let next = Self::build_with_root(binding, self.https_only, self.root_certificate.clone())
-            .ok_or(McpCredentialError::InvalidBinding)?;
+        let next =
+            Self::build(binding, self.peer.fresh()).ok_or(McpCredentialError::InvalidBinding)?;
         self.retire(false).await?;
         *self = next;
         Ok(())

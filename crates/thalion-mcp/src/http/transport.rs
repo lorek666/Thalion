@@ -1,4 +1,4 @@
-use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc};
 
 use futures::{StreamExt, stream::BoxStream};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
@@ -35,6 +35,7 @@ pub(super) struct DirectoryHttpClient {
     bytes: NonZeroUsize,
     credential: Option<McpSecretToken>,
     snapshot: tokio::sync::watch::Sender<DirectorySnapshot>,
+    pinned_peer: Option<SocketAddr>,
 }
 
 impl DirectoryHttpClient {
@@ -44,6 +45,7 @@ impl DirectoryHttpClient {
         bytes: NonZeroUsize,
         credential: Option<McpSecretToken>,
         snapshot: tokio::sync::watch::Sender<DirectorySnapshot>,
+        pinned_peer: Option<SocketAddr>,
     ) -> Self {
         Self {
             client,
@@ -51,7 +53,22 @@ impl DirectoryHttpClient {
             bytes,
             credential,
             snapshot,
+            pinned_peer,
         }
+    }
+
+    fn validate_response(&self, response: &Response) -> Result<(), Failure> {
+        if response.url() != &self.endpoint
+            || self
+                .pinned_peer
+                .is_some_and(|peer| response.remote_addr() != Some(peer))
+        {
+            DirectorySnapshot::invalidate(&self.snapshot);
+            return Err(Failure::UnexpectedServerResponse(
+                "response outside directory policy".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn http_failure(&self, status: StatusCode, has_session: bool) -> Failure {
@@ -144,6 +161,7 @@ impl StreamableHttpClient for DirectoryHttpClient {
             .send()
             .await
             .map_err(|error| Failure::Client(error.without_url()))?;
+        self.validate_response(&response)?;
         let status = response.status();
         if status == StatusCode::ACCEPTED || status == StatusCode::NO_CONTENT {
             return Ok(StreamableHttpPostResponse::Accepted);
@@ -204,7 +222,7 @@ impl StreamableHttpClient for DirectoryHttpClient {
         authorization: Option<String>,
         headers: Headers,
     ) -> Result<(), Failure> {
-        let status = self
+        let response = self
             .request(
                 Method::DELETE,
                 &uri,
@@ -214,8 +232,9 @@ impl StreamableHttpClient for DirectoryHttpClient {
             )?
             .send()
             .await
-            .map_err(|error| Failure::Client(error.without_url()))?
-            .status();
+            .map_err(|error| Failure::Client(error.without_url()))?;
+        self.validate_response(&response)?;
+        let status = response.status();
         match status {
             StatusCode::METHOD_NOT_ALLOWED => Err(Failure::ServerDoesNotSupportDeleteSession),
             status if status.is_success() => Ok(()),
@@ -247,6 +266,7 @@ impl StreamableHttpClient for DirectoryHttpClient {
             .send()
             .await
             .map_err(|error| Failure::Client(error.without_url()))?;
+        self.validate_response(&response)?;
         match response.status() {
             StatusCode::METHOD_NOT_ALLOWED => Err(Failure::ServerDoesNotSupportSse),
             status if !status.is_success() => Err(self.http_failure(status, true)),
