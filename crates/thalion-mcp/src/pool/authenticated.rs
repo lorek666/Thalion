@@ -127,7 +127,7 @@ impl AuthenticatedHttpPool {
     }
 
     #[cfg(test)]
-    fn fixture(binding: AuthenticatedHttpBinding) -> Option<Self> {
+    pub(crate) fn fixture(binding: AuthenticatedHttpBinding) -> Option<Self> {
         let peer = HttpPeer::fixture(&binding.endpoint, false, None)?;
         Self::build(binding, peer)
     }
@@ -177,6 +177,22 @@ impl AuthenticatedHttpPool {
     /// Close the connection, erase its private cache, and delete this account's credential.
     pub async fn sign_out(&mut self) -> Result<(), McpCredentialError> {
         self.retire(true).await
+    }
+
+    /// Close the connection and rebuild its lazy handle without clearing account data.
+    pub(crate) async fn disconnect(&mut self) -> Result<(), McpCredentialError> {
+        let next = Self::build(self.binding.clone(), self.peer.fresh())
+            .ok_or(McpCredentialError::InvalidBinding)?;
+        if !self.close().await {
+            return Err(McpCredentialError::Unavailable);
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// Close the active transport while preserving credentials and cached labels.
+    pub(crate) async fn close(&self) -> bool {
+        self.pool.close(&self.binding.directory.local_id).await
     }
 
     async fn retire(&self, delete: bool) -> Result<(), McpCredentialError> {
