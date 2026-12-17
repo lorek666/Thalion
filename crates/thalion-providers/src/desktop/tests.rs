@@ -29,10 +29,10 @@ async fn shared_provider_forwards_all_protocol_behavior_and_owns_its_adapter() {
         let vault = MemoryVault::default();
         let mut profile = ConnectionProfile::new(preset, None, "shared-test-account").unwrap();
         profile.base = reqwest::Url::parse(&server.uri()).unwrap();
-        vault.keys.borrow_mut().insert(
-            profile.slot.clone(),
-            SecretKey::new("sk-test-key"),
-        );
+        vault
+            .keys
+            .borrow_mut()
+            .insert(profile.slot.clone(), SecretKey::new("sk-test-key"));
 
         let model_body = match preset {
             "anthropic" => serde_json::json!({"data":[{"id":"demo"}],"has_more":false}),
