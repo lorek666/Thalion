@@ -20,6 +20,112 @@ use wiremock::{
     matchers::{method, path},
 };
 
+#[tokio::test]
+async fn unsafe_dns_never_prefetches_credentials_even_with_a_private_cold_cache_or_account_switch()
+{
+    use crate::http::{DnsResolver, HttpPeer};
+    use std::{
+        net::{IpAddr, SocketAddr, TcpListener},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct LoadCounter(AtomicUsize);
+    impl McpCredentialStore for LoadCounter {
+        fn load(&self, _: &str, _: &str) -> Result<McpSecretToken, McpCredentialError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            McpSecretToken::new("synthetic-mcp-token-value")
+        }
+        fn save(&self, _: &str, _: &str, _: &McpSecretToken) -> Result<(), McpCredentialError> {
+            Ok(())
+        }
+        fn delete(&self, _: &str, _: &str) -> Result<(), McpCredentialError> {
+            Ok(())
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let url = reqwest::Url::parse(&format!("https://mcp.example.com:{port}/mcp")).unwrap();
+    let private: Vec<IpAddr> = [
+        "127.0.0.1",
+        "::1",
+        "10.0.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "fc00::1",
+        "::ffff:127.0.0.1",
+    ]
+    .into_iter()
+    .map(|ip| ip.parse().unwrap())
+    .collect();
+    let mut answers: Vec<Result<Vec<SocketAddr>, ()>> = private
+        .into_iter()
+        .map(|ip| Ok(vec![SocketAddr::new(ip, port)]))
+        .collect();
+    answers.extend([
+        Ok(vec![
+            SocketAddr::new("93.184.216.34".parse().unwrap(), port),
+            SocketAddr::new("10.0.0.5".parse().unwrap(), port),
+        ]),
+        Ok(Vec::new()),
+        Err(()),
+        Ok(vec![
+            SocketAddr::new("93.184.216.34".parse().unwrap(), port);
+            17
+        ]),
+        Ok(vec!["93.184.216.34:0".parse().unwrap()]),
+    ]);
+    for answer in answers {
+        let temporary = tempdir().unwrap();
+        let home = std::fs::canonicalize(temporary.path()).unwrap();
+        let account = "account-a";
+        let partition = mcp_account_partition(account).unwrap();
+        let labels = vec!["office__availability".to_owned()];
+        McpPrivateDirectoryCache::open_at(&home)
+            .unwrap()
+            .save("office", &partition, "1", &labels, &labels)
+            .unwrap();
+        let credentials = Arc::new(LoadCounter::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let resolver: DnsResolver = Arc::new(move |_, _| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            let answer = answer.clone();
+            Box::pin(async move { answer })
+        });
+        let bound = binding(
+            url.as_str().into(),
+            account,
+            &partition,
+            credentials.clone(),
+            Some(home),
+        );
+        // The public constructor validates the same endpoint; inject only DNS,
+        // keeping the complete production address and credential policy.
+        assert!(DirectoryPool::authenticated_https(bound.clone()).is_some());
+        let mut pool =
+            AuthenticatedHttpPool::build(bound, HttpPeer::with_resolver(url.clone(), resolver))
+                .unwrap();
+        assert!(pool.directory().await.is_none());
+        assert_eq!(credentials.0.load(Ordering::Relaxed), 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        pool.switch_account(
+            "account-b".into(),
+            mcp_account_partition("account-b").unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(pool.directory().await.is_none());
+        assert_eq!(credentials.0.load(Ordering::Relaxed), 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 struct PythonFixture(std::process::Child);
 
 const TEST_CA_DER: &[u8] = include_bytes!("../../../tests/fixtures/mcp-test-ca.der");
@@ -357,7 +463,7 @@ fn binding(
     endpoint: String,
     account: &str,
     partition: &str,
-    credentials: Arc<Credentials>,
+    credentials: Arc<dyn McpCredentialStore>,
     home: Option<std::path::PathBuf>,
 ) -> AuthenticatedHttpBinding {
     AuthenticatedHttpBinding {
@@ -718,31 +824,40 @@ async fn private_cold_read_returns_before_refresh_and_never_crosses_account_part
 // Hold the selected loopback request until the test observes the preceding
 // state. POST responses use Connection: close so the listener GET has its own
 // stream regardless of connection reuse or the time spent opening SQLite.
-async fn gated_fixture(server: &MockServer, initial: u8) -> (String, watch::Sender<bool>) {
+async fn gated_fixture(
+    server: &MockServer,
+    initial: u8,
+) -> (String, watch::Sender<bool>, Arc<tokio::sync::Notify>) {
     use tokio::net::{TcpListener, TcpStream};
 
     let upstream = server.uri().strip_prefix("http://").unwrap().to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (release, gate) = watch::channel(false);
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let task_reached = reached.clone();
     tokio::spawn(async move {
         while let Ok((mut client, _)) = listener.accept().await {
             let upstream = upstream.clone();
             let mut gate = gate.clone();
+            let reached = task_reached.clone();
             tokio::spawn(async move {
                 let mut first = [0];
                 if client.peek(&mut first).await.ok() != Some(1) {
                     return;
                 }
-                if first[0] == initial && gate.wait_for(|released| *released).await.is_err() {
-                    return;
+                if first[0] == initial {
+                    reached.notify_one();
+                    if gate.wait_for(|released| *released).await.is_err() {
+                        return;
+                    }
                 }
                 let mut mock = TcpStream::connect(upstream).await.unwrap();
                 let _ = tokio::io::copy_bidirectional(&mut client, &mut mock).await;
             });
         }
     });
-    (endpoint, release)
+    (endpoint, release, reached)
 }
 
 #[tokio::test]
@@ -784,7 +899,7 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             .unwrap();
         let cache_dir = tempdir().unwrap();
         let cache_home = std::fs::canonicalize(cache_dir.path()).unwrap();
-        let (endpoint, reject) = gated_fixture(&server, b'G').await;
+        let (endpoint, reject, gate_reached) = gated_fixture(&server, b'G').await;
         let pool = AuthenticatedHttpPool::fixture(binding(
             endpoint,
             "account-a",
@@ -824,6 +939,9 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
             read_partition(&cache_home, "account-a").unwrap(),
             ["office__availability"]
         );
+        tokio::time::timeout(Duration::from_secs(5), gate_reached.notified())
+            .await
+            .expect("listener GET must reach the test gate before rejection");
         reject.send_replace(true);
         assert!(
             tokio::time::timeout(
@@ -1010,10 +1128,13 @@ async fn cold_refresh_rejection_clears_only_the_rejected_partition() {
         let temp = tempdir().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
         let mut binding = cached_binding(&server, &home);
-        let (endpoint, reject) = gated_fixture(&server, b'P').await;
+        let (endpoint, reject, gate_reached) = gated_fixture(&server, b'P').await;
         binding.endpoint = endpoint;
         let pool = AuthenticatedHttpPool::fixture(binding.clone()).unwrap();
         assert_eq!(&*pool.directory().await.unwrap(), &["office__calendar"]);
+        tokio::time::timeout(Duration::from_secs(5), gate_reached.notified())
+            .await
+            .expect("cold refresh must reach the test gate before rejection");
         reject.send_replace(true);
         let mut done = pool.pool.worker("office").unwrap().finished.clone();
         timeout(Duration::from_secs(5), done.wait_for(Option::is_some))
