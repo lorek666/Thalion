@@ -143,6 +143,33 @@ fn router_builder_rejects_empty_and_duplicate_routes_and_orders_kinds() {
 }
 
 #[tokio::test]
+async fn router_debug_lists_kinds_without_exposing_handler_state() {
+    #[derive(Debug)]
+    struct HandlerWithPrivateState(&'static str);
+
+    #[async_trait]
+    impl JobHandler for HandlerWithPrivateState {
+        async fn run(&self, _execution: JobExecution) -> JobRunOutcome {
+            let _ = self.0;
+            JobRunOutcome::Succeeded
+        }
+    }
+
+    let router = JobRouter::builder()
+        .route(
+            JobKind::Compact,
+            HandlerWithPrivateState("private-handler-marker"),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let debug = format!("{router:?}");
+
+    assert!(debug.contains("Compact"));
+    assert!(!debug.contains("private-handler-marker"));
+}
+
+#[tokio::test]
 async fn router_dispatches_by_kind_and_preserves_execution_context() {
     let home = tempdir().unwrap();
     let (receipts, mut received) = mpsc::unbounded_channel();
@@ -289,8 +316,14 @@ async fn router_forwards_cancel_token_to_selected_handler_without_cross_cancelli
         .enqueue(JobKind::CheckpointGc, gc_target)
         .await
         .unwrap();
-    let first = received.recv().await.unwrap();
-    let second = received.recv().await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(2), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(first.id, second.id);
     assert!(
         first
@@ -316,15 +349,9 @@ async fn router_forwards_cancel_token_to_selected_handler_without_cross_cancelli
     let began = std::time::Instant::now();
     assert!(runner.cancel(refresh).await.unwrap());
     assert!(began.elapsed() < Duration::from_secs(1));
+    let rows = wait_for_terminal_rows(&runner, &[gc]).await;
     assert_eq!(
-        runner
-            .list()
-            .await
-            .unwrap()
-            .iter()
-            .find(|job| job.id == gc)
-            .unwrap()
-            .status,
+        rows.iter().find(|job| job.id == gc).unwrap().status,
         JobStatus::Succeeded
     );
     runner.shutdown().await.unwrap();

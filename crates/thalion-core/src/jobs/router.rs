@@ -1,6 +1,6 @@
 //! Stable dispatch for multiple background job kinds.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use async_trait::async_trait;
 
@@ -23,6 +23,15 @@ pub enum JobRouterError {
 #[derive(Clone)]
 pub struct JobRouter {
     routes: BTreeMap<JobKind, Arc<dyn JobHandler>>,
+}
+
+impl fmt::Debug for JobRouter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("JobRouter")
+            .field("registered_kinds", &self.registered_kinds())
+            .finish()
+    }
 }
 
 impl JobRouter {
