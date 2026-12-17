@@ -110,6 +110,130 @@ async fn actual_model_verification_is_not_publication_until_explicit_save() {
     );
 }
 
+#[tokio::test]
+async fn configured_shared_provider_outlives_setup_objects_with_memory_records() {
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let records = MemoryRecords::default();
+    let shared = {
+        let setup = Arc::new(ModelSetup::open_with(home.path(), &records).unwrap());
+        let (mut profile, key) = setup
+            .resolve(
+                "relay",
+                Some(&server.uri().replacen("http:", "https:", 1)),
+                Some("sk-test-key".into()),
+                &records,
+            )
+            .unwrap();
+        let canonical = profile.base.to_string();
+        profile.base = reqwest::Url::parse(&server.uri()).unwrap();
+
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data":[{"id":"demo"}]})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(serde_json::json!({
+                "model":"demo",
+                "messages":[{"role":"user","content":"Reply with OK."}]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                if body["stream"] == true {
+                    ResponseTemplate::new(200).set_body_raw(
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"shared\"}}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"-ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                            "data: [DONE]\n\n"
+                        ),
+                        "text/event-stream",
+                    )
+                } else {
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]
+                    }))
+                }
+            })
+            .with_priority(5)
+            .mount(&server)
+            .await;
+
+        let candidate = PendingChoice {
+            pending: profile
+                .prepare(home.path(), Some(key.expose().into()))
+                .unwrap(),
+            setup,
+            preset: "relay".into(),
+            address: Some(canonical),
+        }
+        .verify()
+        .await
+        .unwrap();
+        let checked = candidate.check("demo", false).await.unwrap();
+        let configured = checked.save_with(&records).unwrap();
+        assert!(records.values.borrow().len() >= 2);
+
+        let provider = configured.shared_provider();
+        let provider_again = configured.shared_provider();
+        assert!(Arc::ptr_eq(&provider, &provider_again));
+        let active_provider = configured.source.verified.connection().shared_provider();
+        assert!(Arc::ptr_eq(&provider, &active_provider));
+        provider
+    };
+
+    let (models, streamed) = tokio::spawn(async move {
+        use futures::StreamExt;
+        use thalion_core::provider::ChatRequest;
+        use thalion_core::session::{Message, Part, Role};
+
+        let models = shared.list_models().await.unwrap();
+        let events = shared
+            .stream(ChatRequest {
+                model: "demo".into(),
+                system: String::new(),
+                messages: vec![Message {
+                    role: Role::User,
+                    parts: vec![Part::Text("background shared provider".into())],
+                    interrupted: false,
+                }],
+                dynamic_environment: String::new(),
+                tools: Vec::new(),
+                max_output: 16,
+                cache_key: None,
+            })
+            .await
+            .unwrap();
+        let mut events = events;
+        let mut text = String::new();
+        while let Some(event) = events.next().await {
+            if let thalion_core::provider::StreamEvent::TextDelta(delta) = event.unwrap() {
+                text.push_str(&delta);
+            }
+        }
+        (models, text)
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(models[0].id, "demo");
+    assert_eq!(streamed, "shared-ok");
+}
+
 #[test]
 fn only_the_confirmed_choice_reopens_and_a_late_writer_cannot_overwrite_it() {
     let directory = tempfile::tempdir().unwrap();

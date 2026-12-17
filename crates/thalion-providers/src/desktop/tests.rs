@@ -2,7 +2,9 @@ use super::*;
 use crate::openai::{CredentialError, KeySource, SecretKey};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use thalion_core::provider::ProviderErrorKind;
+use std::sync::Arc;
+use thalion_core::provider::{CacheInputAccounting, ChatRequest, ProviderErrorKind};
+use thalion_core::session::{Message, Part, Role};
 use wiremock::matchers::{bearer_token, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -11,6 +13,101 @@ fn local_transport_profile(server: &MockServer) -> ConnectionProfile {
     let mut profile = relay(&address, "default");
     profile.base = reqwest::Url::parse(&server.uri()).unwrap();
     profile
+}
+
+#[tokio::test]
+async fn shared_provider_forwards_all_protocol_behavior_and_owns_its_adapter() {
+    use futures::StreamExt;
+
+    for (preset, accounting) in [
+        ("openai", CacheInputAccounting::Unknown),
+        ("anthropic", CacheInputAccounting::Uncached),
+        ("gemini", CacheInputAccounting::Inclusive),
+    ] {
+        let server = MockServer::start().await;
+        let home = tempfile::tempdir().unwrap();
+        let vault = MemoryVault::default();
+        let mut profile = ConnectionProfile::new(preset, None, "shared-test-account").unwrap();
+        profile.base = reqwest::Url::parse(&server.uri()).unwrap();
+        vault.keys.borrow_mut().insert(
+            profile.slot.clone(),
+            SecretKey::new("sk-test-key"),
+        );
+
+        let model_body = match preset {
+            "anthropic" => serde_json::json!({"data":[{"id":"demo"}],"has_more":false}),
+            "gemini" => {
+                serde_json::json!({"models":[{"name":"models/demo","supportedGenerationMethods":["generateContent"]}]})
+            }
+            _ => serde_json::json!({"data":[{"id":"demo"}]}),
+        };
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(model_body))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(501))
+            .mount(&server)
+            .await;
+
+        let connection = profile
+            .prepare_with(home.path(), None, &vault)
+            .unwrap()
+            .verify()
+            .await
+            .unwrap()
+            .activate_with(&vault)
+            .unwrap();
+        let shared = connection.shared_provider();
+        let shared_again = connection.shared_provider();
+        assert!(Arc::ptr_eq(&shared, &shared_again));
+        {
+            let direct = connection.provider();
+            assert_eq!(shared.id(), direct.id());
+            assert_eq!(shared.capabilities("demo"), direct.capabilities("demo"));
+            assert_eq!(shared.cache_input_accounting(), accounting);
+            assert_eq!(
+                shared.cache_input_accounting(),
+                direct.cache_input_accounting()
+            );
+            assert_eq!(shared.list_models().await, direct.list_models().await);
+            assert_eq!(
+                shared.self_check("demo").await,
+                direct.self_check("demo").await
+            );
+
+            let request = ChatRequest {
+                model: "demo".into(),
+                system: String::new(),
+                messages: vec![Message {
+                    role: Role::User,
+                    parts: vec![Part::Text("adapter forwarding".into())],
+                    interrupted: false,
+                }],
+                dynamic_environment: String::new(),
+                tools: Vec::new(),
+                max_output: 8,
+                cache_key: None,
+            };
+            let direct_stream = direct.stream(request.clone()).await;
+            let shared_stream = shared.stream(request).await;
+            let direct_events = match direct_stream {
+                Ok(stream) => Ok(stream.collect::<Vec<_>>().await),
+                Err(error) => Err(error),
+            };
+            let shared_events = match shared_stream {
+                Ok(stream) => Ok(stream.collect::<Vec<_>>().await),
+                Err(error) => Err(error),
+            };
+            assert_eq!(shared_events, direct_events);
+        }
+        drop(connection);
+
+        let models = tokio::spawn(async move { shared.list_models().await.unwrap() })
+            .await
+            .unwrap();
+        assert_eq!(models[0].id, "demo");
+    }
 }
 
 #[tokio::test]
