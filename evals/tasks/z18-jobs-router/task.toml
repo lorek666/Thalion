@@ -1,0 +1,6 @@
+id = "z18-jobs-router"
+category = "conversation"
+prompt = "Verify deterministic multi-kind background job routing and safe restart snapshots."
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

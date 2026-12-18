@@ -66,7 +66,8 @@
     "z14-job-runner",
     "z15-mcp-auth-cache",
     "z16-live-jobs-gc",
-    "z17-memory-extract"
+    "z17-memory-extract",
+    "z18-jobs-router"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",
