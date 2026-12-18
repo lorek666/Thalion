@@ -22,7 +22,7 @@ def _scan(path: Path, forbidden):
 
 
 def _read_db(database: Path):
-    uri = database.resolve(strict=True).as_uri() + "?mode=ro"
+    uri = database.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         return db.execute(

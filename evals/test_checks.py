@@ -566,6 +566,7 @@ class CheckScripts(unittest.TestCase):
         jobs_home.mkdir()
         database = jobs_home / "thalion.db"
         with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower(), "wal")
             db.execute("CREATE TABLE jobs (id TEXT, kind TEXT, status TEXT, progress REAL, payload_json TEXT, result_json TEXT, error TEXT)")
             for job_id, kind, status in rows:
                 target = "01JGF4M2V0" + "K" * 16
