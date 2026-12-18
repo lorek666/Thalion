@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "manage-background-jobs"
+description = "Manage background job state in the local main webview."
+commands.allow = ["read_background_jobs", "resume_background_job", "cancel_background_job", "emergency_stop_jobs"]
