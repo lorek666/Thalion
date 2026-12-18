@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::JobOutcome;
+use crate::store::{JobOutcome, JobQueueLock};
 use futures::FutureExt;
 use std::{collections::HashMap, panic::AssertUnwindSafe, path::PathBuf};
 
@@ -38,7 +38,7 @@ impl Drop for WorkerCompletion {
 
 pub(super) struct Start {
     pub home: PathBuf,
-    pub owner: std::fs::File,
+    pub owner: JobQueueLock,
     pub runtime: tokio::runtime::Handle,
     pub handler: Arc<dyn JobHandler>,
     pub commands: mpsc::UnboundedSender<Command>,
