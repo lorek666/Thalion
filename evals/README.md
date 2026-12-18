@@ -99,6 +99,8 @@ M3 记忆用例 `z07-confirmed-memory` 在临时 SQLite 中保存与编辑一条
 
 `z17-memory-extract` 用真实 `MemoryExtractInput`、`MemoryExtractJob` 和 `JobRunner` 投影混合会话，只把安全用户文字与任务摘要送给无工具 Provider。模型产出的安全候选进入 `.inbox`，敏感候选被拒绝；判定器只读核对请求、运行库与确认前 SQLite 快照，验证未确认候选不召回、确认后进入 FTS、忽略后删除、关闭开关保留既有候选、已排队的工作在开关关闭后不再请求模型，以及取消流在 1 秒内结束且没有写入。
 
+`z18-jobs-router` 用真实 `JobRouter`、`JobRunner` 和 SQLite 检查多类型路由、并发上限、Compact 优先、取消与退出暂停，以及只含安全字段的 `JobSnapshot`。
+
 ## 手动运行真实模型行为评测
 
 离线用例通过后，可在已配置系统钥匙串的测试账户上单独运行。该命令会把合成任务和工具结果发给所选服务商，可能产生费用。每个用例最多 8 个前台步骤，限时 90 秒。不要在参数中填入密钥。
