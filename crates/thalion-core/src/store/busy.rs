@@ -10,6 +10,16 @@ pub(super) fn install(conn: &mut Connection, timeout: Duration) -> rusqlite::Res
     )))
 }
 
+#[cfg(test)]
+pub(super) fn install_with(
+    conn: &mut Connection,
+    timeout: Duration,
+    now: impl FnMut() -> Instant + Send + 'static,
+    sleep: impl FnMut(Duration) + Send + 'static,
+) -> rusqlite::Result<()> {
+    conn.busy_handler(Some(retry_with_budget(timeout, now, sleep)))
+}
+
 fn retry_with_budget(
     timeout: Duration,
     mut now: impl FnMut() -> Instant + Send + 'static,

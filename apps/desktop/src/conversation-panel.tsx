@@ -8,6 +8,7 @@ import type {UiLocale} from './i18n/LanguagePreferencePort.ts';
 import type {MessageKey} from './locale-display.ts';
 import {MemoryButton} from './memory-panel.tsx';
 import {McpStoreButton} from './mcp-store-panel.tsx';
+import {JobsButton} from './jobs-panel.tsx';
 import {Decision,Moves,TaskReport,UsageReport} from './task-report.tsx';
 import {UsageButton} from './usage-panel.tsx';
 
@@ -82,6 +83,7 @@ export function ConversationPanel({locale,session,folder,leaving,leaveError,back
       <UsageButton locale={locale} disabled={busy || confirmLeave}/>
       <MemoryButton locale={locale} session={session} folderId={folder.id} disabled={busy || confirmLeave}/>
       <McpStoreButton locale={locale} disabled={busy || confirmLeave}/>
+      <JobsButton locale={locale} disabled={leaving || confirmLeave}/>
       <button id="chat-diagnostics" type="button" className="secondary" disabled={busy || confirmLeave} ref={diagnosticsButton}
         onClick={() => setShowDiagnostics(true)}>{text('settings.diagnostics.title')}</button>
       {leaveError && <button type="button" className="secondary" disabled={busy} onClick={settings}>{text('onboarding.chat.reconfigure')}</button>}

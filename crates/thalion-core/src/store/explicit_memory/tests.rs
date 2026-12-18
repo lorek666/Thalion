@@ -857,37 +857,96 @@ fn inbox_rejects_sensitive_edits_and_has_a_separate_per_scope_limit() {
     );
 }
 
+struct BusyWaitRelease {
+    release: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl BusyWaitRelease {
+    fn release(&mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
+impl Drop for BusyWaitRelease {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn install_virtual_busy_wait(
+    store: &mut ExplicitMemory,
+) -> (std::sync::mpsc::Receiver<()>, BusyWaitRelease) {
+    let base = std::time::Instant::now();
+    let elapsed = std::sync::Arc::new(std::sync::Mutex::new(std::time::Duration::ZERO));
+    let clock = elapsed.clone();
+    let sleeper = elapsed;
+    let (busy_tx, busy_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let mut announced = false;
+    super::super::busy::install_with(
+        &mut store.conn,
+        MEMORY_BUSY_TIMEOUT,
+        move || base + *clock.lock().unwrap(),
+        move |delay| {
+            let virtual_elapsed = {
+                let mut elapsed = sleeper.lock().unwrap();
+                *elapsed += delay;
+                *elapsed
+            };
+            if !announced && virtual_elapsed >= std::time::Duration::from_millis(40) {
+                announced = true;
+                busy_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("test releases the busy worker within five seconds");
+            } else if announced {
+                std::thread::yield_now();
+            }
+        },
+    )
+    .unwrap();
+    (
+        busy_rx,
+        BusyWaitRelease {
+            release: Some(release_tx),
+        },
+    )
+}
+
 #[test]
 fn inbox_save_waits_for_a_short_concurrent_profile_write() {
     let fixture = Fixture::new();
-    let mut blocker = fixture.open(&fixture.first);
-    let transaction = blocker
-        .conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let mut contender = fixture.open(&fixture.first);
+    let (busy_rx, mut release) = install_virtual_busy_wait(&mut contender);
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let home = fixture.profile.clone();
-    let workspace = fixture.first.clone();
     let worker = std::thread::spawn(move || {
-        let mut store = ExplicitMemory::open_at(&home, &workspace).unwrap();
-        ready_tx.send(()).unwrap();
+        start_rx.recv().unwrap();
         done_tx
-            .send(store.save_inbox_candidate(
+            .send(contender.save_inbox_candidate(
                 MemoryScope::Workspace,
                 "Survives a short profile write lock",
                 OffsetDateTime::UNIX_EPOCH,
             ))
             .unwrap();
     });
-    ready_rx
-        .recv_timeout(std::time::Duration::from_secs(2))
+    let mut blocker = fixture.open(&fixture.first);
+    let transaction = blocker
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
+    start_tx.send(()).unwrap();
+    busy_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("worker must hit SQLITE_BUSY and complete four virtual 10ms waits");
     assert!(matches!(
-        done_rx.recv_timeout(std::time::Duration::from_millis(40)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        done_rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
     ));
     transaction.commit().unwrap();
+    release.release();
     assert!(
         done_rx
             .recv_timeout(std::time::Duration::from_secs(2))
@@ -901,22 +960,16 @@ fn inbox_save_waits_for_a_short_concurrent_profile_write() {
 #[test]
 fn inbox_save_cancelled_while_waiting_for_profile_write_does_not_commit() {
     let fixture = Fixture::new();
-    let mut blocker = fixture.open(&fixture.first);
-    let transaction = blocker
-        .conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
+    let mut contender = fixture.open(&fixture.first);
+    let (busy_rx, mut release) = install_virtual_busy_wait(&mut contender);
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_cancelled = cancelled.clone();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let home = fixture.profile.clone();
-    let workspace = fixture.first.clone();
     let worker = std::thread::spawn(move || {
-        let mut store = ExplicitMemory::open_at(&home, &workspace).unwrap();
-        ready_tx.send(()).unwrap();
+        start_rx.recv().unwrap();
         done_tx
-            .send(store.save_inbox_candidate_guarded(
+            .send(contender.save_inbox_candidate_guarded(
                 MemoryScope::Workspace,
                 "Cancelled while waiting for the profile writer",
                 OffsetDateTime::UNIX_EPOCH,
@@ -924,16 +977,23 @@ fn inbox_save_cancelled_while_waiting_for_profile_write_does_not_commit() {
             ))
             .unwrap();
     });
-    ready_rx
-        .recv_timeout(std::time::Duration::from_secs(2))
+    let mut blocker = fixture.open(&fixture.first);
+    let transaction = blocker
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
+    start_tx.send(()).unwrap();
+    busy_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("worker must hit SQLITE_BUSY and complete four virtual 10ms waits");
     assert!(matches!(
-        done_rx.recv_timeout(std::time::Duration::from_millis(40)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        done_rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
     ));
     let cancelled_at = std::time::Instant::now();
     cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
     transaction.commit().unwrap();
+    release.release();
     assert!(
         done_rx
             .recv_timeout(std::time::Duration::from_secs(1))
@@ -950,6 +1010,40 @@ fn inbox_save_cancelled_while_waiting_for_profile_write_does_not_commit() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn inbox_virtual_busy_wait_exhausts_the_unchanged_profile_budget() {
+    let fixture = Fixture::new();
+    let mut contender = fixture.open(&fixture.first);
+    let base = std::time::Instant::now();
+    let elapsed = std::sync::Arc::new(std::sync::Mutex::new(std::time::Duration::ZERO));
+    let clock = elapsed.clone();
+    let sleeper = elapsed.clone();
+    super::super::busy::install_with(
+        &mut contender.conn,
+        MEMORY_BUSY_TIMEOUT,
+        move || base + *clock.lock().unwrap(),
+        move |delay| *sleeper.lock().unwrap() += delay,
+    )
+    .unwrap();
+    let mut blocker = fixture.open(&fixture.first);
+    let transaction = blocker
+        .conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(matches!(
+        contender.save_inbox_candidate(
+            MemoryScope::Workspace,
+            "Virtual retries still exhaust the profile writer budget",
+            OffsetDateTime::UNIX_EPOCH,
+        ),
+        Err(MemoryError::Unavailable)
+    ));
+    assert_eq!(*elapsed.lock().unwrap(), MEMORY_BUSY_TIMEOUT);
+    assert_eq!(MEMORY_BUSY_TIMEOUT, std::time::Duration::from_millis(250));
+    transaction.commit().unwrap();
+    assert!(contender.list_inbox().unwrap().is_empty());
 }
 
 #[test]
