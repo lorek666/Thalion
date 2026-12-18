@@ -426,6 +426,65 @@ async fn authenticated_runtime_switch_and_disconnect_preserve_the_right_partitio
 }
 
 #[tokio::test]
+async fn switching_unregistered_account_without_profile_directory_still_updates_binding()
+-> Result<(), Box<dyn Error>> {
+    let root = isolated_profile()?;
+    let home = root.path().join("profile-created-later");
+    let host = McpStoreHost::with_credentials(home, Arc::new(Credentials::default()));
+    host_ok(host.add_custom(
+        "unregistered-auth",
+        "Auth without runtime",
+        "https://other-auth.example.org/mcp",
+        true,
+    ))?;
+    host_ok(host.bind_account("unregistered-auth", "account-a"))?;
+
+    host_ok(host.switch_account("unregistered-auth", "account-b").await)?;
+    let row = host_ok(host.list())?
+        .into_iter()
+        .find(|row| row.id == "unregistered-auth")
+        .ok_or_else(|| io::Error::other("service row missing"))?;
+    assert!(row.has_authorization);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unregistered_revoke_canonicalizes_a_symlinked_profile() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+
+    let root = isolated_profile()?;
+    let real = root.path().join("real-profile");
+    std::fs::create_dir(&real)?;
+    let linked = root.path().join("linked-profile");
+    symlink(&real, &linked)?;
+
+    let credentials = Arc::new(Credentials::default());
+    credentials.save(
+        "mail",
+        "alice",
+        &McpSecretToken::new("fixtureCredentialAlice")?,
+    )?;
+    let partition = mcp_account_partition("alice")?;
+    let labels = vec!["mail__availability".to_owned()];
+    McpPrivateDirectoryCache::open_at(&real)?.save("mail", &partition, "1", &labels, &labels)?;
+
+    let host = McpStoreHost::with_credentials(linked, credentials.clone());
+    host_ok(host.bind_account("mail", "alice"))?;
+    host_ok(host.revoke("mail").await)?;
+    assert_eq!(
+        credentials.load("mail", "alice"),
+        Err(McpCredentialError::Missing)
+    );
+    assert_eq!(
+        McpPrivateDirectoryCache::open_read_only_at(&real)?
+            .load("mail", &partition, "1", &labels)?,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn registered_revoke_and_remove_clear_runtime_credentials_and_private_cache()
 -> Result<(), Box<dyn Error>> {
     let home = isolated_profile()?;

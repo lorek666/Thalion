@@ -45,7 +45,7 @@ pub struct McpServiceView {
 
 struct CustomService {
     name: String,
-    _endpoint: String,
+    endpoint: String,
     requires_auth: bool,
 }
 #[derive(Default)]
@@ -245,7 +245,7 @@ impl McpStoreHost {
             id.to_owned(),
             CustomService {
                 name: name.to_owned(),
-                _endpoint: endpoint.to_owned(),
+                endpoint: endpoint.to_owned(),
                 requires_auth,
             },
         );
@@ -288,7 +288,7 @@ impl McpStoreHost {
             )
         };
         let state = self.state.clone();
-        let home = self.home.clone();
+        let home = canonical_home_if_present(&self.home)?;
         let credentials = self.credentials.clone();
         let runtime = self.runtime.clone();
         let operation_id = id.to_owned();
@@ -303,14 +303,13 @@ impl McpStoreHost {
                 runtime.revoke(&worker_id).await.map_err(runtime_error)
             } else if let Some(account) = account {
                 tauri::async_runtime::spawn_blocking(move || {
-                    if !home.is_absolute() {
-                        return Err("unavailable");
-                    }
                     validate_mcp_account(&account).map_err(|_| "unavailable")?;
                     let partition = mcp_account_partition(&account).map_err(|_| "unavailable")?;
-                    McpPrivateDirectoryCache::open_at(&home)
-                        .and_then(|cache| cache.clear_partition(&worker_id, &partition))
-                        .map_err(|_| "unavailable")?;
+                    if let Some(home) = home {
+                        McpPrivateDirectoryCache::open_at(&home)
+                            .and_then(|cache| cache.clear_partition(&worker_id, &partition))
+                            .map_err(|_| "unavailable")?;
+                    }
                     credentials
                         .delete(&worker_id, &account)
                         .map_err(|_| "unavailable")
@@ -344,6 +343,7 @@ impl McpStoreHost {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
+        let busy_state = self.state.clone();
         let ids = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -357,7 +357,11 @@ impl McpStoreHost {
             let mut disconnect = Vec::new();
             for id in registered {
                 let acquired_busy = state.busy.insert(id.clone());
-                disconnect.push((id, acquired_busy));
+                let busy = acquired_busy.then(|| BusyGuard {
+                    state: busy_state.clone(),
+                    id: id.clone(),
+                });
+                disconnect.push((id, busy));
             }
             disconnect
         };
@@ -365,18 +369,12 @@ impl McpStoreHost {
             return;
         }
         let runtime = self.runtime.clone();
-        let state = self.state.clone();
         tauri::async_runtime::spawn(async move {
-            for (id, acquired_busy) in ids {
-                let _ = runtime.disconnect(&id).await;
-                if !acquired_busy {
+            for (id, busy) in ids {
+                let Some(_busy) = busy else {
                     continue;
-                }
-                let mut state = match state.lock() {
-                    Ok(state) => state,
-                    Err(poisoned) => poisoned.into_inner(),
                 };
-                state.busy.remove(&id);
+                let _ = runtime.disconnect(&id).await;
             }
         });
     }
@@ -462,7 +460,7 @@ impl McpStoreHost {
             .custom
             .get(id)
             .filter(|service| service.requires_auth == requires_auth)
-            .map(|service| service._endpoint.clone())
+            .map(|service| service.endpoint.clone())
             .ok_or("not_found")?;
         if requires_auth && !state.accounts.contains_key(id) {
             return Err("not_authenticated");
@@ -500,7 +498,7 @@ impl McpStoreHost {
     pub async fn switch_account(&self, id: &str, account: &str) -> Result<(), &'static str> {
         self.ensure_open()?;
         validate_mcp_account(account).map_err(|_| "invalid_account")?;
-        let (old_account, registered) = {
+        let (old_account, registered, generation) = {
             let mut state = self.state.lock().map_err(|_| "unavailable")?;
             if self.closed.load(Ordering::Acquire) {
                 return Err("unavailable");
@@ -521,7 +519,11 @@ impl McpStoreHost {
                 return Ok(());
             }
             state.busy.insert(id.to_owned());
-            (old, state.runtime_registered.contains(id))
+            (
+                old,
+                state.runtime_registered.contains(id),
+                state.document_generation,
+            )
         };
         let _busy = BusyGuard {
             state: self.state.clone(),
@@ -535,22 +537,29 @@ impl McpStoreHost {
                 .map_err(runtime_error)?;
         } else if let Some(old_account) = old_account {
             let old_partition = mcp_account_partition(&old_account).map_err(|_| "unavailable")?;
-            let home = canonical_home(&self.home)?;
-            let service = id.to_owned();
-            tokio::task::spawn_blocking(move || {
-                McpPrivateDirectoryCache::open_at(&home)
-                    .and_then(|cache| cache.clear_partition(&service, &old_partition))
-                    .map_err(|_| "unavailable")
-            })
-            .await
-            .map_err(|_| "unavailable")??;
+            if let Some(home) = canonical_home_if_present(&self.home)? {
+                let service = id.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    McpPrivateDirectoryCache::open_at(&home)
+                        .and_then(|cache| cache.clear_partition(&service, &old_partition))
+                        .map_err(|_| "unavailable")
+                })
+                .await
+                .map_err(|_| "unavailable")??;
+            }
         }
         self.ensure_open()?;
-        let mut state = self.state.lock().map_err(|_| "unavailable")?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err("unavailable");
+        let reset_during_switch = {
+            let mut state = self.state.lock().map_err(|_| "unavailable")?;
+            if self.closed.load(Ordering::Acquire) {
+                return Err("unavailable");
+            }
+            state.accounts.insert(id.to_owned(), account.to_owned());
+            state.document_generation != generation
+        };
+        if reset_during_switch && registered {
+            self.runtime.disconnect(id).await.map_err(runtime_error)?;
         }
-        state.accounts.insert(id.to_owned(), account.to_owned());
         Ok(())
     }
 
@@ -563,8 +572,8 @@ impl McpStoreHost {
         schema: Value,
     ) -> Result<(), &'static str> {
         self.ensure_open()?;
-        {
-            let state = self.state.lock().map_err(|_| "unavailable")?;
+        let generation = {
+            let mut state = self.state.lock().map_err(|_| "unavailable")?;
             if self.closed.load(Ordering::Acquire) {
                 return Err("unavailable");
             }
@@ -574,7 +583,15 @@ impl McpStoreHost {
             if !state.enabled.contains(id) {
                 return Err("not_enabled");
             }
-        }
+            if !state.busy.insert(id.to_owned()) {
+                return Err("busy");
+            }
+            state.document_generation
+        };
+        let _busy = BusyGuard {
+            state: self.state.clone(),
+            id: id.to_owned(),
+        };
         self.runtime
             .register_tool(registry, id, name, schema)
             .await
@@ -583,7 +600,15 @@ impl McpStoreHost {
                 "mcp_not_found" => "not_found",
                 "mcp_tool_not_discovered" => "mcp_tool_not_discovered",
                 _ => "unavailable",
-            })
+            })?;
+        let state = self.state.lock().map_err(|_| "unavailable")?;
+        if self.closed.load(Ordering::Acquire)
+            || state.document_generation != generation
+            || !state.enabled.contains(id)
+        {
+            return Err("unavailable");
+        }
+        Ok(())
     }
 
     pub async fn runtime_contains(&self, id: &str) -> bool {
@@ -592,6 +617,18 @@ impl McpStoreHost {
 
     pub async fn shutdown(&self) -> Result<(), &'static str> {
         self.closed.store(true, Ordering::Release);
+        loop {
+            let busy = self
+                .state
+                .lock()
+                .map_err(|_| "unavailable")?
+                .busy
+                .is_empty();
+            if busy {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         if let Ok(mut state) = self.state.lock() {
             state.enabled.clear();
             state.runtime_registered.clear();
@@ -706,6 +743,17 @@ fn canonical_home(home: &Path) -> Result<PathBuf, &'static str> {
         return Err("unavailable");
     }
     std::fs::canonicalize(home).map_err(|_| "unavailable")
+}
+
+fn canonical_home_if_present(home: &Path) -> Result<Option<PathBuf>, &'static str> {
+    if !home.is_absolute() {
+        return Err("unavailable");
+    }
+    match std::fs::canonicalize(home) {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("unavailable"),
+    }
 }
 
 #[tauri::command]
