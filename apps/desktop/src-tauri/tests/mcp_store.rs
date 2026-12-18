@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     error::Error,
     io,
+    num::NonZeroUsize,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -11,6 +12,8 @@ use thalion_core::store::{
     mcp_account_partition,
 };
 use thalion_desktop::mcp_store::McpStoreHost;
+use thalion_mcp::DirectoryBinding;
+use thalion_tools::ToolRegistry;
 
 fn host_ok<T>(result: Result<T, &'static str>) -> Result<T, io::Error> {
     result.map_err(io::Error::other)
@@ -207,6 +210,13 @@ async fn custom_https_services_are_validated_bounded_and_removed_without_echoing
         "https://[2002:7f00:1::1]/rpc",
         "https://[::ffff:127.0.0.1]/rpc",
         "https://192.0.2.1/rpc",
+        "https://192.0.1.1/rpc",
+        "https://[::ffff:192.0.1.1]/rpc",
+        "HTTPS://mcp.example.org/rpc",
+        "https://mcp.example.org.:443/rpc",
+        "https://mcp.example.org:0/rpc",
+        "https://mcp.example.org/rpc#fragment",
+        "https://mcp.example.invalid/rpc",
         "https://0177.0.0.1/rpc",
         "https://2130706433/rpc",
         "https://0x7f000001/rpc",
@@ -245,6 +255,420 @@ async fn custom_https_services_are_validated_bounded_and_removed_without_echoing
             .iter()
             .any(|row| row.id == "my-service")
     );
+    Ok(())
+}
+
+fn approved_directory(local_id: &str) -> DirectoryBinding {
+    DirectoryBinding {
+        local_id: local_id.to_owned(),
+        expected_version: "1".to_owned(),
+        known_tools: vec!["availability".to_owned()],
+        page_limit: NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN),
+        cursor_bytes: NonZeroUsize::new(128).unwrap_or(NonZeroUsize::MIN),
+        frame_bytes: NonZeroUsize::new(4096).unwrap_or(NonZeroUsize::MIN),
+    }
+}
+
+#[tokio::test]
+async fn public_runtime_registration_uses_only_host_approved_ids_and_policy()
+-> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let host =
+        McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(Credentials::default()));
+    host_ok(host.add_custom(
+        "public-one",
+        "Public",
+        "https://mcp.example.org/path/@tool",
+        false,
+    ))?;
+
+    assert_eq!(
+        host.register_public_runtime("missing", approved_directory("missing"))
+            .await,
+        Err("not_found")
+    );
+    assert_eq!(
+        host.register_public_runtime("public-one", approved_directory("wrong-id"))
+            .await,
+        Err("invalid_binding")
+    );
+    host_ok(
+        host.register_public_runtime("public-one", approved_directory("public-one"))
+            .await,
+    )?;
+    assert!(host.runtime_contains("public-one").await);
+    assert_eq!(
+        host.register_public_runtime("public-one", approved_directory("public-one"))
+            .await,
+        Err("duplicate")
+    );
+
+    host_ok(host.add_custom(
+        "authenticated",
+        "Authenticated",
+        "https://auth.example.org/mcp",
+        true,
+    ))?;
+    assert_eq!(
+        host.register_public_runtime("authenticated", approved_directory("authenticated"))
+            .await,
+        Err("not_found")
+    );
+    assert_eq!(
+        host.register_public_runtime("mail", approved_directory("mail"))
+            .await,
+        Err("not_found")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn authenticated_runtime_switch_and_disconnect_preserve_the_right_partitions()
+-> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let credentials = Arc::new(Credentials::default());
+    credentials.save(
+        "auth-service",
+        "account-a",
+        &McpSecretToken::new("synthetic-runtime-account-a")?,
+    )?;
+    credentials.save(
+        "auth-service",
+        "account-b",
+        &McpSecretToken::new("synthetic-runtime-account-b")?,
+    )?;
+    let host = McpStoreHost::with_credentials(home.path().to_owned(), credentials.clone());
+    host_ok(host.add_custom("auth-service", "Auth", "https://auth.example.org/mcp", true))?;
+    assert_eq!(
+        host.register_authenticated_runtime("auth-service", approved_directory("auth-service"))
+            .await,
+        Err("not_authenticated")
+    );
+    host_ok(host.bind_account("auth-service", "account-a"))?;
+
+    let account_a = mcp_account_partition("account-a")?;
+    let account_b = mcp_account_partition("account-b")?;
+    let other = mcp_account_partition("other-account")?;
+    let labels = vec!["auth-service__availability".to_owned()];
+    let mut cache = McpPrivateDirectoryCache::open_at(home.path())?;
+    cache.save("auth-service", &account_a, "1", &labels, &labels)?;
+    cache.save("auth-service", &account_b, "1", &labels, &labels)?;
+    cache.save("unrelated", &other, "1", &labels, &labels)?;
+    drop(cache);
+
+    host_ok(
+        host.register_authenticated_runtime("auth-service", approved_directory("auth-service"))
+            .await,
+    )?;
+    assert_eq!(host.bind_account("auth-service", "account-b"), Err("busy"));
+    host_ok(host.switch_account("auth-service", "account-b").await)?;
+    assert!(
+        host_ok(host.list())?
+            .into_iter()
+            .find(|row| row.id == "auth-service")
+            .unwrap()
+            .has_authorization
+    );
+
+    let cache = McpPrivateDirectoryCache::open_read_only_at(home.path())?;
+    assert_eq!(cache.load("auth-service", &account_a, "1", &labels)?, None);
+    assert_eq!(
+        cache.load("auth-service", &account_b, "1", &labels)?,
+        Some(labels.clone())
+    );
+    assert_eq!(
+        cache.load("unrelated", &other, "1", &labels)?,
+        Some(labels.clone())
+    );
+    drop(cache);
+
+    host_ok(host.add_custom(
+        "unregistered-auth",
+        "Auth without runtime",
+        "https://other-auth.example.org/mcp",
+        true,
+    ))?;
+    host_ok(host.bind_account("unregistered-auth", "account-a"))?;
+    McpPrivateDirectoryCache::open_at(home.path())?.save(
+        "unregistered-auth",
+        &account_a,
+        "1",
+        &labels,
+        &labels,
+    )?;
+    host_ok(host.switch_account("unregistered-auth", "account-b").await)?;
+    let cache = McpPrivateDirectoryCache::open_read_only_at(home.path())?;
+    assert_eq!(
+        cache.load("unregistered-auth", &account_a, "1", &labels)?,
+        None
+    );
+
+    host_ok(host.toggle("auth-service", true))?;
+    host_ok(host.set_enabled("auth-service", false).await)?;
+    assert!(host.runtime_contains("auth-service").await);
+    assert_eq!(
+        credentials.load("auth-service", "account-b")?.expose(),
+        "synthetic-runtime-account-b"
+    );
+    let row = host_ok(host.list())?
+        .into_iter()
+        .find(|row| row.id == "auth-service")
+        .unwrap();
+    assert!(!row.enabled);
+    assert!(row.has_authorization);
+    let cache = McpPrivateDirectoryCache::open_read_only_at(home.path())?;
+    assert_eq!(
+        cache.load("auth-service", &account_b, "1", &labels)?,
+        Some(labels.clone())
+    );
+    assert_eq!(cache.load("unrelated", &other, "1", &labels)?, Some(labels));
+    Ok(())
+}
+
+#[tokio::test]
+async fn registered_revoke_and_remove_clear_runtime_credentials_and_private_cache()
+-> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let credentials = Arc::new(Credentials::default());
+    let host = McpStoreHost::with_credentials(home.path().to_owned(), credentials.clone());
+    host_ok(host.add_custom("auth-service", "Auth", "https://auth.example.org/mcp", true))?;
+    host_ok(host.bind_account("auth-service", "account-a"))?;
+    credentials.save(
+        "auth-service",
+        "account-a",
+        &McpSecretToken::new("synthetic-runtime-account-a")?,
+    )?;
+    let partition = mcp_account_partition("account-a")?;
+    let labels = vec!["auth-service__availability".to_owned()];
+    McpPrivateDirectoryCache::open_at(home.path())?.save(
+        "auth-service",
+        &partition,
+        "1",
+        &labels,
+        &labels,
+    )?;
+    assert_eq!(
+        McpPrivateDirectoryCache::open_read_only_at(home.path())?.load(
+            "auth-service",
+            &partition,
+            "1",
+            &labels
+        )?,
+        Some(labels.clone())
+    );
+    host_ok(
+        host.register_authenticated_runtime("auth-service", approved_directory("auth-service"))
+            .await,
+    )?;
+
+    host_ok(host.revoke("auth-service").await)?;
+    assert!(!host.runtime_contains("auth-service").await);
+    assert!(
+        host_ok(host.list())?
+            .iter()
+            .any(|row| row.id == "auth-service")
+    );
+    assert_eq!(
+        credentials.load("auth-service", "account-a"),
+        Err(McpCredentialError::Missing)
+    );
+    assert_eq!(
+        McpPrivateDirectoryCache::open_read_only_at(home.path())?.load(
+            "auth-service",
+            &partition,
+            "1",
+            &labels
+        )?,
+        None
+    );
+
+    host_ok(host.bind_account("auth-service", "account-a"))?;
+    credentials.save(
+        "auth-service",
+        "account-a",
+        &McpSecretToken::new("synthetic-runtime-account-a")?,
+    )?;
+    McpPrivateDirectoryCache::open_at(home.path())?.save(
+        "auth-service",
+        &partition,
+        "1",
+        &labels,
+        &labels,
+    )?;
+    host_ok(
+        host.register_authenticated_runtime("auth-service", approved_directory("auth-service"))
+            .await,
+    )?;
+    host_ok(host.remove_custom("auth-service").await)?;
+    assert!(!host.runtime_contains("auth-service").await);
+    assert!(
+        !host_ok(host.list())?
+            .iter()
+            .any(|row| row.id == "auth-service")
+    );
+    assert_eq!(
+        credentials.load("auth-service", "account-a"),
+        Err(McpCredentialError::Missing)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn enabled_tool_registration_and_shutdown_keep_the_permission_and_data_boundaries()
+-> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let credentials = Arc::new(Credentials::default());
+    credentials.save(
+        "auth-service",
+        "account-a",
+        &McpSecretToken::new("synthetic-runtime-account-a")?,
+    )?;
+    let host = McpStoreHost::with_credentials(home.path().to_owned(), credentials.clone());
+    host_ok(host.add_custom("auth-service", "Auth", "https://auth.example.org/mcp", true))?;
+    host_ok(host.bind_account("auth-service", "account-a"))?;
+    let partition = mcp_account_partition("account-a")?;
+    let labels = vec!["auth-service__availability".to_owned()];
+    McpPrivateDirectoryCache::open_at(home.path())?.save(
+        "auth-service",
+        &partition,
+        "1",
+        &labels,
+        &labels,
+    )?;
+    assert_eq!(
+        McpPrivateDirectoryCache::open_read_only_at(home.path())?.load(
+            "auth-service",
+            &partition,
+            "1",
+            &labels
+        )?,
+        Some(labels.clone())
+    );
+    host_ok(
+        host.register_authenticated_runtime("auth-service", approved_directory("auth-service"))
+            .await,
+    )?;
+    let mut registry = ToolRegistry::new();
+    assert_eq!(
+        host.register_enabled_tool(
+            &mut registry,
+            "auth-service",
+            "availability",
+            serde_json::json!({"type":"object"})
+        )
+        .await,
+        Err("not_enabled")
+    );
+    host_ok(host.toggle("auth-service", true))?;
+
+    host_ok(host.shutdown().await)?;
+    host_ok(host.shutdown().await)?;
+    assert!(!host.runtime_contains("auth-service").await);
+    assert_eq!(
+        credentials.load("auth-service", "account-a")?.expose(),
+        "synthetic-runtime-account-a"
+    );
+    assert_eq!(
+        McpPrivateDirectoryCache::open_read_only_at(home.path())?.load(
+            "auth-service",
+            &partition,
+            "1",
+            &labels
+        )?,
+        Some(labels)
+    );
+    assert_eq!(host.toggle("auth-service", false), Err("unavailable"));
+    assert_eq!(
+        host.add_custom("another", "Another", "https://another.example.org", false),
+        Err("unavailable")
+    );
+    assert_eq!(
+        host.bind_account("auth-service", "account-a"),
+        Err("unavailable")
+    );
+    assert_eq!(
+        host.switch_account("auth-service", "account-b").await,
+        Err("unavailable")
+    );
+    assert_eq!(
+        host.set_enabled("auth-service", false).await,
+        Err("unavailable")
+    );
+    assert_eq!(host.revoke("auth-service").await, Err("unavailable"));
+    assert_eq!(host.remove_custom("auth-service").await, Err("unavailable"));
+    assert_eq!(
+        host.register_enabled_tool(
+            &mut registry,
+            "auth-service",
+            "availability",
+            serde_json::json!({"type":"object"})
+        )
+        .await,
+        Err("unavailable")
+    );
+    assert_eq!(
+        host.register_public_runtime("auth-service", approved_directory("auth-service"))
+            .await,
+        Err("unavailable")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reset_document_clears_enablement_and_keeps_runtime_registration()
+-> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let host =
+        McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(Credentials::default()));
+    host_ok(host.add_custom("public-one", "Public", "https://mcp.example.org/mcp", false))?;
+    host_ok(host.toggle("public-one", true))?;
+    host_ok(
+        host.register_public_runtime("public-one", approved_directory("public-one"))
+            .await,
+    )?;
+
+    host.reset_document();
+    let disconnected = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match host.set_enabled("public-one", false).await {
+                Ok(()) => break Ok(()),
+                Err("busy") => tokio::task::yield_now().await,
+                Err(error) => break Err(error),
+            }
+        }
+    })
+    .await?;
+    host_ok(disconnected)?;
+
+    assert!(host.runtime_contains("public-one").await);
+    let service = host_ok(host.list())?
+        .into_iter()
+        .find(|row| row.id == "public-one")
+        .ok_or_else(|| io::Error::other("public runtime service missing after reset"))?;
+    assert!(!service.enabled);
+    Ok(())
+}
+
+#[tokio::test]
+async fn runtime_revoke_with_missing_credential_fails_without_unbinding_or_removing_route()
+-> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let host =
+        McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(Credentials::default()));
+    host_ok(host.add_custom("auth-service", "Auth", "https://auth.example.org/mcp", true))?;
+    host_ok(host.bind_account("auth-service", "account-a"))?;
+    host_ok(
+        host.register_authenticated_runtime("auth-service", approved_directory("auth-service"))
+            .await,
+    )?;
+
+    host_ok(host.revoke("auth-service").await)?;
+    assert!(!host.runtime_contains("auth-service").await);
+    let row = host_ok(host.list())?
+        .into_iter()
+        .find(|row| row.id == "auth-service")
+        .unwrap();
+    assert!(!row.has_authorization);
     Ok(())
 }
 
