@@ -11,7 +11,7 @@ use crate::context::compactor::BackgroundTask;
 
 const LIMIT: i64 = 2;
 // Bound synchronous actor writes so SQLite contention cannot stall cancellation.
-const JOB_QUEUE_BUSY_TIMEOUT: Duration = Duration::from_millis(150);
+pub(super) const JOB_QUEUE_BUSY_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Recognized job categories. A row never contains executable text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -265,7 +265,7 @@ fn schema_migrations_are_recorded_once_and_in_order() {
         assert!(!applied_at.is_empty());
         versions.push(version);
     }
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     assert!(store.path().ends_with(DATABASE_FILE));
 }
 
@@ -420,6 +420,22 @@ fn schema_matches_the_contract() {
             ],
         ),
         (
+            "scheduled_jobs",
+            &[
+                "id",
+                "name",
+                "cron_expr",
+                "kind",
+                "enabled",
+                "has_side_effects",
+                "last_run_at",
+                "next_run_at",
+                "missed_count",
+                "created_at",
+                "updated_at",
+            ],
+        ),
+        (
             "memories",
             &[
                 "id",
@@ -534,6 +550,29 @@ fn schema_matches_the_contract() {
         .expect("FTS SQL");
     assert!(fts_sql.contains("tokenize='trigram'"));
 
+    let scheduled_sql: String = store
+        .conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_jobs'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("scheduled jobs SQL");
+    assert!(scheduled_sql.ends_with(") STRICT"));
+    assert!(!scheduled_sql.contains("payload_json"));
+    for constraint in [
+        "'compact'",
+        "'memory_extract'",
+        "'mcp_refresh'",
+        "'checkpoint_gc'",
+        "'scheduled'",
+        "enabled IN (0, 1)",
+        "has_side_effects IN (0, 1)",
+        "missed_count >= 0",
+    ] {
+        assert!(scheduled_sql.contains(constraint), "missing {constraint}");
+    }
+
     let compile_options = store
         .conn
         .prepare("PRAGMA compile_options")
@@ -546,6 +585,67 @@ fn schema_matches_the_contract() {
         compile_options.iter().any(|option| option == "ENABLE_FTS5"),
         "bundled SQLite must include FTS5: {compile_options:?}"
     );
+}
+
+#[test]
+fn v8_adds_the_independent_scheduled_jobs_table_and_preserves_existing_rows() {
+    let mut connection = Connection::open_in_memory().expect("open fixture database");
+    migrate_to(&mut connection, 7).expect("create v7 schema");
+    connection
+        .execute(
+            "INSERT INTO sessions (id, workspace, created_at, updated_at)
+             VALUES ('kept-session', 'fixture', '2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z')",
+            [],
+        )
+        .expect("seed existing session");
+    connection
+        .execute(
+            "INSERT INTO jobs (id, kind, status, progress, payload_json, created_at)
+             VALUES ('kept-job', 'compact', 'queued', 0, '{}', '2026-12-18T00:00:00Z')",
+            [],
+        )
+        .expect("seed existing queued job");
+
+    migrate_to(&mut connection, 8).expect("apply v8");
+
+    assert_eq!(version(&connection), 8);
+    assert_eq!(
+        connection
+            .query_row("SELECT id FROM sessions", [], |row| row.get::<_, String>(0))
+            .expect("preserved session"),
+        "kept-session"
+    );
+    assert_eq!(
+        connection
+            .query_row("SELECT id FROM jobs", [], |row| row.get::<_, String>(0))
+            .expect("preserved job"),
+        "kept-job"
+    );
+    assert!(table_exists(&connection, "scheduled_jobs"));
+}
+
+#[test]
+fn a_failed_v8_version_record_rolls_back_the_scheduled_jobs_table() {
+    let mut connection = Connection::open_in_memory().expect("open fixture database");
+    migrate_to(&mut connection, 7).expect("create v7 schema");
+    connection
+        .execute_batch(
+            "CREATE TRIGGER stop_v8 BEFORE INSERT ON schema_migrations
+             WHEN NEW.version = 8 BEGIN SELECT RAISE(ABORT, 'injected v8 version failure'); END;",
+        )
+        .expect("install fixture-only migration fault");
+
+    let error = migrate_to(&mut connection, 8).expect_err("injected version failure");
+    assert!(error.to_string().contains("injected v8 version failure"));
+    assert_eq!(version(&connection), 7);
+    assert!(!table_exists(&connection, "scheduled_jobs"));
+
+    connection
+        .execute_batch("DROP TRIGGER stop_v8")
+        .expect("remove fixture-only fault");
+    migrate_to(&mut connection, 8).expect("retry v8");
+    assert_eq!(version(&connection), 8);
+    assert!(table_exists(&connection, "scheduled_jobs"));
 }
 
 #[test]
