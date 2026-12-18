@@ -202,7 +202,7 @@ async fn configured_shared_provider_outlives_setup_objects_with_memory_records()
         use thalion_core::session::{Message, Part, Role};
 
         let models = shared.list_models().await.unwrap();
-        let events = shared
+        let mut events = shared
             .stream(ChatRequest {
                 model: "demo".into(),
                 system: String::new(),
@@ -218,7 +218,6 @@ async fn configured_shared_provider_outlives_setup_objects_with_memory_records()
             })
             .await
             .unwrap();
-        let mut events = events;
         let mut text = String::new();
         while let Some(event) = events.next().await {
             if let thalion_core::provider::StreamEvent::TextDelta(delta) = event.unwrap() {
