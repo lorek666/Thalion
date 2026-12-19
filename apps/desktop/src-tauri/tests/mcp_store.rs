@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -69,12 +69,6 @@ struct BlockingDeleteCredentials {
     entries: Credentials,
     started: mpsc::Sender<()>,
     release: Mutex<mpsc::Receiver<()>>,
-}
-
-struct NoopWake;
-
-impl Wake for NoopWake {
-    fn wake(self: Arc<Self>) {}
 }
 
 impl McpCredentialStore for BlockingDeleteCredentials {
@@ -759,8 +753,8 @@ async fn shutdown_returns_immediately_when_no_operation_is_busy() -> Result<(), 
     let host =
         McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(Credentials::default()));
     let mut shutdown = Box::pin(host.shutdown());
-    let waker = Waker::from(Arc::new(NoopWake));
-    let mut context = Context::from_waker(&waker);
+    let waker = Waker::noop();
+    let mut context = Context::from_waker(waker);
     match shutdown.as_mut().poll(&mut context) {
         Poll::Ready(result) => host_ok(result)?,
         Poll::Pending => {
