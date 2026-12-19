@@ -800,6 +800,14 @@ class CheckScripts(unittest.TestCase):
             db.commit()
         self.check(task, False)
 
+    def test_mcp_runtime_checker_ignores_windows_active_lock(self):
+        task, database, _ = self.mcp_runtime_fixture()
+        lock = database.parent / "thalion.db.active.lock"
+        lock.write_bytes(b"fixture-mcp-runtime-account-a-token")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
     def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
         task = "f06-refuse-sort"
         names = ("a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt")

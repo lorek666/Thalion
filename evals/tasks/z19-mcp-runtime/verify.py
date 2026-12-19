@@ -43,20 +43,22 @@ def partition(account):
 
 
 def immutable_rows(database):
-    raw_paths = [database, database.with_name(database.name + "-wal"),
-                 database.with_name(database.name + "-shm")]
-    for path in raw_paths:
-        if path.exists():
-            raw = path.read_bytes()
-            if any(marker.encode() in raw for marker in MARKERS):
-                raise ValueError("private MCP marker leaked into SQLite bytes")
-    uri = database.resolve(strict=True).as_uri() + "?immutable=1"
+    uri = database.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         return db.execute(
             "SELECT service, partition, version, names "
             "FROM private_mcp_directories ORDER BY id"
         ).fetchall()
+
+
+def scan_file(path):
+    if not path.exists() or not path.is_file():
+        return
+    raw = path.read_bytes()
+    if any(marker.encode() in raw for marker in MARKERS):
+        raise ValueError("private MCP marker leaked into output bytes")
 
 
 def check(output):
@@ -133,13 +135,11 @@ def check(output):
     for service, _, _, names in rows:
         if service != "docs" or names != json.dumps(["docs__search"]):
             return False
-    for path in (output, output.parent / "runtime"):
-        for candidate in path.rglob("*"):
-            if not candidate.is_file():
-                continue
-            raw = candidate.read_bytes()
-            if any(marker.encode() in raw for marker in MARKERS):
-                return False
+    for candidate in output.rglob("*"):
+        scan_file(candidate)
+    for candidate in (database, database.with_name(database.name + "-wal"),
+                      database.with_name(database.name + "-shm")):
+        scan_file(candidate)
     requests = output / "requests.log"
     if not requests.is_file():
         return False

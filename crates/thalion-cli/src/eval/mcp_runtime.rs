@@ -143,7 +143,8 @@ fn save_partition(
 }
 
 pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
-    let home = fs::canonicalize(home).context("MCP runtime profile could not be normalized")?;
+    let home = crate::cli::canonicalize_path(home)
+        .context("MCP runtime profile could not be normalized")?;
     ensure!(home.is_absolute(), "MCP runtime profile must be absolute");
     let credentials = Arc::new(Credentials::default());
     let mail_names = ["calendar", "inbox"];
