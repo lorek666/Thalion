@@ -5046,6 +5046,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tempfile",
  "thalion-core",
+ "thalion-mcp",
  "thalion-providers",
  "thalion-tools",
  "tokio",
