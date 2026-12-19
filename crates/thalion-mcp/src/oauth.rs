@@ -14,13 +14,14 @@ use tokio::{
 
 use crate::{
     McpSecretToken,
-    http::{HttpPeer, endpoint},
+    http::{HttpPeer, endpoint, is_public_https_endpoint},
 };
 
 const CALLBACK_PATH: &str = "/callback";
 const MAX_CALLBACK_HEADER: usize = 8 * 1024;
 const MAX_CALLBACK_VALUE: usize = 2048;
 const MAX_CALLBACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const CALLBACK_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// Fixed OAuth failures. Error text never contains endpoint, callback, or provider data.
@@ -72,8 +73,16 @@ impl fmt::Debug for OAuthCodeVerifier {
 }
 
 /// An opaque anti-CSRF value that the authorization server must return unchanged.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct OAuthState(String);
+
+impl PartialEq for OAuthState {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_state_eq(self.0.as_bytes(), other.0.as_bytes())
+    }
+}
+
+impl Eq for OAuthState {}
 
 impl fmt::Debug for OAuthState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -136,6 +145,8 @@ impl OAuthPkce {
     }
 
     /// Build an authorization URL after validating public HTTPS endpoints and fields.
+    ///
+    /// The returned URL contains the anti-CSRF state. Do not write it to logs.
     pub fn authorization_url(
         &self,
         authorization_endpoint: &str,
@@ -175,6 +186,7 @@ pub struct OAuthLoopbackListener {
     listener: TcpListener,
     redirect_uri: String,
     authority: String,
+    success_page: String,
 }
 
 impl fmt::Debug for OAuthLoopbackListener {
@@ -187,8 +199,28 @@ impl fmt::Debug for OAuthLoopbackListener {
 }
 
 impl OAuthLoopbackListener {
-    /// Bind an ephemeral port on 127.0.0.1 only.
+    /// Bind an ephemeral port on 127.0.0.1 only with an empty success page.
     pub async fn bind() -> Result<Self, OAuthError> {
+        Self::bind_inner(String::new()).await
+    }
+
+    /// Bind an ephemeral loopback port with localized success text.
+    ///
+    /// The title and message should come from the application's locale resources. They are
+    /// HTML-escaped before insertion and are never derived from callback parameters.
+    pub async fn bind_with_success_page(title: &str, message: &str) -> Result<Self, OAuthError> {
+        validate_text(title, 256)?;
+        validate_text(message, MAX_CALLBACK_VALUE)?;
+        let success_page = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title></head><body><h1>{}</h1><p>{}</p></body></html>",
+            escape_html(title),
+            escape_html(title),
+            escape_html(message)
+        );
+        Self::bind_inner(success_page).await
+    }
+
+    async fn bind_inner(success_page: String) -> Result<Self, OAuthError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| OAuthError::CallbackUnavailable)?;
@@ -200,6 +232,7 @@ impl OAuthLoopbackListener {
             listener,
             redirect_uri: format!("http://{authority}{CALLBACK_PATH}"),
             authority,
+            success_page,
         })
     }
 
@@ -214,14 +247,32 @@ impl OAuthLoopbackListener {
         expected_state: &OAuthState,
         timeout: Duration,
     ) -> Result<OAuthAuthorizationCode, OAuthError> {
-        tokio::time::timeout(timeout.min(MAX_CALLBACK_TIMEOUT), self.wait(expected_state))
-            .await
-            .map_err(|_| OAuthError::CallbackTimeout)?
+        self.wait_for_callback_with_read_timeout(
+            expected_state,
+            timeout,
+            CALLBACK_CONNECTION_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn wait_for_callback_with_read_timeout(
+        self,
+        expected_state: &OAuthState,
+        timeout: Duration,
+        connection_timeout: Duration,
+    ) -> Result<OAuthAuthorizationCode, OAuthError> {
+        tokio::time::timeout(
+            timeout.min(MAX_CALLBACK_TIMEOUT),
+            self.wait(expected_state, connection_timeout),
+        )
+        .await
+        .map_err(|_| OAuthError::CallbackTimeout)?
     }
 
     async fn wait(
         &self,
         expected_state: &OAuthState,
+        connection_timeout: Duration,
     ) -> Result<OAuthAuthorizationCode, OAuthError> {
         loop {
             let (mut stream, _) = self
@@ -229,39 +280,43 @@ impl OAuthLoopbackListener {
                 .accept()
                 .await
                 .map_err(|_| OAuthError::CallbackUnavailable)?;
-            let request = match read_request(&mut stream).await {
-                Ok(request) => request,
-                Err((status, error)) => {
-                    write_response(&mut stream, status, "Request rejected").await?;
-                    return Err(error);
-                }
-            };
+            let request =
+                match tokio::time::timeout(connection_timeout, read_request(&mut stream)).await {
+                    Err(_) | Ok(Ok(None)) => continue,
+                    Ok(Ok(Some(request))) => request,
+                    Ok(Err((status, error))) => {
+                        return Err(finish_callback_error(&mut stream, status, error).await);
+                    }
+                };
             if request.host != self.authority {
-                write_response(&mut stream, 400, "Request rejected").await?;
-                return Err(OAuthError::InvalidCallback);
+                return Err(
+                    finish_callback_error(&mut stream, 400, OAuthError::InvalidCallback).await,
+                );
             }
             if request.method != "GET" {
-                write_response(&mut stream, 405, "Request rejected").await?;
-                return Err(OAuthError::InvalidCallback);
+                return Err(
+                    finish_callback_error(&mut stream, 405, OAuthError::InvalidCallback).await,
+                );
             }
-            if request.path == "/favicon.ico" || request.path != CALLBACK_PATH {
-                write_response(&mut stream, 404, "Not found").await?;
+            if request.path != CALLBACK_PATH {
+                write_response_best_effort(&mut stream, 404, "").await;
                 continue;
             }
             let params = match parse_callback_query(&request.target) {
                 Ok(params) => params,
                 Err(error) => {
-                    write_response(&mut stream, 400, "Request rejected").await?;
-                    return Err(error);
+                    return Err(finish_callback_error(&mut stream, 400, error).await);
                 }
             };
             let Some(state) = params.get("state").map(String::as_str) else {
-                write_response(&mut stream, 400, "Request rejected").await?;
-                return Err(OAuthError::StateMismatch);
+                return Err(
+                    finish_callback_error(&mut stream, 400, OAuthError::StateMismatch).await,
+                );
             };
             if !constant_time_state_eq(state.as_bytes(), expected_state.0.as_bytes()) {
-                write_response(&mut stream, 400, "Request rejected").await?;
-                return Err(OAuthError::StateMismatch);
+                return Err(
+                    finish_callback_error(&mut stream, 400, OAuthError::StateMismatch).await,
+                );
             }
             if let Some(error) = params.get("error") {
                 let result = if error == "access_denied" {
@@ -269,15 +324,19 @@ impl OAuthLoopbackListener {
                 } else {
                     OAuthError::ProviderRejected
                 };
-                write_response(&mut stream, 400, "Authorization was not completed").await?;
-                return Err(result);
+                return Err(finish_callback_error(&mut stream, 400, result).await);
             }
             let Some(code) = params.get("code").filter(|code| !code.is_empty()) else {
-                write_response(&mut stream, 400, "Request rejected").await?;
-                return Err(OAuthError::InvalidCallback);
+                return Err(
+                    finish_callback_error(&mut stream, 400, OAuthError::InvalidCallback).await,
+                );
             };
-            write_success(&mut stream).await?;
-            return Ok(OAuthAuthorizationCode(code.clone()));
+            return Ok(finish_callback_success(
+                &mut stream,
+                &self.success_page,
+                OAuthAuthorizationCode(code.clone()),
+            )
+            .await);
         }
     }
 }
@@ -304,16 +363,27 @@ impl fmt::Debug for OAuthTokenResponse {
                 &self.refresh_token.as_ref().map(|_| "<redacted>"),
             )
             .field("expires_in", &self.expires_in)
-            .field("scope", &self.scope)
+            .field("scope", &self.scope.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
 
-/// Exchange an authorization code using PKCE and the existing pinned HTTPS policy.
+/// Exchange a single-use authorization code using PKCE and the existing pinned HTTPS policy.
+///
+/// The code is consumed by this call and cannot be submitted a second time.
+///
+/// ```compile_fail
+/// use thalion_mcp::OAuthAuthorizationCode;
+/// fn exchange_once(_: OAuthAuthorizationCode) {}
+/// fn exchange_twice(code: OAuthAuthorizationCode) {
+///     exchange_once(code);
+///     exchange_once(code);
+/// }
+/// ```
 pub async fn exchange_authorization_code(
     token_endpoint: &str,
     client_id: &str,
-    code: &OAuthAuthorizationCode,
+    code: OAuthAuthorizationCode,
     verifier: &OAuthCodeVerifier,
     redirect_uri: &str,
     resource: Option<&str>,
@@ -355,7 +425,7 @@ async fn exchange_authorization_code_with_peer(
     peer: std::sync::Arc<HttpPeer>,
     token_endpoint: &str,
     client_id: &str,
-    code: &OAuthAuthorizationCode,
+    code: OAuthAuthorizationCode,
     verifier: &OAuthCodeVerifier,
     redirect_uri: &str,
     resource: Option<&str>,
@@ -367,7 +437,7 @@ async fn exchange_authorization_code_with_peer(
     validate_text(&verifier.0, 128)?;
     let mut form = vec![
         ("grant_type", "authorization_code".to_owned()),
-        ("code", code.0.clone()),
+        ("code", code.0),
         ("redirect_uri", redirect_uri.to_owned()),
         ("client_id", client_id.to_owned()),
         ("code_verifier", verifier.0.clone()),
@@ -558,7 +628,13 @@ fn scope_syntax_is_valid(value: &str) -> bool {
 }
 
 fn validate_resource(value: &str) -> Result<(), OAuthError> {
-    if value.is_empty() || value.len() > MAX_CALLBACK_VALUE || value.chars().any(char::is_control) {
+    if value.is_empty()
+        || value.len() > MAX_CALLBACK_VALUE
+        || value.contains('\\')
+        || value
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
         return Err(OAuthError::InvalidParameter);
     }
     let url = Url::parse(value).map_err(|_| OAuthError::InvalidParameter)?;
@@ -567,7 +643,14 @@ fn validate_resource(value: &str) -> Result<(), OAuthError> {
         || url.fragment().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
+        || url.port() == Some(0)
     {
+        return Err(OAuthError::InvalidParameter);
+    }
+    let endpoint_without_query = value
+        .split_once('?')
+        .map_or(value, |(endpoint, _)| endpoint);
+    if !is_public_https_endpoint(endpoint_without_query) {
         return Err(OAuthError::InvalidParameter);
     }
     Ok(())
@@ -607,7 +690,9 @@ struct CallbackRequest {
     host: String,
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<CallbackRequest, (u16, OAuthError)> {
+async fn read_request(
+    stream: &mut TcpStream,
+) -> Result<Option<CallbackRequest>, (u16, OAuthError)> {
     let mut bytes = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
     loop {
@@ -615,12 +700,12 @@ async fn read_request(stream: &mut TcpStream) -> Result<CallbackRequest, (u16, O
             return Err((431, OAuthError::InvalidCallback));
         }
         let chunk_size = (MAX_CALLBACK_HEADER - bytes.len()).min(chunk.len());
-        let read = stream
-            .read(&mut chunk[..chunk_size])
-            .await
-            .map_err(|_| (400, OAuthError::CallbackUnavailable))?;
+        let read = match stream.read(&mut chunk[..chunk_size]).await {
+            Ok(read) => read,
+            Err(_) => return Ok(None),
+        };
         if read == 0 {
-            return Err((400, OAuthError::InvalidCallback));
+            return Ok(None);
         }
         bytes.extend_from_slice(&chunk[..read]);
         if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -674,12 +759,12 @@ async fn read_request(stream: &mut TcpStream) -> Result<CallbackRequest, (u16, O
                 .split('?')
                 .next()
                 .ok_or((400, OAuthError::InvalidCallback))?;
-            return Ok(CallbackRequest {
+            return Ok(Some(CallbackRequest {
                 method: method.to_owned(),
                 target: target.to_owned(),
                 path: path.to_owned(),
                 host: host.ok_or((400, OAuthError::InvalidCallback))?,
-            });
+            }));
         }
     }
 }
@@ -711,9 +796,12 @@ fn parse_callback_query(
     Ok(params)
 }
 
-async fn write_response(stream: &mut TcpStream, status: u16, body: &str) -> Result<(), OAuthError> {
+async fn write_response<W>(stream: &mut W, status: u16, body: &str) -> Result<(), OAuthError>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
     let response = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
+        "HTTP/1.1 {status} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\n\r\n{body}",
         status_text(status),
         body.len()
     );
@@ -725,8 +813,25 @@ async fn write_response(stream: &mut TcpStream, status: u16, body: &str) -> Resu
     Ok(())
 }
 
-async fn write_success(stream: &mut TcpStream) -> Result<(), OAuthError> {
-    let body = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Authorization complete</title></head><body>Authorization complete. You may close this window.</body></html>";
+async fn write_response_best_effort<W>(stream: &mut W, status: u16, body: &str)
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let _ = write_response(stream, status, body).await;
+}
+
+async fn finish_callback_error<W>(stream: &mut W, status: u16, error: OAuthError) -> OAuthError
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    write_response_best_effort(stream, status, "").await;
+    error
+}
+
+async fn write_success<W>(stream: &mut W, body: &str) -> Result<(), OAuthError>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\n\r\n{body}",
         body.len()
@@ -737,6 +842,33 @@ async fn write_success(stream: &mut TcpStream) -> Result<(), OAuthError> {
         .map_err(|_| OAuthError::CallbackUnavailable)?;
     let _ = stream.shutdown().await;
     Ok(())
+}
+
+async fn finish_callback_success<W>(
+    stream: &mut W,
+    body: &str,
+    code: OAuthAuthorizationCode,
+) -> OAuthAuthorizationCode
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let _ = write_success(stream, body).await;
+    code
+}
+
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 fn status_text(status: u16) -> &'static str {

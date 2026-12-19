@@ -1,6 +1,8 @@
 use std::{
-    io::BufRead,
+    io::{self, BufRead},
+    pin::Pin,
     process::{Child, Command, Stdio},
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -162,7 +164,10 @@ fn authorization_url_rejects_unsafe_endpoint_and_fields() {
 
 #[tokio::test]
 async fn loopback_callback_checks_host_state_and_sends_safe_headers() {
-    let listener = OAuthLoopbackListener::bind().await.unwrap();
+    let listener =
+        OAuthLoopbackListener::bind_with_success_page("授权完成 <check>", "可关闭窗口 & 返回应用")
+            .await
+            .unwrap();
     let authority = Url::parse(listener.redirect_uri())
         .unwrap()
         .authority()
@@ -188,6 +193,8 @@ async fn loopback_callback_checks_host_state_and_sends_safe_headers() {
     }
     assert!(!response.contains("fixture-code"));
     assert!(!response.contains("fixture-state"));
+    assert!(response.contains("授权完成 &lt;check&gt;"));
+    assert!(response.contains("可关闭窗口 &amp; 返回应用"));
     assert!(!format!("{:?}", task.await.unwrap().unwrap()).contains("fixture-code"));
 }
 
@@ -341,6 +348,14 @@ async fn loopback_rejects_oversized_request_headers() {
     );
     let response = send_callback_prefix(&authority, &request, 8 * 1024).await;
     assert!(response.starts_with("HTTP/1.1 431") || response.starts_with("HTTP/1.1 400"));
+    for header in [
+        "Cache-Control: no-store",
+        "Referrer-Policy: no-referrer",
+        "X-Content-Type-Options: nosniff",
+        "Content-Security-Policy: default-src 'none'",
+    ] {
+        assert!(response.contains(header), "missing {header}");
+    }
     assert_eq!(
         task.await.unwrap().unwrap_err(),
         OAuthError::InvalidCallback
@@ -401,7 +416,7 @@ async fn offline_tls_exchange_and_refresh_are_pinned_and_parse_bearer_response()
         fixture.peer(),
         &fixture.endpoint(),
         "client",
-        &OAuthAuthorizationCode("fixture-code".into()),
+        OAuthAuthorizationCode("fixture-code".into()),
         &OAuthCodeVerifier("fixture-verifier".into()),
         "http://127.0.0.1:43123/callback",
         None,
@@ -491,7 +506,7 @@ async fn token_exchange_rejects_errors_redirect_non_bearer_and_oversized_body_wi
             fixture.peer(),
             &fixture.endpoint(),
             "client",
-            &OAuthAuthorizationCode("fixture-code".into()),
+            OAuthAuthorizationCode("fixture-code".into()),
             &OAuthCodeVerifier("fixture-verifier".into()),
             "http://127.0.0.1:43123/callback",
             None,
@@ -514,7 +529,7 @@ async fn token_exchange_rejects_errors_redirect_non_bearer_and_oversized_body_wi
             fixture.peer(),
             &fixture.endpoint(),
             "client",
-            &OAuthAuthorizationCode("fixture-code".into()),
+            OAuthAuthorizationCode("fixture-code".into()),
             &OAuthCodeVerifier("fixture-verifier".into()),
             "http://127.0.0.1:43123/callback",
             None
@@ -536,7 +551,7 @@ async fn public_token_exchange_rejects_non_public_endpoints_before_network() {
             exchange_authorization_code(
                 endpoint,
                 "client",
-                &OAuthAuthorizationCode("fixture-code".into()),
+                OAuthAuthorizationCode("fixture-code".into()),
                 &OAuthCodeVerifier("fixture-verifier".into()),
                 "http://127.0.0.1:43123/callback",
                 None
@@ -683,4 +698,209 @@ fn pem(label: &str, der: &[u8]) -> String {
     }
     output.push_str(&format!("-----END {label}-----\n"));
     output
+}
+
+#[test]
+fn review_resource_rejects_non_public_hosts_and_preserves_queries() {
+    for resource in [
+        "https://127.0.0.1/resource",
+        "https://10.0.0.1/resource",
+        "https://169.254.169.254/resource",
+        "https://[::1]/resource",
+        "https://[::ffff:127.0.0.1]/resource",
+        "https://127.0.0.1/resource?tenant=work",
+        "https://localhost/resource",
+        "https://service.internal/resource",
+        "https://api.example.com:0/resource",
+    ] {
+        assert_eq!(
+            validate_resource(resource),
+            Err(OAuthError::InvalidParameter),
+            "{resource}"
+        );
+    }
+    assert!(validate_resource("https://api.example.com/resource").is_ok());
+    assert!(validate_resource("https://api.example.com/resource?tenant=work").is_ok());
+}
+
+#[tokio::test]
+async fn callback_response_write_failures_preserve_the_callback_result() {
+    let mut writer = FailingWriter;
+    assert_eq!(
+        finish_callback_error(&mut writer, 400, OAuthError::StateMismatch).await,
+        OAuthError::StateMismatch
+    );
+    let code = finish_callback_success(
+        &mut writer,
+        "localized page",
+        OAuthAuthorizationCode("fixture-code".into()),
+    )
+    .await;
+    assert_eq!(code.0, "fixture-code");
+}
+
+struct FailingWriter;
+
+impl tokio::io::AsyncWrite for FailingWriter {
+    fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<io::Result<usize>> {
+        Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn review_authorization_endpoint_rejects_all_existing_queries() {
+    let pkce = OAuthPkce::generate().unwrap();
+    for query in [
+        "state=other",
+        "code_challenge=other",
+        "response_type=token",
+        "client_id=other",
+        "tenant=work",
+    ] {
+        assert_eq!(
+            pkce.authorization_url(
+                &format!("https://auth.example.com/authorize?{query}"),
+                "client",
+                "http://127.0.0.1:43123/callback",
+                None,
+                None
+            ),
+            Err(OAuthError::InvalidEndpoint)
+        );
+    }
+}
+
+#[test]
+fn review_token_debug_redacts_provider_controlled_scope() {
+    let response = OAuthTokenResponse {
+        access_token: McpSecretToken::new("fixture-sensitive-value").unwrap(),
+        refresh_token: None,
+        expires_in: None,
+        scope: Some("fixture-sensitive-value".into()),
+    };
+    assert!(!format!("{response:?}").contains("fixture-sensitive-value"));
+}
+
+#[tokio::test]
+async fn review_empty_preconnection_does_not_abort_authorization() {
+    let listener = OAuthLoopbackListener::bind().await.unwrap();
+    let authority = Url::parse(listener.redirect_uri())
+        .unwrap()
+        .authority()
+        .to_owned();
+    let mut empty = AsyncTcpStream::connect(&authority).await.unwrap();
+    empty.shutdown().await.unwrap();
+    let task = tokio::spawn(async move {
+        listener
+            .wait_for_callback(&OAuthState("s".into()), Duration::from_secs(3))
+            .await
+    });
+    let request =
+        format!("GET /callback?state=s&code=fixture-code HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+    let _ = send_callback(&authority, &request).await;
+    assert_eq!(task.await.unwrap().unwrap().0, "fixture-code");
+}
+
+#[tokio::test]
+async fn review_idle_preconnection_cannot_block_a_later_callback() {
+    let listener = OAuthLoopbackListener::bind().await.unwrap();
+    let authority = Url::parse(listener.redirect_uri())
+        .unwrap()
+        .authority()
+        .to_owned();
+    let _idle = AsyncTcpStream::connect(&authority).await.unwrap();
+    let task = tokio::spawn(async move {
+        listener
+            .wait_for_callback_with_read_timeout(
+                &OAuthState("s".into()),
+                Duration::from_secs(2),
+                Duration::from_millis(25),
+            )
+            .await
+    });
+    let mut callback = AsyncTcpStream::connect(&authority).await.unwrap();
+    callback
+        .write_all(
+            format!(
+                "GET /callback?state=s&code=fixture-code HTTP/1.1\r\nHost: {authority}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(task.await.unwrap().unwrap().0, "fixture-code");
+}
+
+#[tokio::test]
+async fn review_error_responses_all_have_safe_headers() {
+    for (method, path, host, expected_status) in [
+        ("GET", "/callback?state=wrong", "{authority}", "400"),
+        ("POST", "/callback?state=s", "{authority}", "405"),
+        ("GET", "/favicon.ico", "{authority}", "404"),
+    ] {
+        let listener = OAuthLoopbackListener::bind().await.unwrap();
+        let authority = Url::parse(listener.redirect_uri())
+            .unwrap()
+            .authority()
+            .to_owned();
+        let task = tokio::spawn(async move {
+            listener
+                .wait_for_callback(&OAuthState("s".into()), Duration::from_secs(2))
+                .await
+        });
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n\r\n",
+            host.replace("{authority}", &authority)
+        );
+        let response = send_callback(&authority, &request).await;
+        task.abort();
+        assert!(response.starts_with(&format!("HTTP/1.1 {expected_status}")));
+        for header in [
+            "Cache-Control: no-store",
+            "Referrer-Policy: no-referrer",
+            "X-Content-Type-Options: nosniff",
+            "Content-Security-Policy: default-src 'none'",
+        ] {
+            assert!(
+                response.contains(header),
+                "missing {header} on {expected_status}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn review_token_exchange_rejects_invalid_json_field_shapes() {
+    for body in [
+        json!([]),
+        json!(null),
+        json!("fixture-value"),
+        json!({"access_token":"fixture-access", "token_type":"Bearer", "refresh_token":""}),
+        json!({"access_token":"fixture-access", "token_type":"Bearer", "expires_in":-1}),
+        json!({"access_token":"fixture-access", "token_type":"Bearer", "expires_in":"60"}),
+    ] {
+        let fixture = TlsTokenFixture::start(200, body.to_string()).await;
+        assert_eq!(
+            exchange_authorization_code_with_peer(
+                fixture.peer(),
+                &fixture.endpoint(),
+                "client",
+                OAuthAuthorizationCode("fixture-code".into()),
+                &OAuthCodeVerifier("fixture-verifier".into()),
+                "http://127.0.0.1:43123/callback",
+                None
+            )
+            .await
+            .unwrap_err(),
+            OAuthError::InvalidTokenResponse
+        );
+    }
 }
