@@ -14,18 +14,97 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
   const get = id => document.getElementById(id);
   const all = selector => [...document.querySelectorAll(selector)];
   let stage = 'organizer-start';
+  window.organizerStage = stage;
+  const wakeWaiters = new Set();
+  const wakeOrganizer = () => {
+    for (const wake of [...wakeWaiters]) wake();
+  };
+  function registerWake(wake) {
+    wakeWaiters.add(wake);
+    window.__organizerWake = wakeOrganizer;
+    return () => {
+      wakeWaiters.delete(wake);
+      if (wakeWaiters.size === 0 && window.__organizerWake === wakeOrganizer) {
+        delete window.__organizerWake;
+      }
+    };
+  }
   async function wait(name, check, interval = 35) {
     stage = name;
+    window.organizerStage = stage;
     const start = Date.now();
-    while (!check()) {
-      if (Date.now() - start > 10000) throw Error();
-      await new Promise(resolve => setTimeout(resolve, interval));
-    }
+    if (check()) return;
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      let timer;
+      let observer;
+      let unregisterWake = () => {};
+      const cleanup = () => {
+        settled = true;
+        observer?.disconnect();
+        for (const event of ['focusin', 'focusout', 'input', 'change', 'close']) {
+          document.removeEventListener(event, recheck, true);
+        }
+        window.removeEventListener('hashchange', recheck);
+        if (timer !== undefined) clearTimeout(timer);
+        unregisterWake();
+      };
+      const fail = error => {
+        if (settled) return;
+        cleanup();
+        reject(error);
+      };
+      const schedule = elapsed => {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = undefined;
+          recheck();
+        }, Math.min(interval, Math.max(0, 10000 - elapsed)));
+      };
+      const recheck = () => {
+        if (settled) return;
+        const elapsed = Date.now() - start;
+        if (elapsed > 10000) {
+          fail(Error());
+          return;
+        }
+        try {
+          if (check()) {
+            cleanup();
+            resolve();
+            return;
+          }
+        } catch (error) {
+          fail(error);
+          return;
+        }
+        schedule(elapsed);
+      };
+      observer = new MutationObserver(recheck);
+      observer.observe(document.documentElement || document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      });
+      for (const event of ['focusin', 'focusout', 'input', 'change', 'close']) {
+        document.addEventListener(event, recheck, true);
+      }
+      window.addEventListener('hashchange', recheck);
+      unregisterWake = registerWake(recheck);
+      schedule(Date.now() - start);
+    });
   }
   async function checkpoint(name) {
+    window.__organizerWake?.();
+    stage = name;
+    window.organizerStage = stage;
     window.organizerStatus = name;
+    window.__organizerWake?.();
     await wait(name, () => window.organizerAck === name);
+    window.__organizerWake?.();
     window.organizerStatus = 'waiting';
+    window.__organizerWake?.();
   }
   function edit(id,value) {
     const element = get(id);
@@ -400,5 +479,8 @@ async function runOrganizer(port, phase, supportsDiagnostics) {
     if (!window.organizerStatus?.startsWith('organizer-diagnostics-')) {
       window.organizerStatus = stage === 'organizer-model' && get('language-panel') ? 'organizer-still-on-language' : stage;
     }
+  } finally {
+    wakeWaiters.clear();
+    delete window.__organizerWake;
   }
 }

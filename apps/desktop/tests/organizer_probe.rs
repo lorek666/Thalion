@@ -276,8 +276,11 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
     let mut previous = None;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(75) {
-        let value =
-            super::evaluate(window, "window.organizerStatus || 'waiting'").unwrap_or_default();
+        let value = super::evaluate(
+            window,
+            "try { if (window.__organizerWake) window.__organizerWake(); } catch (_) {} window.organizerStatus || 'waiting'",
+        )
+        .unwrap_or_default();
         let status = value.trim_matches('"');
         match status {
             "passed" if checks.peek().is_none() || phase == "organizer-advice" => {
@@ -309,8 +312,13 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
                 if !verify(name).unwrap_or(false) {
                     return Err(format!("files-{name}"));
                 }
-                if super::evaluate(window, &format!("window.organizerAck = '{name}'; true"))
-                    .as_deref()
+                if super::evaluate(
+                    window,
+                    &format!(
+                        "window.organizerAck = '{name}'; if (window.__organizerWake) window.__organizerWake(); true"
+                    ),
+                )
+                .as_deref()
                     != Some("true")
                 {
                     return Err("organizer-ack".into());
@@ -330,5 +338,15 @@ pub(super) fn run(window: &WebviewWindow, phase: &str, folder: &Path) -> Result<
         }
         thread::sleep(Duration::from_millis(40));
     }
-    Err("organizer-timeout".into())
+    let stage = super::evaluate(window, "window.organizerStage || 'unknown'")
+        .map(|value| value.trim_matches('"').to_owned())
+        .filter(|stage| {
+            !stage.is_empty()
+                && stage.len() < 48
+                && stage
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        .unwrap_or_else(|| "unknown".into());
+    Err(format!("organizer-timeout:{stage}"))
 }
