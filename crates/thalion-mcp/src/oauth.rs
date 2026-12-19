@@ -61,6 +61,7 @@ impl fmt::Display for OAuthError {
 
 impl std::error::Error for OAuthError {}
 
+/// A PKCE verifier that must remain secret until the authorization code is exchanged.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OAuthCodeVerifier(String);
 
@@ -70,6 +71,7 @@ impl fmt::Debug for OAuthCodeVerifier {
     }
 }
 
+/// An opaque anti-CSRF value that the authorization server must return unchanged.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OAuthState(String);
 
@@ -79,6 +81,7 @@ impl fmt::Debug for OAuthState {
     }
 }
 
+/// A single-use authorization code received through the loopback callback.
 pub struct OAuthAuthorizationCode(String);
 
 impl fmt::Debug for OAuthAuthorizationCode {
