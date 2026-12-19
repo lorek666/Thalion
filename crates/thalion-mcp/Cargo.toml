@@ -9,15 +9,18 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 futures.workspace = true
+getrandom.workspace = true
 http-body-util.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-client"] }
 serde_json.workspace = true
+sha2.workspace = true
 sse-stream.workspace = true
 thalion-core = { path = "../thalion-core" }
 thalion-tools = { path = "../thalion-tools" }
-tokio = { workspace = true, features = ["io-util", "process", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
