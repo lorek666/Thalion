@@ -64,6 +64,7 @@ pub struct McpStoreHost {
     home: PathBuf,
     credentials: Arc<dyn McpCredentialStore>,
     state: Arc<Mutex<CatalogState>>,
+    idle: Arc<tokio::sync::Notify>,
     revoke_gate: Arc<tokio::sync::Mutex<()>>,
     runtime: Arc<McpRuntime>,
     closed: Arc<AtomicBool>,
@@ -79,6 +80,7 @@ impl McpStoreHost {
             home,
             credentials,
             state: Arc::default(),
+            idle: Arc::new(tokio::sync::Notify::new()),
             revoke_gate: Arc::default(),
             runtime: Arc::new(McpRuntime::default()),
             closed: Arc::new(AtomicBool::new(false)),
@@ -170,6 +172,7 @@ impl McpStoreHost {
         };
         let _busy = BusyGuard {
             state: self.state.clone(),
+            idle: self.idle.clone(),
             id: id.to_owned(),
         };
         if registered {
@@ -295,6 +298,7 @@ impl McpStoreHost {
         let worker_id = operation_id.clone();
         let busy = BusyGuard {
             state: state.clone(),
+            idle: self.idle.clone(),
             id: operation_id.clone(),
         };
         tauri::async_runtime::spawn(async move {
@@ -359,6 +363,7 @@ impl McpStoreHost {
                 let acquired_busy = state.busy.insert(id.clone());
                 let busy = acquired_busy.then(|| BusyGuard {
                     state: busy_state.clone(),
+                    idle: self.idle.clone(),
                     id: id.clone(),
                 });
                 disconnect.push((id, busy));
@@ -392,6 +397,7 @@ impl McpStoreHost {
         let (endpoint, generation) = self.begin_registration(id, false)?;
         let _busy = BusyGuard {
             state: self.state.clone(),
+            idle: self.idle.clone(),
             id: id.to_owned(),
         };
         let result = self
@@ -417,6 +423,7 @@ impl McpStoreHost {
         let (endpoint, generation) = self.begin_registration(id, true)?;
         let _busy = BusyGuard {
             state: self.state.clone(),
+            idle: self.idle.clone(),
             id: id.to_owned(),
         };
         let account = self
@@ -527,6 +534,7 @@ impl McpStoreHost {
         };
         let _busy = BusyGuard {
             state: self.state.clone(),
+            idle: self.idle.clone(),
             id: id.to_owned(),
         };
         let partition = mcp_account_partition(account).map_err(|_| "unavailable")?;
@@ -590,6 +598,7 @@ impl McpStoreHost {
         };
         let _busy = BusyGuard {
             state: self.state.clone(),
+            idle: self.idle.clone(),
             id: id.to_owned(),
         };
         self.runtime
@@ -618,16 +627,16 @@ impl McpStoreHost {
     pub async fn shutdown(&self) -> Result<(), &'static str> {
         self.closed.store(true, Ordering::Release);
         loop {
-            let busy = self
-                .state
-                .lock()
-                .map_err(|_| "unavailable")?
-                .busy
-                .is_empty();
-            if busy {
+            let mut notified = std::pin::pin!(self.idle.notified());
+            notified.as_mut().enable();
+            let busy = {
+                let state = self.state.lock().map_err(|_| "unavailable")?;
+                !state.busy.is_empty()
+            };
+            if !busy {
                 break;
             }
-            tokio::task::yield_now().await;
+            notified.await;
         }
         if let Ok(mut state) = self.state.lock() {
             state.enabled.clear();
@@ -647,16 +656,19 @@ impl McpStoreHost {
 
 struct BusyGuard {
     state: Arc<Mutex<CatalogState>>,
+    idle: Arc<tokio::sync::Notify>,
     id: String,
 }
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.busy.remove(&self.id);
+        drop(state);
+        self.idle.notify_waiters();
     }
 }
 

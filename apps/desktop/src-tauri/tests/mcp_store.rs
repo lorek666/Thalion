@@ -3,7 +3,12 @@ use std::{
     error::Error,
     io,
     num::NonZeroUsize,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    task::{Context, Poll, Wake, Waker},
     time::Duration,
 };
 
@@ -64,6 +69,12 @@ struct BlockingDeleteCredentials {
     entries: Credentials,
     started: mpsc::Sender<()>,
     release: Mutex<mpsc::Receiver<()>>,
+}
+
+struct NoopWake;
+
+impl Wake for NoopWake {
+    fn wake(self: Arc<Self>) {}
 }
 
 impl McpCredentialStore for BlockingDeleteCredentials {
@@ -670,6 +681,92 @@ async fn enabled_tool_registration_and_shutdown_keep_the_permission_and_data_bou
             .await,
         Err("unavailable")
     );
+    Ok(())
+}
+
+#[test]
+fn shutdown_waits_for_busy_work_without_spin_and_wakes_when_it_finishes()
+-> Result<(), Box<dyn Error>> {
+    let (parked_tx, parked_rx) = mpsc::sync_channel(1);
+    let waiting_for_park = Arc::new(AtomicBool::new(false));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_park({
+            let waiting_for_park = waiting_for_park.clone();
+            move || {
+                if waiting_for_park.load(Ordering::Acquire) {
+                    let _ = parked_tx.try_send(());
+                }
+            }
+        })
+        .build()?;
+
+    runtime.block_on(async {
+        let home = isolated_profile()?;
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let credentials = Arc::new(BlockingDeleteCredentials {
+            entries: Credentials::default(),
+            started: started_tx,
+            release: Mutex::new(release_rx),
+        });
+        credentials.save(
+            "mail",
+            "alice",
+            &McpSecretToken::new("fixtureCredentialAlice")?,
+        )?;
+        let host = Arc::new(McpStoreHost::with_credentials(
+            home.path().to_owned(),
+            credentials,
+        ));
+        host_ok(host.bind_account("mail", "alice"))?;
+
+        let retiring_host = host.clone();
+        let retire = tokio::spawn(async move { retiring_host.revoke("mail").await });
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(2)))
+            .await??;
+
+        let shutdown_host = host.clone();
+        let shutdown = tokio::spawn(async move { shutdown_host.shutdown().await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if host.toggle("mail", true) == Err("unavailable") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+
+        waiting_for_park.store(true, Ordering::Release);
+        tokio::task::spawn_blocking(move || parked_rx.recv_timeout(Duration::from_secs(5)))
+            .await??;
+        assert!(!shutdown.is_finished());
+
+        release_tx.send(())?;
+        let retire_result = tokio::time::timeout(Duration::from_secs(2), retire).await??;
+        host_ok(retire_result)?;
+        let shutdown_result = tokio::time::timeout(Duration::from_secs(2), shutdown).await??;
+        host_ok(shutdown_result)?;
+        Ok::<_, Box<dyn Error>>(())
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_returns_immediately_when_no_operation_is_busy() -> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let host =
+        McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(Credentials::default()));
+    let mut shutdown = Box::pin(host.shutdown());
+    let waker = Waker::from(Arc::new(NoopWake));
+    let mut context = Context::from_waker(&waker);
+    match shutdown.as_mut().poll(&mut context) {
+        Poll::Ready(result) => host_ok(result)?,
+        Poll::Pending => {
+            return Err(io::Error::other("idle shutdown did not complete on first poll").into());
+        }
+    }
     Ok(())
 }
 
