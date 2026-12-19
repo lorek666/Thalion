@@ -16,7 +16,8 @@ use thalion_core::store::{AsyncStore, ExplicitMemory, UiLanguage};
 use thalion_core::tool::{CheckpointStore, new_tool_id};
 use thalion_providers::desktop::ConfiguredModel;
 use thalion_tools::{
-    PreparedWorkspaceDiagnostic, SelectedWorkspace, ToolRegistry, register_organizer_tools,
+    FileCheckpointStore, PreparedWorkspaceDiagnostic, SelectedWorkspace, ToolRegistry,
+    register_organizer_tools,
 };
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -235,6 +236,57 @@ impl FolderConversation {
                 live.cancel.cancel();
                 true
             })
+    }
+
+    pub(crate) fn stop_active(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.live.as_ref().is_some_and(|live| {
+            if live.cancel.is_cancelled() {
+                return false;
+            }
+            live.cancel.cancel();
+            true
+        })
+    }
+
+    pub(crate) fn checkpoint_gc_store(&self) -> Option<Arc<FileCheckpointStore>> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.closed || state.picking || state.live.is_some() {
+            return None;
+        }
+        drop(state);
+        self.workspace.open_checkpoints().ok()
+    }
+
+    pub(crate) fn checkpoint_gc_protected_tasks(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut protected = state.undoable.iter().cloned().collect::<Vec<_>>();
+        if let Some(live) = &state.live {
+            protected.push(live.id.clone());
+        }
+        protected.sort();
+        protected.dedup();
+        protected
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_activity(&self) -> thalion_core::tool::CancelToken {
+        let activity = Arc::new(Activity::new(self.workspace.path(), |_| true));
+        let cancel = activity.cancel.clone();
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live = Some(activity);
+        cancel
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_undoable_task(&self, task: String) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .undoable
+            .insert(task);
     }
 
     pub(crate) fn answer(&self, key: &ReviewKey, approve: bool) -> bool {

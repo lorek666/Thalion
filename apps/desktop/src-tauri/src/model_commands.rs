@@ -42,7 +42,7 @@ impl WindowState {
 }
 
 pub(crate) struct ModelHost {
-    document: chat::Document,
+    document: Arc<chat::Document>,
     home: PathBuf,
     auto_extract_enabled: Arc<AtomicBool>,
     state: Arc<Mutex<WindowState>>,
@@ -52,7 +52,7 @@ pub(crate) struct ModelHost {
 impl ModelHost {
     pub(crate) fn new(home: PathBuf) -> Self {
         Self {
-            document: chat::Document::default(),
+            document: Arc::new(chat::Document::default()),
             home,
             auto_extract_enabled: Arc::new(AtomicBool::new(true)),
             state: Arc::default(),
@@ -62,6 +62,14 @@ impl ModelHost {
 
     pub(crate) fn reset_document(&self) {
         self.document.reset();
+    }
+
+    pub(crate) fn stop_active_task(&self) -> bool {
+        self.document.stop_active()
+    }
+
+    pub(crate) fn job_document(&self) -> Arc<chat::Document> {
+        self.document.clone()
     }
 
     pub(crate) fn auto_extract_flag(&self) -> impl Fn() -> bool + Send + Sync + 'static {

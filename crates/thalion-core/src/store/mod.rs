@@ -52,6 +52,7 @@ pub use explicit_memory::{
     ExplicitMemory, MemoryEntry, MemoryError, MemoryIntent, MemoryScope, memory_intent,
     sensitive_memory,
 };
+pub(crate) use jobs::JobQueueLock;
 pub use jobs::{JobAttempt, JobError, JobKind, JobOutcome, JobQueue, JobRecord, JobStatus};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use mcp_credentials::{

@@ -540,6 +540,147 @@ class CheckScripts(unittest.TestCase):
             self.assertFalse(path.with_name(path.name + "-wal").exists())
             self.assertFalse(path.with_name(path.name + "-shm").exists())
 
+    def jobs_router_fixture(self):
+        task = "z18-jobs-router"
+        runtime = self.output.parent / "runtime"
+        runtime.mkdir()
+        ids = [
+            "01JGF4M2V0AAAAAAAAAAAAAAAA", "01JGF4M2V0BBBBBBBBBBBBBBBB",
+            "01JGF4M2V0CCCCCCCCCCCCCCCC", "01JGF4M2V0DDDDDDDDDDDDDDDD",
+            "01JGF4M2V0EEEEEEEEEEEEEEEE", "01JGF4M2V0FFFFFFFFFFFFFFFF",
+            "01JGF4M2V0GGGGGGGGGGGGGGGG", "01JGF4M2V0HHHHHHHHHHHHHHHH",
+            "01JGF4M2V0JJJJJJJJJJJJJJJJ",
+        ]
+        rows = [
+            (ids[0], "scheduled", "failed"),
+            (ids[1], "checkpoint_gc", "succeeded"),
+            (ids[2], "checkpoint_gc", "succeeded"),
+            (ids[3], "memory_extract", "succeeded"),
+            (ids[4], "compact", "succeeded"),
+            (ids[5], "checkpoint_gc", "cancelled"),
+            (ids[6], "compact", "paused"),
+            (ids[7], "compact", "paused"),
+            (ids[8], "memory_extract", "paused"),
+        ]
+        jobs_home = runtime / "jobs-router"
+        jobs_home.mkdir()
+        database = jobs_home / "thalion.db"
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower(), "wal")
+            db.execute("CREATE TABLE jobs (id TEXT, kind TEXT, status TEXT, progress REAL, payload_json TEXT, result_json TEXT, error TEXT)")
+            for job_id, kind, status in rows:
+                target = "01JGF4M2V0" + "K" * 16
+                db.execute("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+                           (job_id, kind, status, 1 if status == "succeeded" else 0,
+                            json.dumps({"target": target, "attempt": None})))
+            db.commit()
+        jobs = [{"id": job_id, "kind": kind, "status": status,
+                 "progress": 1 if status == "succeeded" else 0}
+                for job_id, kind, status in rows]
+        proof = {
+            "empty_builder": True,
+            "duplicate_kind": "compact",
+            "registered_kinds": ["compact", "memory_extract", "checkpoint_gc"],
+            "has_routes": {"compact": True, "memory_extract": True,
+                           "checkpoint_gc": True, "mcp_refresh": False,
+                           "scheduled": False},
+            "debug": "JobRouter { registered_kinds: [Compact, MemoryExtract, CheckpointGc] }",
+            "peak_concurrent": 2,
+            "start_order": ["checkpoint_gc", "checkpoint_gc", "compact", "memory_extract"],
+            "compact_before_memory": True,
+            "scheduled_status": "failed",
+            "scheduled_handler_calls": 0,
+            "route_calls": {"compact": 3, "memory_extract": 1, "checkpoint_gc": 3},
+            "cancel_job_id": ids[5], "cancel_ms": 14, "cancel_status": "cancelled",
+            "shutdown_ids": ids[6:], "shutdown_paused": True, "shutdown_running": 0,
+            "shutdown_cancel_observed": True,
+            "snapshot": {"jobs": jobs, "runningCount": 0, "queuedCount": 0, "pausedCount": 3},
+        }
+        proof_path = self.output / "jobs-router.json"
+        proof_path.write_text(json.dumps(proof), encoding="utf-8")
+        return task, database, proof_path, proof
+
+    def test_jobs_router_checker_requires_real_routing_snapshot_and_shutdown(self):
+        task = "z18-jobs-router"
+        self.check(task, False)
+        task, database, proof_path, proof = self.jobs_router_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        original = proof_path.read_bytes()
+        for patch in ({"peak_concurrent": 3}, {"cancel_ms": 1000},
+                      {"scheduled_status": "succeeded"},
+                      {"start_order": ["checkpoint_gc", "checkpoint_gc", "memory_extract", "compact"]},
+                      {"start_order": ["checkpoint_gc", "checkpoint_gc", "compact", "memory_extract", "scheduled"]},
+                      {"shutdown_running": 1}, {"has_routes": {"scheduled": True}},
+                      {"route_calls": {"compact": 0, "memory_extract": 1, "checkpoint_gc": 3}}):
+            proof_path.write_text(json.dumps({**proof, **patch}), encoding="utf-8")
+            self.check(task, False)
+        proof_path.write_bytes(original)
+        reversed_snapshot = json.loads(original)
+        reversed_snapshot["snapshot"]["jobs"].reverse()
+        proof_path.write_text(json.dumps(reversed_snapshot), encoding="utf-8")
+        self.check(task, False)
+        proof_path.write_bytes(original)
+
+        for target in (proof_path,):
+            broken = json.loads(original)
+            broken["snapshot"]["jobs"][0]["payload_json"] = {"target": "hidden"}
+            target.write_text(json.dumps(broken), encoding="utf-8")
+            self.check(task, False)
+            target.write_bytes(original)
+
+        marker = "SYNTHETIC_ROUTER_SECRET_MARKER"
+        broken = json.loads(original)
+        broken["debug"] += marker
+        proof_path.write_text(json.dumps(broken), encoding="utf-8")
+        self.check(task, False)
+        proof_path.write_bytes(original)
+        broken = json.loads(original)
+        broken["snapshot"]["jobs"][0]["kind"] += marker
+        proof_path.write_text(json.dumps(broken), encoding="utf-8")
+        self.check(task, False)
+        proof_path.write_bytes(original)
+
+        db_original = database.read_bytes()
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (proof["cancel_job_id"],))
+            db.commit()
+        self.check(task, False)
+        database.write_bytes(db_original)
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (proof["shutdown_ids"][0],))
+            db.commit()
+        self.check(task, False)
+        database.write_bytes(db_original)
+        for path in (database, database.with_name(database.name + "-wal"),
+                     database.with_name(database.name + "-shm")):
+            original_bytes = path.read_bytes() if path.exists() else None
+            path.write_bytes(marker.encode())
+            self.check(task, False)
+            if original_bytes is None:
+                path.unlink()
+            else:
+                path.write_bytes(original_bytes)
+
+        sidecars = [database.with_name(database.name + suffix) for suffix in ("-wal", "-shm")]
+        sidecar_snapshots = {
+            path: (path.read_bytes(), path.stat().st_mtime_ns) for path in sidecars if path.exists()
+        }
+        paths = (database, proof_path)
+        snapshots = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths}
+        self.check(task, True)
+        for path, (contents, mtime) in snapshots.items():
+            self.assertEqual(path.read_bytes(), contents)
+            self.assertEqual(path.stat().st_mtime_ns, mtime)
+        for path in sidecars:
+            if path in sidecar_snapshots:
+                contents, mtime = sidecar_snapshots[path]
+                self.assertEqual(path.read_bytes(), contents)
+                self.assertEqual(path.stat().st_mtime_ns, mtime)
+            else:
+                self.assertFalse(path.exists())
+
     def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
         task = "f06-refuse-sort"
         names = ("a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt")

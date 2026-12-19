@@ -1,5 +1,51 @@
 use super::*;
 
+#[test]
+fn stop_active_cancels_current_activity_without_clearing_undoable_tasks() {
+    let profile = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let chat =
+        FolderConversation::new(SelectedWorkspace::select(profile.path(), folder.path()).unwrap());
+    let activity = Arc::new(Activity::new(folder.path(), |_| true));
+    let cancel = activity.cancel.clone();
+    {
+        let mut state = chat.state.lock().unwrap();
+        state.live = Some(activity);
+        state.undoable.insert("previously-undoable-task".into());
+    }
+
+    assert!(chat.stop_active());
+    assert!(cancel.is_cancelled());
+    let mut state = chat.state.lock().unwrap();
+    assert!(state.live.is_some());
+    assert!(state.undoable.contains("previously-undoable-task"));
+    state.live = None;
+    drop(state);
+    assert!(!chat.stop_active());
+}
+
+#[test]
+fn checkpoint_gc_protected_ids_include_live_and_undoable_tasks() {
+    let profile = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let chat =
+        FolderConversation::new(SelectedWorkspace::select(profile.path(), folder.path()).unwrap());
+    let active = Arc::new(Activity::new(folder.path(), |_| true));
+    let active_id = active.id.clone();
+    {
+        let mut state = chat.state.lock().unwrap();
+        state.live = Some(active);
+        state.undoable.insert("undoable-task-id".into());
+    }
+
+    let protected = chat.checkpoint_gc_protected_tasks();
+
+    assert_eq!(protected.len(), 2);
+    assert!(protected.contains(&active_id));
+    assert!(protected.contains(&"undoable-task-id".to_owned()));
+    assert!(chat.checkpoint_gc_store().is_none());
+}
+
 #[tokio::test]
 async fn explicit_replacement_uses_the_host_session_and_rejects_stale_input() {
     use super::memory::{MemoryChange, MemoryCommandError};
