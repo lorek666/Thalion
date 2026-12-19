@@ -5,10 +5,12 @@ mod router;
 mod router_integration_tests;
 #[cfg(test)]
 mod router_tests;
+mod schedule;
 #[cfg(test)]
 mod tests;
 
 pub use router::{JobRouter, JobRouterBuilder, JobRouterError};
+pub use schedule::{CronError, CronSchedule, MissedRuns};
 
 pub use crate::store::{JobError, JobKind, JobRecord, JobStatus};
 use crate::{

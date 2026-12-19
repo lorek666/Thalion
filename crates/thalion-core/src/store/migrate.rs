@@ -12,7 +12,7 @@ pub(crate) struct Migration {
 }
 
 /// The current schema version. Migrations only move forward.
-pub const LATEST_VERSION: u32 = 7;
+pub const LATEST_VERSION: u32 = 8;
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -42,6 +42,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 7,
         sql: V7_SQL,
+    },
+    Migration {
+        version: 8,
+        sql: V8_SQL,
     },
 ];
 
@@ -204,6 +208,22 @@ CREATE TABLE desktop_model_selection (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   record_version INTEGER NOT NULL CHECK (record_version > 0),
   selection_ref BLOB NOT NULL CHECK (record_version <> 1 OR length(selection_ref) = 16)
+) STRICT;
+"#;
+
+const V8_SQL: &str = r#"
+CREATE TABLE scheduled_jobs (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  cron_expr TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('compact', 'memory_extract', 'mcp_refresh', 'checkpoint_gc', 'scheduled')),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  has_side_effects INTEGER NOT NULL CHECK (has_side_effects IN (0, 1)),
+  last_run_at TEXT,
+  next_run_at TEXT,
+  missed_count INTEGER NOT NULL DEFAULT 0 CHECK (missed_count >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 ) STRICT;
 "#;
 
