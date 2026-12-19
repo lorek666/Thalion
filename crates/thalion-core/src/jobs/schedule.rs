@@ -228,7 +228,7 @@ fn day_exists_in_selected_months(day_of_month: Field, month: Field) -> bool {
 }
 
 fn parse_field(expression: &str, min: u8, max: u8, day_of_week: bool) -> Result<Field, CronError> {
-    let wildcard = expression.contains('*');
+    let wildcard = expression == "*" || (expression.starts_with("*/") && !expression.contains(','));
     let mut values = 0_u64;
     for term in expression.split(',') {
         if term.is_empty() {

@@ -6,9 +6,7 @@ use time::{
 };
 use ulid::Ulid;
 
-use crate::store::{
-    JobKind, MissedSchedule, NewScheduledJob, ScheduledJobError, ScheduledJobStore,
-};
+use crate::store::{JobKind, NewScheduledJob, ScheduledJobError, ScheduledJobStore};
 
 use super::MAX_SCHEDULED_JOBS;
 
@@ -201,7 +199,7 @@ fn disabling_clears_next_run_and_reenabling_does_not_backfill_missed_runs() {
 }
 
 #[test]
-fn reconcile_counts_the_due_boundary_without_enqueuing_or_backfilling() {
+fn reconcile_leaves_the_due_boundary_for_claim_due() {
     let (_home, mut store) = open();
     let job = store
         .create(input("daily", "0 12 * * *"), local(11, 59), utc(0))
@@ -209,36 +207,34 @@ fn reconcile_counts_the_due_boundary_without_enqueuing_or_backfilling() {
     assert_eq!(job.next_run_at, Some(local(12, 0)));
 
     let summary = store.reconcile_missed(local(12, 0), utc(1), 10).unwrap();
-    assert_eq!(
-        summary.schedules,
-        vec![MissedSchedule {
-            id: job.id,
-            added: 1,
-            capped: false,
-            total: 1,
-        }]
-    );
-    assert_eq!(summary.total_added, 1);
+    assert!(summary.schedules.is_empty());
+    assert_eq!(summary.total_added, 0);
     let updated = store.get(job.id).unwrap().unwrap();
-    assert_eq!(updated.missed_count, 1);
-    assert_eq!(
-        updated.next_run_at,
-        Some(
-            local(12, 0)
-                .date()
-                .next_day()
-                .unwrap()
-                .with_time(Time::from_hms(12, 0, 0).unwrap())
-        )
-    );
-    let queued: i64 = store
-        .conn
-        .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(queued, 0);
+    assert_eq!(updated.missed_count, 0);
+    assert_eq!(updated.next_run_at, Some(local(12, 0)));
 
-    assert!(store.acknowledge_missed(job.id, utc(2)).unwrap());
+    let claimed = store.claim_due(local(12, 0), utc(2)).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, job.id);
+    assert_eq!(claimed[0].last_run_at, Some(local(12, 0)));
+
+    assert!(store.acknowledge_missed(job.id, utc(3)).unwrap());
     assert_eq!(store.get(job.id).unwrap().unwrap().missed_count, 0);
+}
+
+#[test]
+fn reconcile_with_zero_cap_leaves_missed_state_unchanged() {
+    let (_home, mut store) = open();
+    let job = store
+        .create(input("minute task", "* * * * *"), local(10, 0), utc(0))
+        .unwrap();
+
+    let summary = store.reconcile_missed(local(10, 5), utc(5), 0).unwrap();
+    assert!(summary.schedules.is_empty());
+    assert_eq!(summary.total_added, 0);
+    let updated = store.get(job.id).unwrap().unwrap();
+    assert_eq!(updated.missed_count, 0);
+    assert_eq!(updated.next_run_at, Some(local(10, 1)));
 }
 
 #[test]

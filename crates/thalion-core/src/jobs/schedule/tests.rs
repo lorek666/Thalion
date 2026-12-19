@@ -72,6 +72,15 @@ fn rejects_invalid_or_impossible_expressions_without_echoing_input() {
 }
 
 #[test]
+fn mixed_wildcard_lists_remain_restricted_for_vixie_union() {
+    let mixed_dom = CronSchedule::parse("0 0 1,* * 5").unwrap();
+    assert!(mixed_dom.matches(dt(2024, 1, 2, 0, 0, 0)));
+
+    let mixed_dow = CronSchedule::parse("0 0 1 * 1,*/2").unwrap();
+    assert!(mixed_dow.matches(dt(2024, 1, 1, 0, 0, 0)));
+}
+
+#[test]
 fn applies_vixie_union_only_when_both_day_fields_are_restricted() {
     let union = CronSchedule::parse("0 0 13 * 5").unwrap();
     assert!(union.matches(dt(2024, 1, 13, 0, 0, 0)));

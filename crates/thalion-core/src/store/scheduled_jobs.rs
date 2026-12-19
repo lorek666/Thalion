@@ -304,6 +304,9 @@ impl ScheduledJobStore {
         cap: u32,
     ) -> Result<MissedSummary, ScheduledJobError> {
         let now_local = minute_precision(now_local)?;
+        if cap == 0 {
+            return Ok(MissedSummary::default());
+        }
         let now_utc = now_utc.to_offset(UtcOffset::UTC);
         let now_utc_text = format_utc(now_utc)?;
         let transaction = self
@@ -317,7 +320,7 @@ impl ScheduledJobStore {
                 continue;
             }
             let next_run_at = job.next_run_at.ok_or(ScheduledJobError::CorruptData)?;
-            if next_run_at > now_local {
+            if next_run_at >= now_local {
                 continue;
             }
             let schedule = parse_stored_schedule(&job.cron_expr)?;
@@ -365,6 +368,10 @@ impl ScheduledJobStore {
     }
 
     /// Claim each due schedule at most once, advancing its next occurrence without replay.
+    ///
+    /// A wake-up path that may have skipped scheduled minutes must call
+    /// [`Self::reconcile_missed`] first so missed occurrences are recorded before
+    /// the current due occurrence is claimed.
     pub fn claim_due(
         &mut self,
         now_local: PrimitiveDateTime,
