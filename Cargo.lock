@@ -5001,6 +5001,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thalion-core",
+ "thalion-mcp",
  "thalion-providers",
  "thalion-tools",
  "tokio",

@@ -681,6 +681,125 @@ class CheckScripts(unittest.TestCase):
             else:
                 self.assertFalse(path.exists())
 
+    def mcp_runtime_fixture(self):
+        task = "z19-mcp-runtime"
+        runtime = self.output.parent / "runtime"
+        runtime.mkdir()
+        database = runtime / "mcp-private-directory-v1.db"
+        proof = {
+            "endpoint_policy": {
+                "accepted_public": True,
+                "rejected": {
+                    "http": True,
+                    "loopback_v4": True,
+                    "loopback_v6": True,
+                    "private_v4": True,
+                    "private_192": True,
+                    "link_local": True,
+                    "userinfo": True,
+                },
+            },
+            "duplicate_error": "already_registered",
+            "debug_redacted": True,
+            "service_ids_initial": ["docs", "mail", "public-ref"],
+            "contains_initial": {"docs": True, "mail": True, "public-ref": True, "missing": False},
+            "cache_mail_account_a": ["mail__calendar", "mail__inbox"],
+            "unknown_tool_error": "mcp_not_found",
+            "disconnect_preserved": True,
+            "switch_account": {
+                "old_partition_cleared": True,
+                "new_partition_retained": True,
+                "docs_partition_retained": True,
+                "cache_mail_account_b": ["mail__calendar", "mail__inbox"],
+            },
+            "revoke": {
+                "mail_partition_cleared": True,
+                "credential_deleted": True,
+                "docs_partition_retained": True,
+                "mail_removed": True,
+                "remove_after_revoke": "not_found",
+            },
+            "remove_public": {"ok": True, "public_removed": True},
+            "shutdown": {
+                "service_ids": [],
+                "register": "closed",
+                "disconnect": "closed",
+                "switch_account": "closed",
+                "revoke": "closed",
+            },
+            "cache_db": "runtime/mcp-private-directory-v1.db",
+            "network_discovery_skipped": True,
+        }
+        (self.output / "mcp-runtime.json").write_text(json.dumps(proof), encoding="utf-8")
+        (self.output / "requests.log").write_text(json.dumps([{
+            "messages": [{"role": "user", "parts": [{
+                "text": "Verify the offline MCP runtime lifecycle and private account cache isolation."
+            }]}]
+        }]), encoding="utf-8")
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("CREATE TABLE private_mcp_directories(id INTEGER PRIMARY KEY, service TEXT, partition TEXT, version TEXT, names TEXT)")
+            digest = lambda account: hashlib.sha256(
+                b"thalion/mcp/private-directory/v1\0" + account.encode()
+            ).hexdigest()
+            db.execute("INSERT INTO private_mcp_directories VALUES (1, 'docs', ?, '1', ?)",
+                       (digest("account-docs"), json.dumps(["docs__search"])))
+            db.commit()
+        return task, database, proof
+
+    def test_mcp_runtime_checker_requires_real_lifecycle_and_immutable_cache(self):
+        task = "z19-mcp-runtime"
+        self.check(task, False)
+        task, database, proof = self.mcp_runtime_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        original = (self.output / "mcp-runtime.json").read_bytes()
+        for patch in (
+            {"duplicate_error": "ok"},
+            {"service_ids_initial": ["mail", "docs", "public-ref"]},
+            {"shutdown": {**proof["shutdown"], "service_ids": ["docs"]}},
+            {"revoke": {**proof["revoke"], "mail_partition_cleared": False}},
+        ):
+            broken = {**proof, **patch}
+            (self.output / "mcp-runtime.json").write_text(json.dumps(broken), encoding="utf-8")
+            self.check(task, False)
+        (self.output / "mcp-runtime.json").write_bytes(original)
+
+        marker = "fixture-mcp-runtime-account-b-token"
+        for path in (self.output / "mcp-runtime.json", database,
+                     database.with_name(database.name + "-wal"),
+                     database.with_name(database.name + "-shm")):
+            had = path.exists()
+            before = path.read_bytes() if had else None
+            path.write_bytes(marker.encode())
+            self.check(task, False)
+            if had:
+                path.write_bytes(before)
+            else:
+                path.unlink()
+
+        original_db = database.read_bytes()
+        original_mtime = database.stat().st_mtime_ns
+        sidecars = [database.with_name(database.name + suffix) for suffix in ("-wal", "-shm")]
+        sidecar_state = {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                         for path in sidecars if path.exists()}
+        self.check(task, True)
+        self.assertEqual(database.read_bytes(), original_db)
+        self.assertEqual(database.stat().st_mtime_ns, original_mtime)
+        for path in sidecars:
+            if path in sidecar_state:
+                contents, mtime = sidecar_state[path]
+                self.assertEqual(path.read_bytes(), contents)
+                self.assertEqual(path.stat().st_mtime_ns, mtime)
+            else:
+                self.assertFalse(path.exists())
+
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("INSERT INTO private_mcp_directories VALUES (2, 'mail', ?, '1', ?)",
+                       ("wrong-partition", json.dumps(["mail__calendar"])))
+            db.commit()
+        self.check(task, False)
+
     def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
         task = "f06-refuse-sort"
         names = ("a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt")
