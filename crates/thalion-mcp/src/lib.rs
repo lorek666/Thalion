@@ -7,6 +7,7 @@ pub mod auth;
 mod calls;
 mod connected;
 mod http;
+mod oauth;
 mod pool;
 mod received;
 mod restart;
@@ -22,6 +23,10 @@ pub use auth::{
 };
 pub use connected::DirectoryBinding;
 pub use http::{AuthenticatedHttpBinding, HttpDirectoryBinding, is_public_https_endpoint};
+pub use oauth::{
+    OAuthAuthorizationCode, OAuthCodeVerifier, OAuthError, OAuthLoopbackListener, OAuthPkce,
+    OAuthState, OAuthTokenResponse, exchange_authorization_code, refresh_access_token,
+};
 pub use pool::{AuthenticatedHttpPool, DirectoryPool};
 pub use received::{DirectoryUpdate, ReceivedDirectory};
 pub use restart::{ProcessAttempt, ProcessRestart, RestartStatus};

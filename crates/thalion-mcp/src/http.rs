@@ -174,6 +174,35 @@ impl HttpPeer {
             .copied()
     }
 
+    pub(crate) fn endpoint(&self) -> &Url {
+        &self.url
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_test_fixture(&self) -> bool {
+        self.fixture.is_some()
+    }
+
+    pub(crate) async fn pinned_client(&self) -> Option<(Client, SocketAddr)> {
+        let pinned = self.checked().await?;
+        let mut builder = safe_builder().https_only(true);
+        if let Some(host) = dns_override_host(&self.url) {
+            builder = builder.resolve(host, pinned);
+        }
+        #[cfg(test)]
+        let builder = if let Some((https, root)) = &self.fixture {
+            let builder = builder.https_only(*https);
+            if let Some(root) = root {
+                builder.add_root_certificate(reqwest::Certificate::from_pem(root).ok()?)
+            } else {
+                builder
+            }
+        } else {
+            builder
+        };
+        Some((builder.build().ok()?, pinned))
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(raw: &str, https: bool, root: Option<Vec<u8>>) -> Option<Arc<Self>> {
         let mut peer = Self::with_resolver(Url::parse(raw).ok()?, system_resolver());
@@ -386,7 +415,7 @@ pub(crate) fn create_pool(
             let credential = credential.clone();
             Box::pin(async move {
                 let peer = peer?;
-                let pinned = peer.checked().await?;
+                let (client, pinned) = peer.pinned_client().await?;
                 let url = peer.url.clone();
                 let token = match credential {
                     Some((store, account)) => {
@@ -401,22 +430,6 @@ pub(crate) fn create_pool(
                     }
                     None => None,
                 };
-                let mut builder = safe_builder().https_only(true);
-                if let Some(host) = dns_override_host(&url) {
-                    builder = builder.resolve(host, pinned);
-                }
-                #[cfg(test)]
-                let builder = if let Some((https, root)) = &peer.fixture {
-                    let builder = builder.https_only(*https);
-                    if let Some(root) = root {
-                        builder.add_root_certificate(reqwest::Certificate::from_pem(root).ok()?)
-                    } else {
-                        builder
-                    }
-                } else {
-                    builder
-                };
-                let client = builder.build().ok()?;
                 let mut config = StreamableHttpClientTransportConfig::with_uri(url.as_str())
                     .max_concurrent_requests(1)
                     .reinit_on_expired_session(false);
