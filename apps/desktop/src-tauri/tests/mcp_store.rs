@@ -16,6 +16,7 @@ use thalion_core::store::{
     McpCredentialError, McpCredentialStore, McpPrivateDirectoryCache, McpSecretToken,
     mcp_account_partition,
 };
+use thalion_core::tool::CancelToken;
 use thalion_desktop::mcp_store::McpStoreHost;
 use thalion_mcp::DirectoryBinding;
 use thalion_tools::ToolRegistry;
@@ -1010,5 +1011,65 @@ fn document_reset_clears_enabled_connection_authorizations() -> Result<(), Box<d
         .ok_or_else(|| io::Error::other("calendar row missing"))?;
     assert!(!calendar.enabled);
     assert_eq!(calendar.connection_status, "disabled");
+    Ok(())
+}
+
+#[tokio::test]
+async fn approved_tool_specs_are_redacted_and_unregistered_services_are_skipped()
+-> Result<(), Box<dyn Error>> {
+    let home = isolated_profile()?;
+    let host =
+        McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(Credentials::default()));
+    host_ok(host.add_custom(
+        "approved",
+        "Approved service",
+        "https://approved.example.org/mcp",
+        false,
+    ))?;
+    host_ok(host.add_custom(
+        "disabled",
+        "Disabled service",
+        "https://disabled.example.org/mcp",
+        false,
+    ))?;
+    host_ok(host.toggle("approved", true))?;
+    let schema_marker = "fixture-schema-secret";
+    let spec = thalion_desktop::mcp_store::McpToolSpec {
+        name: "availability".to_owned(),
+        schema: serde_json::json!({"description":schema_marker,"type":"object"}),
+    };
+    assert!(!format!("{spec:?}").contains(schema_marker));
+    host_ok(host.set_approved_tools("approved", vec![spec.clone()]))?;
+    host_ok(host.set_approved_tools("disabled", vec![spec]))?;
+    assert_eq!(
+        host.set_approved_tools(
+            "approved",
+            vec![
+                thalion_desktop::mcp_store::McpToolSpec {
+                    name: "availability".to_owned(),
+                    schema: serde_json::json!({"type":"object"}),
+                },
+                thalion_desktop::mcp_store::McpToolSpec {
+                    name: "availability".to_owned(),
+                    schema: serde_json::json!({"type":"object"}),
+                },
+            ],
+        ),
+        Err("duplicate_tool")
+    );
+
+    let mut registry = ToolRegistry::new();
+    assert_eq!(
+        host.register_enabled_tools(&mut registry, &CancelToken::new())
+            .await,
+        0
+    );
+    assert!(registry.schemas("session-1").is_empty());
+    host_ok(host.shutdown().await)?;
+    assert_eq!(
+        host.register_enabled_tools(&mut registry, &CancelToken::new())
+            .await,
+        0
+    );
     Ok(())
 }

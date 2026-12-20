@@ -11,6 +11,7 @@ use crate::folder_task::memory::{
 use crate::folder_task::{
     FolderConversation, ReviewKey, TaskError, TaskNotice, TaskReply, UndoReply,
 };
+use crate::mcp_store::McpStoreHost;
 
 #[derive(Default)]
 pub(crate) struct Document(Mutex<(CancelToken, Weak<FolderConversation>)>);
@@ -120,6 +121,7 @@ async fn remember(chat: &Arc<FolderConversation>, message: &str) -> Option<Memor
 #[tauri::command]
 pub(crate) async fn send_folder_message(
     host: State<'_, ModelHost>,
+    mcp: State<'_, McpStoreHost>,
     session: u32,
     folder_id: u32,
     message: String,
@@ -142,7 +144,7 @@ pub(crate) async fn send_folder_message(
     if let Some(receipt) = remember(&chat, &message).await {
         return Ok(ChatReceipt::Memory(receipt));
     }
-    chat.send(&model, message, locale, move |notice| {
+    chat.send_with_mcp(&model, &mcp, message, locale, move |notice| {
         notices.send(notice).is_ok()
     })
     .await

@@ -391,6 +391,48 @@ async fn file_tool_schemas_are_strict_and_stably_sorted() {
 }
 
 #[tokio::test]
+async fn registry_remove_and_contains_keep_names_exact_and_sorted() {
+    let mut registry = registry();
+    assert!(registry.contains("list_dir"));
+    assert!(!registry.contains("missing_tool"));
+    assert!(!registry.remove(thalion_core::context::catalog::SEARCH));
+    assert!(!registry.remove("missing_tool"));
+
+    assert!(registry.remove("list_dir"));
+    assert!(!registry.contains("list_dir"));
+    assert_eq!(
+        registry
+            .schemas("session-1")
+            .into_iter()
+            .map(|schema| schema.name)
+            .collect::<Vec<_>>(),
+        ["edit_file", "move_files", "read_file", "write_file"]
+    );
+
+    let workspace = tempfile::tempdir().unwrap();
+    let status = registry
+        .invoke(
+            call("removed-tool", "list_dir", json!({"path":"."})),
+            &context(&workspace, "session-1", "task-1"),
+            &DefaultPermissionService::new(),
+        )
+        .await;
+    let result = match status {
+        InvocationStatus::Completed(result) => Some(result),
+        InvocationStatus::NeedsApproval { .. } | InvocationStatus::Denied(_) => None,
+    };
+    assert!(
+        result.is_some(),
+        "removed tool should return a completed error"
+    );
+    let Some(result) = result else {
+        return;
+    };
+    assert!(result.is_error);
+    assert_eq!(result.content, "unknown tool");
+}
+
+#[tokio::test]
 async fn nested_move_schema_error_names_the_invalid_field() {
     let workspace = tempfile::tempdir().unwrap();
     let ctx = context(&workspace, "session-1", "task-1");

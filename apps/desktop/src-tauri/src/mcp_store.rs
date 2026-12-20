@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
@@ -55,7 +56,27 @@ struct CatalogState {
     accounts: BTreeMap<String, String>,
     busy: BTreeSet<String>,
     runtime_registered: BTreeSet<String>,
+    approved_tools: BTreeMap<String, BTreeMap<String, Value>>,
     document_generation: u64,
+}
+
+#[cfg(test)]
+type RegistrationHook = Box<dyn FnOnce(&mut ToolRegistry) + Send>;
+
+/// A tool declaration approved by trusted Rust host code for one MCP service.
+#[derive(Clone)]
+pub struct McpToolSpec {
+    pub name: String,
+    pub schema: Value,
+}
+
+impl fmt::Debug for McpToolSpec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("McpToolSpec")
+            .field("name", &self.name)
+            .finish()
+    }
 }
 
 /// Host-owned authorization state. No service URL, account, or credential is projected to the WebView.
@@ -68,6 +89,8 @@ pub struct McpStoreHost {
     revoke_gate: Arc<tokio::sync::Mutex<()>>,
     runtime: Arc<McpRuntime>,
     closed: Arc<AtomicBool>,
+    #[cfg(test)]
+    registration_hook: Arc<Mutex<Option<RegistrationHook>>>,
 }
 
 impl McpStoreHost {
@@ -84,6 +107,8 @@ impl McpStoreHost {
             revoke_gate: Arc::default(),
             runtime: Arc::new(McpRuntime::default()),
             closed: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            registration_hook: Arc::default(),
         }
     }
 
@@ -255,6 +280,42 @@ impl McpStoreHost {
         Ok(())
     }
 
+    /// Store tool declarations supplied by trusted host code, never by WebView commands.
+    pub fn set_approved_tools(
+        &self,
+        id: &str,
+        tools: Vec<McpToolSpec>,
+    ) -> Result<(), &'static str> {
+        self.ensure_open()?;
+        let mut approved = BTreeMap::new();
+        for tool in tools {
+            if tool.name.is_empty()
+                || tool.name.len() > 96
+                || !tool
+                    .name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            {
+                return Err("invalid_tool_name");
+            }
+            if approved.insert(tool.name, tool.schema).is_some() {
+                return Err("duplicate_tool");
+            }
+        }
+        let mut state = self.state.lock().map_err(|_| "unavailable")?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("unavailable");
+        }
+        if state.busy.contains(id) {
+            return Err("busy");
+        }
+        if !known_service(id, &state) {
+            return Err("not_found");
+        }
+        state.approved_tools.insert(id.to_owned(), approved);
+        Ok(())
+    }
+
     pub async fn revoke(&self, id: &str) -> Result<(), &'static str> {
         self.ensure_open()?;
         self.retire(id, false).await
@@ -330,6 +391,7 @@ impl McpStoreHost {
                 };
                 state.accounts.remove(&operation_id);
                 state.runtime_registered.remove(&operation_id);
+                state.approved_tools.remove(&operation_id);
                 if remove {
                     state.custom.remove(&operation_id);
                     state.enabled.remove(&operation_id);
@@ -601,6 +663,37 @@ impl McpStoreHost {
             idle: self.idle.clone(),
             id: id.to_owned(),
         };
+        let previous = registry
+            .schemas("")
+            .into_iter()
+            .map(|schema| schema.name)
+            .collect::<BTreeSet<_>>();
+        #[cfg(test)]
+        let test_hook = self
+            .registration_hook
+            .lock()
+            .map_err(|_| "unavailable")?
+            .take();
+        #[cfg(test)]
+        if let Some(hook) = test_hook {
+            hook(registry);
+        } else {
+            self.register_runtime_tool(registry, id, name, schema)
+                .await?;
+        }
+        #[cfg(not(test))]
+        self.register_runtime_tool(registry, id, name, schema)
+            .await?;
+        self.finish_tool_registration(registry, id, generation, &previous)
+    }
+
+    async fn register_runtime_tool(
+        &self,
+        registry: &mut ToolRegistry,
+        id: &str,
+        name: &str,
+        schema: Value,
+    ) -> Result<(), &'static str> {
         self.runtime
             .register_tool(registry, id, name, schema)
             .await
@@ -609,15 +702,130 @@ impl McpStoreHost {
                 "mcp_not_found" => "not_found",
                 "mcp_tool_not_discovered" => "mcp_tool_not_discovered",
                 _ => "unavailable",
-            })?;
-        let state = self.state.lock().map_err(|_| "unavailable")?;
-        if self.closed.load(Ordering::Acquire)
-            || state.document_generation != generation
-            || !state.enabled.contains(id)
-        {
-            return Err("unavailable");
+            })
+    }
+
+    /// Register approved tools for active services, skipping individual failures.
+    pub async fn register_enabled_tools(
+        &self,
+        registry: &mut ToolRegistry,
+        cancel: &thalion_core::tool::CancelToken,
+    ) -> usize {
+        if self.closed.load(Ordering::Acquire) || cancel.is_cancelled() {
+            return 0;
         }
-        Ok(())
+        let candidates = {
+            let Ok(state) = self.state.lock() else {
+                return 0;
+            };
+            if self.closed.load(Ordering::Acquire) {
+                return 0;
+            }
+            state
+                .enabled
+                .iter()
+                .filter(|id| state.runtime_registered.contains(*id))
+                .filter_map(|id| {
+                    state.approved_tools.get(id).map(|tools| {
+                        tools
+                            .iter()
+                            .map(|(name, schema)| (id.clone(), name.clone(), schema.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        if candidates.is_empty() {
+            return 0;
+        }
+
+        let mut added: Vec<String> = Vec::new();
+        let mut registered = 0;
+        for (id, name, schema) in candidates {
+            if cancel.is_cancelled() {
+                for added_name in added {
+                    registry.remove(&added_name);
+                }
+                return 0;
+            }
+            let previous = registry
+                .schemas("")
+                .into_iter()
+                .map(|schema| schema.name)
+                .collect::<BTreeSet<_>>();
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    for tool_name in registry
+                        .schemas("")
+                        .into_iter()
+                        .map(|schema| schema.name)
+                        .filter(|tool_name| !previous.contains(tool_name))
+                    {
+                        registry.remove(&tool_name);
+                    }
+                    for added_name in added {
+                        registry.remove(&added_name);
+                    }
+                    return 0;
+                }
+                result = self.register_enabled_tool(registry, &id, &name, schema) => result,
+            };
+            if result.is_ok() {
+                added.extend(
+                    registry
+                        .schemas("")
+                        .into_iter()
+                        .map(|schema| schema.name)
+                        .filter(|tool_name| !previous.contains(tool_name)),
+                );
+                if cancel.is_cancelled() {
+                    for added_name in added {
+                        registry.remove(&added_name);
+                    }
+                    return 0;
+                }
+                registered += 1;
+            } else {
+                for tool_name in registry
+                    .schemas("")
+                    .into_iter()
+                    .map(|schema| schema.name)
+                    .filter(|tool_name| !previous.contains(tool_name))
+                {
+                    registry.remove(&tool_name);
+                }
+            }
+        }
+        registered
+    }
+
+    fn finish_tool_registration(
+        &self,
+        registry: &mut ToolRegistry,
+        id: &str,
+        generation: u64,
+        previous: &BTreeSet<String>,
+    ) -> Result<(), &'static str> {
+        let still_enabled = self.state.lock().is_ok_and(|state| {
+            !self.closed.load(Ordering::Acquire)
+                && state.document_generation == generation
+                && state.enabled.contains(id)
+        });
+        if still_enabled {
+            return Ok(());
+        }
+        for name in registry
+            .schemas("")
+            .into_iter()
+            .map(|schema| schema.name)
+            .filter(|name| !previous.contains(name))
+            .collect::<Vec<_>>()
+        {
+            registry.remove(&name);
+        }
+        Err("unavailable")
     }
 
     pub async fn runtime_contains(&self, id: &str) -> bool {
@@ -809,4 +1017,279 @@ pub(crate) async fn remove_custom_mcp_service(
     id: String,
 ) -> Result<(), &'static str> {
     host.remove_custom(&id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use serde_json::json;
+    use thalion_core::store::{McpCredentialError, McpSecretToken};
+    use thalion_core::tool::{
+        AccessKind, AccessRequest, CancelToken, Tool, ToolCtx, ToolErrorCode, ToolResult,
+    };
+
+    struct RegisteredFixture;
+
+    #[async_trait]
+    impl Tool for RegisteredFixture {
+        fn name(&self) -> &str {
+            "race__availability"
+        }
+
+        fn schema(&self) -> Value {
+            json!({"type":"object","properties":{},"required":[],"additionalProperties":false})
+        }
+
+        fn access(&self, _args: &Value) -> AccessRequest {
+            AccessRequest {
+                kind: AccessKind::Read,
+                paths: Vec::new(),
+                argv: None,
+            }
+        }
+
+        async fn run(&self, _args: Value, _ctx: &ToolCtx) -> ToolResult {
+            ToolResult {
+                content: "fixture".to_owned(),
+                is_error: true,
+                error_code: Some(ToolErrorCode::InvalidArguments),
+                artifact_id: None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_tool_registration_rolls_back_after_document_races() {
+        for invalidation in ["reset", "disabled", "shutdown"] {
+            let home = tempfile::tempdir().unwrap();
+            let host =
+                McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(TestCredentials));
+            host.add_custom(
+                "race",
+                "Race fixture",
+                "https://race.example.org/mcp",
+                false,
+            )
+            .unwrap();
+            host.toggle("race", true).unwrap();
+            host.set_approved_tools(
+                "race",
+                vec![McpToolSpec {
+                    name: "availability".to_owned(),
+                    schema: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+                }],
+            )
+            .unwrap();
+
+            let mut registry = ToolRegistry::new();
+            let after_registration = host.clone();
+            *host.registration_hook.lock().unwrap() = Some(Box::new(move |registry| {
+                registry.register(Arc::new(RegisteredFixture)).unwrap();
+                match invalidation {
+                    "reset" => after_registration.reset_document(),
+                    "disabled" => {
+                        after_registration
+                            .state
+                            .lock()
+                            .unwrap()
+                            .enabled
+                            .remove("race");
+                    }
+                    "shutdown" => after_registration.closed.store(true, Ordering::Release),
+                    _ => unreachable!(),
+                }
+            }));
+            assert_eq!(
+                host.register_enabled_tool(
+                    &mut registry,
+                    "race",
+                    "availability",
+                    json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+                )
+                .await,
+                Err("unavailable"),
+                "{invalidation} should invalidate registration"
+            );
+            assert!(!registry.contains("race__availability"));
+            if invalidation == "shutdown" {
+                host.shutdown().await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn disabling_during_tool_registration_is_busy_and_keeps_the_route() {
+        let home = tempfile::tempdir().unwrap();
+        let host =
+            McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(TestCredentials));
+        host.add_custom(
+            "race",
+            "Race fixture",
+            "https://race.example.org/mcp",
+            false,
+        )
+        .unwrap();
+        host.toggle("race", true).unwrap();
+        let after_registration = host.clone();
+        let disable_result = Arc::new(Mutex::new(None));
+        let saved_result = disable_result.clone();
+        *host.registration_hook.lock().unwrap() = Some(Box::new(move |registry| {
+            registry.register(Arc::new(RegisteredFixture)).unwrap();
+            *saved_result.lock().unwrap() = Some(after_registration.toggle("race", false));
+        }));
+
+        let mut registry = ToolRegistry::new();
+        assert_eq!(
+            host.register_enabled_tool(
+                &mut registry,
+                "race",
+                "availability",
+                json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+            )
+            .await,
+            Ok(())
+        );
+        assert_eq!(*disable_result.lock().unwrap(), Some(Err("busy")));
+        assert!(registry.contains("race__availability"));
+    }
+
+    #[tokio::test]
+    async fn batch_registration_filters_routes_and_rolls_back_on_cancellation() {
+        let home = tempfile::tempdir().unwrap();
+        let host =
+            McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(TestCredentials));
+        for id in ["race", "disabled", "not-registered"] {
+            host.add_custom(id, "Batch fixture", "https://batch.example.org/mcp", false)
+                .unwrap();
+            host.set_approved_tools(
+                id,
+                vec![McpToolSpec {
+                    name: "availability".to_owned(),
+                    schema: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+                }],
+            )
+            .unwrap();
+        }
+        host.toggle("race", true).unwrap();
+        host.toggle("disabled", true).unwrap();
+        host.toggle("disabled", false).unwrap();
+        host.toggle("not-registered", true).unwrap();
+        assert!(
+            host.state
+                .lock()
+                .unwrap()
+                .approved_tools
+                .contains_key("disabled")
+        );
+        host.state
+            .lock()
+            .unwrap()
+            .runtime_registered
+            .insert("race".to_owned());
+        let cancel = CancelToken::new();
+        let mut registry = ToolRegistry::new();
+        *host.registration_hook.lock().unwrap() = Some(Box::new(|registry| {
+            registry.register(Arc::new(RegisteredFixture)).unwrap();
+        }));
+        assert_eq!(host.register_enabled_tools(&mut registry, &cancel).await, 1);
+        assert!(registry.contains("race__availability"));
+        assert!(!registry.contains("disabled__availability"));
+        assert!(!registry.contains("not-registered__availability"));
+
+        let cancelled_home = tempfile::tempdir().unwrap();
+        let cancelled_host = McpStoreHost::with_credentials(
+            cancelled_home.path().to_owned(),
+            Arc::new(TestCredentials),
+        );
+        cancelled_host
+            .add_custom(
+                "race",
+                "Batch fixture",
+                "https://batch.example.org/mcp",
+                false,
+            )
+            .unwrap();
+        cancelled_host.toggle("race", true).unwrap();
+        cancelled_host
+            .set_approved_tools(
+                "race",
+                vec![McpToolSpec {
+                    name: "availability".to_owned(),
+                    schema: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+                }],
+            )
+            .unwrap();
+        cancelled_host
+            .state
+            .lock()
+            .unwrap()
+            .runtime_registered
+            .insert("race".to_owned());
+        let cancel = CancelToken::new();
+        let after_registration = cancel.clone();
+        *cancelled_host.registration_hook.lock().unwrap() = Some(Box::new(move |registry| {
+            registry.register(Arc::new(RegisteredFixture)).unwrap();
+            after_registration.cancel();
+        }));
+        let mut cancelled_registry = ToolRegistry::new();
+        assert_eq!(
+            cancelled_host
+                .register_enabled_tools(&mut cancelled_registry, &cancel)
+                .await,
+            0
+        );
+        assert!(!cancelled_registry.contains("race__availability"));
+    }
+
+    #[tokio::test]
+    async fn revoke_and_custom_removal_clear_approved_tool_declarations() {
+        let home = tempfile::tempdir().unwrap();
+        let host =
+            McpStoreHost::with_credentials(home.path().to_owned(), Arc::new(TestCredentials));
+        host.add_custom(
+            "retire-me",
+            "Retire fixture",
+            "https://retire.example.org/mcp",
+            false,
+        )
+        .unwrap();
+        let spec = || McpToolSpec {
+            name: "availability".to_owned(),
+            schema: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+        };
+        host.set_approved_tools("mail", vec![spec()]).unwrap();
+        host.set_approved_tools("retire-me", vec![spec()]).unwrap();
+
+        host.revoke("mail").await.unwrap();
+        host.remove_custom("retire-me").await.unwrap();
+        let state = host.state.lock().unwrap();
+        assert!(!state.approved_tools.contains_key("mail"));
+        assert!(!state.approved_tools.contains_key("retire-me"));
+    }
+
+    struct TestCredentials;
+
+    impl McpCredentialStore for TestCredentials {
+        fn load(
+            &self,
+            _service: &str,
+            _account: &str,
+        ) -> Result<McpSecretToken, McpCredentialError> {
+            Err(McpCredentialError::Missing)
+        }
+
+        fn save(
+            &self,
+            _service: &str,
+            _account: &str,
+            _token: &McpSecretToken,
+        ) -> Result<(), McpCredentialError> {
+            Ok(())
+        }
+
+        fn delete(&self, _service: &str, _account: &str) -> Result<(), McpCredentialError> {
+            Ok(())
+        }
+    }
 }
