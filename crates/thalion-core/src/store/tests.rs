@@ -6,6 +6,192 @@ use tempfile::tempdir;
 use super::test_support::{SESSION, TASK, session_record, task_record, user_message};
 use super::{AsyncStore, DATABASE_FILE, Store, StoreError, TaskStatus, resolve_home};
 
+#[cfg(unix)]
+#[test]
+fn store_active_lock_unlocks_while_a_cloned_handle_survives() {
+    let directory = tempdir().expect("temporary directory");
+    let store = Store::open_at(directory.path()).expect("store opens");
+    let inherited = store.active_lock.try_clone().expect("clone active lock");
+    drop(store);
+
+    let contender = super::open_lock_file(&directory.path().join("thalion.db.active.lock"))
+        .expect("open active lock");
+    assert!(
+        contender.try_lock().is_ok(),
+        "the shared active lock survived after Store drop"
+    );
+    drop(contender);
+    drop(inherited);
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_close_gate_unlocks_while_a_cloned_handle_survives() {
+    let directory = tempdir().expect("temporary directory");
+    let profile = super::ProfileConnection::open(directory.path()).expect("profile opens");
+    let inherited = profile
+        .gate
+        .as_ref()
+        .expect("profile has close gate")
+        .try_clone()
+        .expect("clone close gate");
+    drop(profile);
+
+    let contender = super::open_lock_file(&directory.path().join("thalion.db.open.lock"))
+        .expect("open close gate");
+    assert!(
+        contender.try_lock().is_ok(),
+        "the close gate remained locked after the SQLite connection closed"
+    );
+    drop(contender);
+    drop(inherited);
+}
+
+#[cfg(unix)]
+#[test]
+fn store_history_lock_unlocks_while_a_cloned_handle_survives() {
+    let directory = tempdir().expect("temporary directory");
+    let store = Store::open_at(directory.path()).expect("store opens");
+    let permit = store.history_writer().expect("history writer lock");
+    let inherited = permit.try_clone().expect("clone history lock");
+    let path = store.history_lock_path.clone();
+    drop(permit);
+
+    let contender = super::open_lock_file(&path).expect("open history lock");
+    assert!(
+        contender.try_lock().is_ok(),
+        "the Store history lock survived after its writer permit dropped"
+    );
+    drop(contender);
+    drop(inherited);
+}
+
+#[test]
+fn failed_open_releases_opening_and_active_locks() {
+    let directory = tempdir().expect("temporary directory");
+    std::fs::create_dir(directory.path().join(DATABASE_FILE)).expect("block database open");
+    assert!(Store::open_at(directory.path()).is_err());
+
+    for name in ["thalion.db.open.lock", "thalion.db.active.lock"] {
+        let contender = super::open_lock_file(&directory.path().join(name)).expect("open lock");
+        assert!(
+            contender.try_lock().is_ok(),
+            "{name} remained locked after failed open"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_first_open_failure_does_not_release_the_live_store_lock() {
+    let directory = tempdir().expect("temporary directory");
+    let first = Store::open_at(directory.path()).expect("first store opens");
+    std::fs::remove_file(directory.path().join(DATABASE_FILE)).expect("remove database path");
+    std::fs::create_dir(directory.path().join(DATABASE_FILE)).expect("block second database open");
+
+    assert!(Store::open_at(directory.path()).is_err());
+    let contender = super::open_lock_file(&directory.path().join("thalion.db.active.lock"))
+        .expect("open active lock");
+    assert!(
+        contender.try_lock().is_err(),
+        "a non-first failed open released the first Store's lifetime lock"
+    );
+    drop(first);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_store_open_releases_cloned_locks_before_and_after_recovery() {
+    use super::lock::test_support::{assert_unlocked, capture};
+    for recovery_failure in [false, true] {
+        for name in [super::DATABASE_OPEN_LOCK, "thalion.db.active.lock"] {
+            let directory = tempdir().unwrap();
+            if recovery_failure {
+                let seed = Store::open_at(directory.path()).unwrap();
+                seed.upsert_session(&session_record(SESSION, "fixture"))
+                    .unwrap();
+                seed.insert_task(&task_record(SESSION)).unwrap();
+                seed.conn
+                    .execute_batch(
+                        "CREATE TRIGGER deny_recovery BEFORE UPDATE ON tasks
+                     BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+                    )
+                    .unwrap();
+                drop(seed);
+            } else {
+                std::fs::create_dir(directory.path().join(DATABASE_FILE)).unwrap();
+            }
+            let path = directory.path().join(name);
+            drop(super::open_lock_file(&path).unwrap());
+            let (_observer, inherited) = capture(&path).unwrap();
+            assert!(Store::open_at(directory.path()).is_err());
+            assert!(!inherited.borrow().is_empty());
+            assert_unlocked(&path).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_gate_spans_sqlite_close_and_unlocks_only_afterward() {
+    use super::lock::test_support::{LockEvent, assert_unlocked, observe};
+    use std::{cell::RefCell, rc::Rc};
+    let directory = tempdir().unwrap();
+    let profile = super::ProfileConnection::open(directory.path()).unwrap();
+    let path = directory.path().join(super::DATABASE_OPEN_LOCK);
+    let wal = directory.path().join("thalion.db-wal");
+    assert!(wal.exists());
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let recorded = states.clone();
+    let gate_path = path.clone();
+    let _observer = observe(&path, move |event, _| {
+        let contender = super::open_lock_file(&gate_path).unwrap();
+        let blocked = matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+        recorded
+            .borrow_mut()
+            .push((event == LockEvent::Acquired, wal.exists(), blocked));
+    })
+    .unwrap();
+    drop(profile);
+    assert_eq!(
+        *states.borrow(),
+        vec![(true, true, true), (false, false, true)]
+    );
+    assert_unlocked(&path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn event_write_success_and_transaction_error_release_cloned_history_locks() {
+    use super::lock::test_support::{assert_unlocked, capture};
+    let directory = tempdir().unwrap();
+    let mut store = Store::open_at(directory.path()).unwrap();
+    store
+        .upsert_session(&session_record(SESSION, "fixture"))
+        .unwrap();
+    let path = store.history_lock_path.clone();
+    drop(super::open_lock_file(&path).unwrap());
+    let (_observer, inherited) = capture(&path).unwrap();
+    assert!(
+        store
+            .append_event(user_message(1, "fixture"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(inherited.borrow().len(), 1);
+    assert_unlocked(&path).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER deny_event BEFORE INSERT ON events
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(store.append_event(user_message(2, "fixture")).is_err());
+    assert_eq!(inherited.borrow().len(), 2);
+    assert_unlocked(&path).unwrap();
+}
+
 #[test]
 fn database_lives_under_the_requested_home() {
     let directory = tempdir().expect("temporary directory");

@@ -1,7 +1,7 @@
 //! D18 storage. Persist a fixed projection of the four probes, never their wire data.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -13,7 +13,7 @@ use time::{Duration, OffsetDateTime, UtcOffset};
 use crate::provider::{CapabilitySource, ModelCapabilities};
 use crate::tool::{new_tool_id, sha256_hex};
 
-use super::{ProfileConnection, StoreError};
+use super::{FileLockGuard, ProfileConnection, StoreError};
 
 const OVERRIDES_FILE: &str = "capability-overrides.json";
 const OVERRIDES_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -42,6 +42,24 @@ pub struct CapabilityPersistence {
     home: PathBuf,
     endpoint_key: String,
     db: Mutex<ProfileConnection>,
+}
+
+/// Exclusive ownership of one capability probe, released explicitly on drop.
+pub struct CapabilityCheckLock {
+    _guard: FileLockGuard,
+}
+
+impl std::fmt::Debug for CapabilityCheckLock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CapabilityCheckLock { .. }")
+    }
+}
+
+impl CapabilityCheckLock {
+    #[cfg(all(test, unix))]
+    fn try_clone(&self) -> io::Result<fs::File> {
+        self._guard.try_clone()
+    }
 }
 
 impl CapabilityPersistence {
@@ -137,7 +155,7 @@ impl CapabilityPersistence {
 
     /// Serialize probes for this key, including across two CLI processes.
     /// Dropping the handle releases the lock; no database lock spans a probe.
-    pub async fn lock_check(&self, model: &str) -> Result<File, StoreError> {
+    pub async fn lock_check(&self, model: &str) -> Result<CapabilityCheckLock, StoreError> {
         let directory = self
             .home
             .join("capability-check-locks")
@@ -145,12 +163,20 @@ impl CapabilityPersistence {
         let model_key = Self::model_key(model);
         Ok(tokio::task::spawn_blocking(move || {
             fs::create_dir_all(&directory)?;
-            let guard = super::open_lock_file(&directory.join(model_key))?;
+            let mut guard = FileLockGuard::new(super::open_lock_file(&directory.join(model_key))?);
             guard.lock()?;
-            Ok::<_, io::Error>(guard)
+            Ok::<_, io::Error>(CapabilityCheckLock { _guard: guard })
         })
         .await
         .map_err(|_| StoreError::WorkerStopped)??)
+    }
+
+    fn override_writer(&self) -> Result<FileLockGuard, StoreError> {
+        let mut guard = FileLockGuard::new(super::open_lock_file(
+            &self.home.join("capability-overrides.lock"),
+        )?);
+        guard.lock()?;
+        Ok(guard)
     }
 
     /// Load this endpoint's human-readable override entries.
@@ -167,8 +193,7 @@ impl CapabilityPersistence {
         model: &str,
         capabilities: Option<ModelCapabilities>,
     ) -> Result<bool, StoreError> {
-        let guard = super::open_lock_file(&self.home.join("capability-overrides.lock"))?;
-        guard.lock()?;
+        let _guard = self.override_writer()?;
         let mut overrides = self.read_overrides()?;
         let records = overrides.entry(self.endpoint_key.clone()).or_default();
         let model_key = Self::model_key(model);

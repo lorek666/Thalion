@@ -12,13 +12,14 @@
 //! from that repository.
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::path::Path;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde::Deserialize;
 use thalion_core::provider::{CapabilitySource, ModelCapabilities, Provider, SelfCheckReport};
-use thalion_core::store::{CapabilityPersistence, SelfCheckRecord, StoreError};
+use thalion_core::store::{
+    CapabilityCheckLock, CapabilityPersistence, SelfCheckRecord, StoreError,
+};
 use time::OffsetDateTime;
 
 use crate::selfcheck;
@@ -87,7 +88,7 @@ struct Durable {
 
 enum ProbeSlot {
     Cached(SelfCheckRecord),
-    Locked(File),
+    Locked(CapabilityCheckLock),
 }
 
 impl Durable {

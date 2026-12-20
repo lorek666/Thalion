@@ -11,6 +11,91 @@ struct Fixture {
     second: PathBuf,
 }
 
+#[cfg(unix)]
+#[test]
+fn explicit_memory_history_lock_unlocks_while_a_cloned_handle_survives() {
+    let fixture = Fixture::new();
+    let memory = fixture.open(&fixture.first);
+    let writer = memory.history_writer().expect("history writer lock");
+    let inherited = writer.try_clone().expect("clone history lock");
+    let path = memory.history_lock_path.clone();
+    drop(writer);
+
+    let contender = super::super::open_lock_file(&path).expect("open history lock");
+    assert!(
+        contender.try_lock().is_ok(),
+        "the ExplicitMemory history lock survived after the writer dropped"
+    );
+    drop(contender);
+    drop(inherited);
+}
+
+#[test]
+fn supersede_missing_selection_releases_its_history_lock() {
+    let fixture = Fixture::new();
+    let mut memory = fixture.open(&fixture.first);
+    let session = Ulid::generate().to_string();
+    assert!(
+        !memory
+            .supersede(
+                &session,
+                Ulid::generate(),
+                "missing prior text",
+                "replacement text",
+                OffsetDateTime::UNIX_EPOCH,
+            )
+            .unwrap()
+    );
+    let contender = super::super::open_lock_file(&memory.history_lock_path).unwrap();
+    assert!(contender.try_lock().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn supersede_success_early_returns_and_transaction_error_release_cloned_history_locks() {
+    use crate::store::lock::test_support::{assert_unlocked, capture};
+    for scenario in 0..4 {
+        let fixture = Fixture::new();
+        let mut memory = fixture.open(&fixture.first);
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let original = memory
+            .remember(MemoryScope::Workspace, "Coral titles", now)
+            .unwrap();
+        let session = Ulid::generate().to_string();
+        if scenario == 1 {
+            memory.conn.execute(
+                "INSERT INTO sessions(id,workspace,created_at,updated_at) VALUES(?1,'other','now','now')",
+                [&session],
+            ).unwrap();
+        } else if scenario == 3 {
+            memory
+                .conn
+                .execute_batch(
+                    "CREATE TRIGGER deny_replacement BEFORE UPDATE ON memories
+                 BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+                )
+                .unwrap();
+        }
+        let path = memory.history_lock_path.clone();
+        drop(open_lock_file(&path).unwrap());
+        let (_observer, inherited) = capture(&path).unwrap();
+        let previous = if scenario == 0 {
+            Ulid::generate()
+        } else {
+            original.id
+        };
+        let result = memory.supersede(&session, previous, &original.content, "Teal titles", now);
+        match scenario {
+            0 => assert!(!result.unwrap()),
+            1 => assert!(matches!(result, Err(MemoryError::InvalidWorkspace))),
+            2 => assert!(result.unwrap()),
+            _ => assert!(result.is_err()),
+        }
+        assert!(!inherited.borrow().is_empty());
+        assert_unlocked(&path).unwrap();
+    }
+}
+
 impl Fixture {
     fn new() -> Self {
         let temporary = tempfile::tempdir().unwrap();
