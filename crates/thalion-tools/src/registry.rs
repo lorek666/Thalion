@@ -110,6 +110,21 @@ impl ToolRegistry {
         self.register_tool(tool, Execution::Async)
     }
 
+    /// Remove a tool registered under its exact name.
+    ///
+    /// `SEARCH` is a virtual tool and is not stored in this registry.
+    pub fn remove(&mut self, name: &str) -> bool {
+        if name == thalion_core::context::catalog::SEARCH {
+            return false;
+        }
+        self.tools.remove(name).is_some()
+    }
+
+    /// Return whether an exact registered tool name is present.
+    pub fn contains(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
     pub(crate) fn register_file(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
         self.register_tool(tool, Execution::BlockingFile)
     }

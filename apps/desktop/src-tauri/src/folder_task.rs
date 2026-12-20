@@ -21,6 +21,8 @@ use thalion_tools::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::mcp_store::McpStoreHost;
+
 mod activity;
 mod counters;
 pub(crate) mod memory;
@@ -299,14 +301,15 @@ impl FolderConversation {
                 .is_some_and(|live| live.answer(key, approve))
     }
 
-    pub(crate) async fn send(
+    pub(crate) async fn send_with_mcp(
         &self,
         model: &ConfiguredModel,
+        mcp: &McpStoreHost,
         message: String,
         locale: UiLanguage,
         deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
     ) -> Result<TaskReply, TaskError> {
-        self.run(
+        self.run_with_mcp(
             CheckedModel {
                 provider: model.provider(),
                 model: &model.selection().model,
@@ -314,16 +317,30 @@ impl FolderConversation {
             },
             message,
             locale,
+            Some(mcp),
             deliver,
         )
         .await
     }
 
+    #[cfg(test)]
     async fn run(
         &self,
         model: CheckedModel<'_>,
         message: String,
         locale: UiLanguage,
+        deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
+    ) -> Result<TaskReply, TaskError> {
+        self.run_with_mcp(model, message, locale, None, deliver)
+            .await
+    }
+
+    async fn run_with_mcp(
+        &self,
+        model: CheckedModel<'_>,
+        message: String,
+        locale: UiLanguage,
+        mcp: Option<&McpStoreHost>,
         deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
     ) -> Result<TaskReply, TaskError> {
         if message.trim().is_empty() || message.len() > 64 * 1024 {
@@ -367,6 +384,12 @@ impl FolderConversation {
         let mut registry = ToolRegistry::at(home);
         if model.tools {
             register_organizer_tools(&mut registry).map_err(|_| TaskError::Unavailable)?;
+            if let Some(mcp) = mcp {
+                mcp.register_enabled_tools(&mut registry, &ctx.cancel).await;
+                if ctx.cancel.is_cancelled() {
+                    return Err(TaskError::Changed);
+                }
+            }
         }
         let observe = active.clone();
         let diagnostics = self.diagnostics.clone();

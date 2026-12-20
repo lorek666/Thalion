@@ -457,6 +457,82 @@ async fn native_organizer_requires_the_exact_preview_and_undo_restores_all_five_
 }
 
 #[tokio::test]
+async fn folder_conversation_keeps_the_local_organizer_when_mcp_has_no_active_routes() {
+    use crate::mcp_store::McpStoreHost;
+
+    let (_temp, _folder, chat) = selected();
+    let mcp = McpStoreHost::new(chat.workspace.application_home().to_owned());
+    let provider = MockProvider::new([done()]);
+    let receipt = chat
+        .run_with_mcp(
+            CheckedModel {
+                provider: &provider,
+                model: "fixture",
+                tools: true,
+            },
+            "查看整理工具".into(),
+            UiLanguage::Chinese,
+            Some(&mcp),
+            |_| true,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(receipt.outcome, TaskOutcome::Completed);
+    assert_eq!(
+        provider.requests()[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["list_dir", "move_files"]
+    );
+}
+
+#[tokio::test]
+async fn folder_conversation_without_model_tools_does_not_add_mcp_tools() {
+    use crate::mcp_store::{McpStoreHost, McpToolSpec};
+
+    let (_temp, _folder, chat) = selected();
+    let mcp = McpStoreHost::new(chat.workspace.application_home().to_owned());
+    mcp.add_custom(
+        "approved",
+        "Approved service",
+        "https://approved.example.org/mcp",
+        false,
+    )
+    .unwrap();
+    mcp.toggle("approved", true).unwrap();
+    mcp.set_approved_tools(
+        "approved",
+        vec![McpToolSpec {
+            name: "availability".to_owned(),
+            schema: json!({"type":"object"}),
+        }],
+    )
+    .unwrap();
+
+    let provider = MockProvider::new([done()]);
+    let receipt = chat
+        .run_with_mcp(
+            CheckedModel {
+                provider: &provider,
+                model: "fixture",
+                tools: false,
+            },
+            "只聊天".into(),
+            UiLanguage::Chinese,
+            Some(&mcp),
+            |_| true,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(receipt.outcome, TaskOutcome::Completed);
+    assert!(provider.requests()[0].tools.is_empty());
+}
+
+#[tokio::test]
 async fn a_lost_preview_channel_refuses_the_move_and_stops_the_task() {
     let (_temp, folder, chat) = selected();
     let provider = MockProvider::new([move_call(), done()]);
