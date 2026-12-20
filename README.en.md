@@ -2,6 +2,14 @@
 
 [中文](README.md)
 
+## User guides
+
+- [Quickstart](docs/en/quickstart.md)
+- [Security and permissions](docs/en/security-and-permissions.md)
+- [Memory and background jobs](docs/en/memory-and-jobs.md)
+- [Usage and diagnostics](docs/en/usage-and-diagnostics.md)
+- [CLI and development guide](docs/en/cli-guide.md)
+
 Thalion is an open-source desktop agent for everyday users. The desktop preview can chat, list files in a folder you choose, and move files after you approve. Use the CLI below to edit documents or run commands.
 
 > You can try the macOS CLI and desktop previews from source. This guide does not provide a desktop installer. Use copies of files for your first run.
