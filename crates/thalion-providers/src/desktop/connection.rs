@@ -1,9 +1,11 @@
 use std::path::Path;
+use std::sync::Arc;
 
-use futures::StreamExt;
+use async_trait::async_trait;
+use futures::{StreamExt, stream::BoxStream};
 use thalion_core::provider::{
-    ChatRequest, Provider, ProviderError, ProviderErrorKind, SelfCheckReport, StopReason,
-    StreamEvent,
+    CacheInputAccounting, ChatRequest, ModelCapabilities, ModelInfo, Provider, ProviderError,
+    ProviderErrorKind, SelfCheckReport, StopReason, StreamEvent,
 };
 use thalion_core::session::{Message, Part, Role};
 
@@ -21,6 +23,46 @@ enum Adapter {
     Gemini(GeminiProvider),
 }
 
+impl Adapter {
+    fn as_provider(&self) -> &dyn Provider {
+        match self {
+            Self::Compatible(provider) => provider,
+            Self::Anthropic(provider) => provider,
+            Self::Gemini(provider) => provider,
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for Adapter {
+    fn id(&self) -> &str {
+        self.as_provider().id()
+    }
+
+    fn capabilities(&self, model: &str) -> ModelCapabilities {
+        self.as_provider().capabilities(model)
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        self.as_provider().list_models().await
+    }
+
+    fn cache_input_accounting(&self) -> CacheInputAccounting {
+        self.as_provider().cache_input_accounting()
+    }
+
+    async fn self_check(&self, model: &str) -> SelfCheckReport {
+        self.as_provider().self_check(model).await
+    }
+
+    async fn stream(
+        &self,
+        request: ChatRequest,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, ProviderError>>, ProviderError> {
+        self.as_provider().stream(request).await
+    }
+}
+
 /// A prepared adapter. Call verification before offering to make it the active connection.
 pub struct PendingConnection {
     adapter: Adapter,
@@ -35,7 +77,7 @@ pub struct VerifiedConnection {
 
 /// An authenticated connection and its local searchable catalog.
 pub struct ActiveConnection {
-    adapter: Adapter,
+    adapter: Arc<Adapter>,
     catalog: ModelCatalog,
 }
 
@@ -105,7 +147,7 @@ impl PendingConnection {
         .map_err(|error| ConnectionError::Request(error.category()))?;
         Ok(VerifiedConnection {
             active: ActiveConnection {
-                adapter: self.adapter,
+                adapter: Arc::new(self.adapter),
                 catalog,
             },
             key: self.key,
@@ -143,11 +185,12 @@ impl ActiveConnection {
 
     /// The native adapter for the agent loop. No raw credential is exposed.
     pub fn provider(&self) -> &dyn Provider {
-        match &self.adapter {
-            Adapter::Compatible(adapter) => adapter,
-            Adapter::Anthropic(adapter) => adapter,
-            Adapter::Gemini(adapter) => adapter,
-        }
+        self.adapter.as_provider()
+    }
+
+    /// Clone a provider handle that keeps the verified adapter and HTTP client alive.
+    pub fn shared_provider(&self) -> Arc<dyn Provider> {
+        Arc::clone(&self.adapter) as Arc<dyn Provider>
     }
 
     /// Check a discovered or manually entered model; transient failures cannot unlock onboarding.
@@ -163,11 +206,11 @@ impl ActiveConnection {
         {
             return Err(ConnectionError::Model);
         }
-        if matches!(&self.adapter, Adapter::Gemini(_)) {
+        if matches!(self.adapter.as_ref(), Adapter::Gemini(_)) {
             validate_model_id(model).map_err(|_| ConnectionError::Model)?;
         }
         let requires_stream = self.confirm_chat(model).await?;
-        let (report, settled) = match &self.adapter {
+        let (report, settled) = match self.adapter.as_ref() {
             Adapter::Compatible(adapter) => adapter.check_connection_model(model, retest).await,
             Adapter::Anthropic(adapter) => adapter.check_connection_model(model, retest).await,
             Adapter::Gemini(adapter) => adapter.check_connection_model(model, retest).await,
@@ -197,7 +240,7 @@ impl ActiveConnection {
         let open = |streaming| {
             let request = request.clone();
             async move {
-                match &self.adapter {
+                match self.adapter.as_ref() {
                     Adapter::Compatible(adapter) => {
                         adapter.open_stream(request, Some(streaming)).await
                     }

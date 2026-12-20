@@ -304,6 +304,11 @@ impl ConfiguredModel {
     pub fn provider(&self) -> &dyn Provider {
         self.source.verified.connection().provider()
     }
+
+    /// Clone a provider handle for tasks that outlive this selection object.
+    pub fn shared_provider(&self) -> Arc<dyn Provider> {
+        self.source.verified.connection().shared_provider()
+    }
 }
 
 #[cfg(test)]
