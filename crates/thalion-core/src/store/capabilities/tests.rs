@@ -1,6 +1,91 @@
 use super::*;
 use crate::store::Store;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn capability_check_lock_unlocks_while_a_cloned_handle_survives() {
+    let home = tempfile::tempdir().unwrap();
+    let store = CapabilityPersistence::open(home.path(), "mock-endpoint").unwrap();
+    let lock = store.lock_check("model").await.unwrap();
+    let inherited = lock.try_clone().unwrap();
+    let path = home
+        .path()
+        .join("capability-check-locks")
+        .join(&store.endpoint_key)
+        .join(CapabilityPersistence::model_key("model"));
+    drop(lock);
+
+    let contender = super::super::open_lock_file(&path).unwrap();
+    assert!(
+        contender.try_lock().is_ok(),
+        "the capability check lock survived after the probe permit dropped"
+    );
+    drop(contender);
+    drop(inherited);
+}
+
+#[cfg(unix)]
+#[test]
+fn capability_override_lock_unlocks_while_a_cloned_handle_survives() {
+    let home = tempfile::tempdir().unwrap();
+    let store = CapabilityPersistence::open(home.path(), "mock-endpoint").unwrap();
+    let lock = store.override_writer().unwrap();
+    let inherited = lock.try_clone().unwrap();
+    let path = home.path().join("capability-overrides.lock");
+    drop(lock);
+
+    let contender = super::super::open_lock_file(&path).unwrap();
+    assert!(
+        contender.try_lock().is_ok(),
+        "the capability override lock survived after write_override returned"
+    );
+    drop(contender);
+    drop(inherited);
+}
+
+#[cfg(unix)]
+#[test]
+fn override_success_no_change_and_validation_error_release_cloned_locks() {
+    use crate::store::lock::test_support::{assert_unlocked, capture};
+    let home = tempfile::tempdir().unwrap();
+    let store = CapabilityPersistence::open(home.path(), "fixture").unwrap();
+    let path = home.path().join("capability-overrides.lock");
+    drop(super::super::open_lock_file(&path).unwrap());
+    let (_observer, inherited) = capture(&path).unwrap();
+    assert!(store.write_override("model", Some(entry(1234))).unwrap());
+    assert!(!inherited.borrow().is_empty());
+    assert_unlocked(&path).unwrap();
+    assert!(!store.write_override("missing", None).unwrap());
+    assert!(inherited.borrow().len() >= 2);
+    assert_unlocked(&path).unwrap();
+    assert!(store.write_override("model", Some(entry(0))).is_err());
+    assert!(inherited.borrow().len() >= 3);
+    assert_unlocked(&path).unwrap();
+}
+
+#[tokio::test]
+async fn capability_probe_lock_remains_exclusive_and_debug_is_opaque() {
+    let home = tempfile::tempdir().unwrap();
+    let store = CapabilityPersistence::open(home.path(), "private-fixture-endpoint").unwrap();
+    let permit = store.lock_check("private-fixture-model").await.unwrap();
+    assert_eq!(format!("{permit:?}"), "CapabilityCheckLock { .. }");
+    let path = home
+        .path()
+        .join("capability-check-locks")
+        .join(&store.endpoint_key)
+        .join(CapabilityPersistence::model_key("private-fixture-model"));
+    let contender = super::super::open_lock_file(&path).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            contender.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+    }
+    drop(permit);
+    contender.try_lock().unwrap();
+    contender.unlock().unwrap();
+}
+
 fn entry(context_window: u32) -> ModelCapabilities {
     ModelCapabilities {
         context_window,

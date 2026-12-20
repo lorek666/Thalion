@@ -11,7 +11,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ulid::Ulid;
 
 use super::events::append_event_in_transaction;
-use super::{HISTORY_LOCK, ProfileConnection, StoreError, open_lock_file};
+use super::{FileLockGuard, HISTORY_LOCK, ProfileConnection, StoreError, open_lock_file};
 use crate::context::budget::TokenEstimator;
 use crate::event::{EVENT_VERSION, Event, EventMeta, MemorySuperseded};
 use crate::telemetry::redact;
@@ -494,9 +494,7 @@ impl ExplicitMemory {
             .to_string();
         let now = now.to_offset(time::UtcOffset::UTC);
         let time = now.format(&Rfc3339).map_err(|_| MemoryError::Unavailable)?;
-        let writer =
-            open_lock_file(&self.history_lock_path).map_err(|_| MemoryError::Unavailable)?;
-        writer.try_lock().map_err(|_| MemoryError::Unavailable)?;
+        let _writer = self.history_writer()?;
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -544,6 +542,14 @@ impl ExplicitMemory {
         append_event_in_transaction(&transaction, &mut event, &mut Default::default())?;
         transaction.commit()?;
         Ok(true)
+    }
+
+    fn history_writer(&self) -> Result<FileLockGuard, MemoryError> {
+        let mut writer = FileLockGuard::new(
+            open_lock_file(&self.history_lock_path).map_err(|_| MemoryError::Unavailable)?,
+        );
+        writer.try_lock().map_err(|_| MemoryError::Unavailable)?;
+        Ok(writer)
     }
 
     /// List confirmed memories accessible within this workspace.

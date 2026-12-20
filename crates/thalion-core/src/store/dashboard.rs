@@ -7,8 +7,8 @@ use rusqlite::{Connection, OpenFlags, Row, params};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::{
-    DATABASE_FILE, DATABASE_OPEN_LOCK, Store, StoreError, migrate, trace::cache_accounting,
-    usage::unsigned_field,
+    DATABASE_FILE, DATABASE_OPEN_LOCK, FileLockGuard, Store, StoreError, migrate,
+    trace::cache_accounting, usage::unsigned_field,
 };
 use crate::provider::cache_ratio_counts;
 
@@ -320,11 +320,11 @@ fn regular_file(path: &Path) -> Result<Option<Metadata>, StoreError> {
     }
 }
 
-fn reader_gate(path: &Path) -> Result<Option<File>, StoreError> {
+fn reader_gate(path: &Path) -> Result<Option<FileLockGuard>, StoreError> {
     if regular_file(path)?.is_none() {
         return Ok(None);
     }
-    let gate = File::open(path)?;
+    let mut gate = FileLockGuard::new(File::open(path)?);
     match gate.try_lock_shared() {
         Ok(()) => Ok(Some(gate)),
         Err(fs::TryLockError::WouldBlock) => Err(StoreError::UsageSnapshotUnavailable),
@@ -360,3 +360,6 @@ fn immutable_uri(path: &Path) -> Result<String, StoreError> {
     uri.push_str("?immutable=1");
     Ok(uri)
 }
+
+#[cfg(test)]
+mod tests;

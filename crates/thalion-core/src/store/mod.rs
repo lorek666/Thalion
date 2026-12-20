@@ -11,6 +11,7 @@ mod events;
 mod explicit_memory;
 mod jobs;
 mod language_preferences;
+mod lock;
 mod mcp_credentials;
 mod mcp_directory;
 mod mcp_private;
@@ -42,7 +43,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::event::Event;
 
-pub use capabilities::{CapabilityPersistence, SelfCheckRecord};
+pub use capabilities::{CapabilityCheckLock, CapabilityPersistence, SelfCheckRecord};
 pub use checkpoints::CheckpointRecord;
 pub use dashboard::{
     CacheShare, MeasuredTokens, UsageAxis, UsageGroup, UsageGroupKey, UsagePage, read_usage_page,
@@ -55,6 +56,7 @@ pub use explicit_memory::{
 pub(crate) use jobs::JobQueueLock;
 pub use jobs::{JobAttempt, JobError, JobKind, JobOutcome, JobQueue, JobRecord, JobStatus};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
+use lock::FileLockGuard;
 pub use mcp_credentials::{
     McpCredentialError, McpCredentialStore, McpSecretToken, keyring_service_name,
     validate_mcp_account,
@@ -231,7 +233,7 @@ pub struct TaskRecord {
 pub struct Store {
     pub(crate) conn: ProfileConnection,
     path: PathBuf,
-    active_lock: fs::File,
+    active_lock: FileLockGuard,
     history_lock_path: PathBuf,
 }
 
@@ -247,7 +249,7 @@ impl Store {
         // Serialize opens, including the transition to a shared lifetime lock.
         // Both locks are released by the OS even when the process is killed.
         let opening = lock_database_open(home)?;
-        let active = open_lock_file(&home.join("thalion.db.active.lock"))?;
+        let mut active = FileLockGuard::new(open_lock_file(&home.join("thalion.db.active.lock"))?);
         let first_connection = match active.try_lock() {
             Ok(()) => true,
             Err(fs::TryLockError::WouldBlock) => false,
@@ -274,8 +276,8 @@ impl Store {
         &self.path
     }
 
-    fn history_writer(&self) -> Result<fs::File, StoreError> {
-        let permit = open_lock_file(&self.history_lock_path)?;
+    fn history_writer(&self) -> Result<FileLockGuard, StoreError> {
+        let mut permit = FileLockGuard::new(open_lock_file(&self.history_lock_path)?);
         permit.lock()?;
         Ok(permit)
     }
@@ -453,16 +455,17 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> 
     })
 }
 
-fn lock_database_open(home: &Path) -> Result<fs::File, StoreError> {
+fn lock_database_open(home: &Path) -> Result<FileLockGuard, StoreError> {
     fs::create_dir_all(home)?;
-    let lock = open_lock_file(&home.join(DATABASE_OPEN_LOCK))?;
+    let mut lock = FileLockGuard::new(open_lock_file(&home.join(DATABASE_OPEN_LOCK))?);
     lock.lock()?;
     Ok(lock)
 }
 
 pub(crate) struct ProfileConnection {
+    // Fields drop in declaration order: close SQLite before unlocking its gate.
     conn: Connection,
-    gate: Option<fs::File>,
+    gate: Option<FileLockGuard>,
 }
 
 impl ProfileConnection {
@@ -478,10 +481,18 @@ impl ProfileConnection {
         Ok(profile)
     }
 
-    fn coordinate_close(&mut self, opening: fs::File) -> Result<(), StoreError> {
+    fn coordinate_close(&mut self, mut opening: FileLockGuard) -> Result<(), StoreError> {
         opening.unlock()?;
         self.gate = Some(opening);
         Ok(())
+    }
+
+    fn lock_for_close(&mut self) {
+        if let Some(gate) = &mut self.gate
+            && let Err(error) = gate.lock()
+        {
+            tracing::warn!(kind = ?error.kind(), "profile close lock unavailable");
+        }
     }
 }
 
@@ -501,11 +512,7 @@ impl DerefMut for ProfileConnection {
 
 impl Drop for ProfileConnection {
     fn drop(&mut self) {
-        if let Some(gate) = &self.gate
-            && let Err(error) = gate.lock()
-        {
-            tracing::warn!(kind = ?error.kind(), "profile close lock unavailable");
-        }
+        self.lock_for_close();
     }
 }
 
