@@ -630,7 +630,7 @@ async fn authenticated_cache_survives_worker_close_until_account_cleanup() {
         pool.directory().await.as_deref(),
         Some([String::from("office__availability")].as_slice())
     );
-    assert!(pool.pool.close("office").await);
+    assert!(pool.current_pool().unwrap().close("office").await);
     let cache = McpPrivateDirectoryCache::open_read_only_at(&home).unwrap();
     assert_eq!(
         cache
@@ -796,7 +796,8 @@ async fn private_cold_read_returns_before_refresh_and_never_crosses_account_part
         "account B must wait for its own directory instead of reading A's cache"
     );
     let mut updates = account_a
-        .pool
+        .current_pool()
+        .unwrap()
         .worker("office")
         .unwrap()
         .snapshot
@@ -934,7 +935,13 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
         )
         .await
         .unwrap();
-        let mut updates = pool.pool.worker("office").unwrap().snapshot.subscribe();
+        let mut updates = pool
+            .current_pool()
+            .unwrap()
+            .worker("office")
+            .unwrap()
+            .snapshot
+            .subscribe();
         assert_eq!(
             read_partition(&cache_home, "account-a").unwrap(),
             ["office__availability"]
@@ -995,7 +1002,7 @@ async fn authenticated_listener_rejection_invalidates_discovered_tools_without_m
                 .count(),
             0
         );
-        assert!(pool.pool.close("office").await);
+        assert!(pool.current_pool().unwrap().close("office").await);
         assert!(
             read_partition(&cache_home, "account-a").is_none(),
             "listener HTTP {status} left a stale directory"
@@ -1058,7 +1065,12 @@ async fn ready_directory_wins_over_an_older_disk_snapshot() {
     let home = std::fs::canonicalize(temp.path()).unwrap();
     let binding = cached_binding(&server, &home);
     let pool = AuthenticatedHttpPool::fixture(binding.clone()).unwrap();
-    let ready = pool.pool.directory("office").await.unwrap();
+    let ready = pool
+        .current_pool()
+        .unwrap()
+        .directory("office")
+        .await
+        .unwrap();
     assert_eq!(&*ready, &["office__availability"]);
     let _ = cached_binding(&server, &home);
     assert_eq!(
@@ -1068,7 +1080,7 @@ async fn ready_directory_wins_over_an_older_disk_snapshot() {
     assert_eq!(pool.directory().await.as_deref(), Some(&*ready));
     binding.credentials.delete("office", "account-a").unwrap();
     assert!(pool.directory().await.is_none());
-    assert!(pool.pool.close("office").await);
+    assert!(pool.current_pool().unwrap().close("office").await);
 }
 
 #[tokio::test]
@@ -1091,7 +1103,7 @@ async fn retiring_a_cold_refresh_cannot_repopulate_the_old_partition() {
         let temp = tempdir().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
         let mut pool = AuthenticatedHttpPool::fixture(cached_binding(&server, &home)).unwrap();
-        let old = pool.pool.clone();
+        let old = pool.current_pool().unwrap();
         let cold = pool.directory().await.unwrap();
         assert_eq!(&*cold, &["office__calendar"]);
         timeout(Duration::from_secs(5), seen.notified())
@@ -1136,7 +1148,13 @@ async fn cold_refresh_rejection_clears_only_the_rejected_partition() {
             .await
             .expect("cold refresh must reach the test gate before rejection");
         reject.send_replace(true);
-        let mut done = pool.pool.worker("office").unwrap().finished.clone();
+        let mut done = pool
+            .current_pool()
+            .unwrap()
+            .worker("office")
+            .unwrap()
+            .finished
+            .clone();
         timeout(Duration::from_secs(5), done.wait_for(Option::is_some))
             .await
             .unwrap()
@@ -1148,7 +1166,7 @@ async fn cold_refresh_rejection_clears_only_the_rejected_partition() {
         );
         let reopened = AuthenticatedHttpPool::fixture(binding).unwrap();
         assert!(reopened.directory().await.is_none());
-        assert!(reopened.pool.close("office").await);
+        assert!(reopened.current_pool().unwrap().close("office").await);
     }
 }
 
@@ -1250,9 +1268,101 @@ async fn ordinary_close_during_refresh_keeps_the_prior_snapshot() {
     let home = std::fs::canonicalize(temp.path()).unwrap();
     let pool = AuthenticatedHttpPool::fixture(cached_binding(&server, &home)).unwrap();
     assert_eq!(&*pool.directory().await.unwrap(), &["office__calendar"]);
-    assert!(pool.pool.close("office").await);
+    assert!(pool.current_pool().unwrap().close("office").await);
     assert_eq!(
         read_partition(&home, "account-a").unwrap(),
         ["office__calendar"]
     );
+}
+
+#[tokio::test]
+async fn refresh_and_cache_read_reject_unsafe_dns_before_credentials() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct LoadCounter(AtomicUsize);
+    impl McpCredentialStore for LoadCounter {
+        fn load(&self, _: &str, _: &str) -> Result<McpSecretToken, McpCredentialError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            McpSecretToken::new("fixture-token")
+        }
+        fn save(&self, _: &str, _: &str, _: &McpSecretToken) -> Result<(), McpCredentialError> {
+            Ok(())
+        }
+        fn delete(&self, _: &str, _: &str) -> Result<(), McpCredentialError> {
+            Ok(())
+        }
+    }
+    let credentials = Arc::new(LoadCounter(AtomicUsize::new(0)));
+    let resolver: crate::http::DnsResolver =
+        Arc::new(|_, _| Box::pin(async { Ok(vec!["127.0.0.1:443".parse().unwrap()]) }));
+    let url = reqwest::Url::parse("https://fixture.example/mcp").unwrap();
+    let pool = AuthenticatedHttpPool::build(
+        binding(
+            url.to_string(),
+            "fixture-account",
+            &mcp_account_partition("fixture-account").unwrap(),
+            credentials.clone(),
+            None,
+        ),
+        HttpPeer::with_resolver(url, resolver),
+    )
+    .unwrap();
+    let started = AtomicBool::new(false);
+    assert!(
+        pool.refresh_directory(|| {
+            started.store(true, Ordering::Relaxed);
+        })
+        .await
+        .is_none()
+    );
+    assert!(
+        !started.load(Ordering::Relaxed),
+        "rejected DNS must not start discovery"
+    );
+    assert!(pool.cached_private_directory().await.is_none());
+    assert_eq!(credentials.0.load(Ordering::Relaxed), 0);
+    assert!(pool.close().await);
+}
+
+#[tokio::test]
+async fn refresh_requires_a_successful_write_even_when_old_cache_matches_live_labels() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &Request| response(request, "fixture-a"))
+        .mount(&server)
+        .await;
+    let temp = tempdir().unwrap();
+    let home = std::fs::canonicalize(temp.path()).unwrap();
+    let partition = mcp_account_partition("fixture-account").unwrap();
+    let labels = vec!["office__availability".to_string()];
+    McpPrivateDirectoryCache::open_at(&home)
+        .unwrap()
+        .save("office", &partition, "1", &labels, &labels)
+        .unwrap();
+    let credentials = Arc::new(Credentials::default());
+    credentials
+        .save(
+            "office",
+            "fixture-account",
+            &McpSecretToken::new("fixture-token").unwrap(),
+        )
+        .unwrap();
+    let pool = AuthenticatedHttpPool::fixture(binding(
+        format!("{}/mcp", server.uri()),
+        "fixture-account",
+        &partition,
+        credentials,
+        Some(home),
+    ))
+    .unwrap();
+    // A deterministic storage failure: live discovery and read-only cache access stay real.
+    Arc::get_mut(&mut pool.pool.lock().unwrap())
+        .unwrap()
+        .persist = Some(Arc::new(|_, _| false));
+    assert!(pool.refresh_directory(|| {}).await.is_none());
+    assert_eq!(
+        pool.cached_private_directory().await.unwrap().as_ref(),
+        labels
+    );
+    assert_eq!(pool.directory().await.unwrap().as_ref(), labels);
+    assert!(pool.close().await);
 }

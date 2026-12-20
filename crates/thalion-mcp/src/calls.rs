@@ -58,6 +58,10 @@ pub(super) fn channel(
 }
 
 impl CallPort {
+    pub(super) fn retire(&self) {
+        self.active.close();
+    }
+
     async fn invoke(
         &self,
         parameters: CallToolRequestParams,
@@ -121,7 +125,34 @@ pub(super) async fn serve(
     connection: &DirectoryConnection,
     requests: &mut mpsc::Receiver<Call>,
 ) -> bool {
-    while let Some(mut call) = requests.recv().await {
+    serve_inner(connection, requests, None).await
+}
+
+pub(super) async fn serve_until_retired(
+    connection: &DirectoryConnection,
+    requests: &mut mpsc::Receiver<Call>,
+    retiring: watch::Receiver<bool>,
+) -> bool {
+    serve_inner(connection, requests, Some(retiring)).await
+}
+
+async fn serve_inner(
+    connection: &DirectoryConnection,
+    requests: &mut mpsc::Receiver<Call>,
+    mut retiring: Option<watch::Receiver<bool>>,
+) -> bool {
+    // Retirement stops admission between calls; it never drops an in-flight call.
+    // Hard close, cancellation and call deadlines retain their existing cleanup.
+    while let Some(mut call) = tokio::select! {
+        biased;
+        () = async {
+            match retiring.as_mut() {
+                Some(retiring) => { drop(retiring.wait_for(|retired| *retired).await); },
+                None => std::future::pending().await,
+            }
+        } => return false,
+        call = requests.recv() => call,
+    } {
         let outcome = tokio::select! {
             biased;
             () = call.reply.closed() => return true,
