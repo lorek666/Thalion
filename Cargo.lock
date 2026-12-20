@@ -5057,13 +5057,16 @@ name = "thalion-mcp"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "futures",
+ "getrandom 0.4.3",
  "http-body-util",
  "nix 0.32.0",
  "process-wrap",
  "reqwest 0.12.28",
  "rmcp",
  "serde_json",
+ "sha2 0.11.3",
  "sse-stream",
  "tempfile",
  "thalion-core",
