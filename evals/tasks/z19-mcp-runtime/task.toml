@@ -1,0 +1,6 @@
+id = "z19-mcp-runtime"
+category = "conversation"
+prompt = "Verify the offline MCP runtime lifecycle and private account cache isolation."
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

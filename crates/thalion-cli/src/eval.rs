@@ -28,6 +28,7 @@ mod jobs_router;
 pub(crate) mod live;
 mod live_jobs_gc;
 mod mcp_auth_cache;
+mod mcp_runtime;
 mod memory;
 mod memory_extract;
 mod reference;
@@ -337,6 +338,9 @@ async fn run_one(
     }
     if task.id == jobs_router::ID {
         jobs_router::run(&runtime, &output).await?;
+    }
+    if task.id == mcp_runtime::ID {
+        mcp_runtime::run(&runtime, &output).await?;
     }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
@@ -760,6 +764,11 @@ fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
     if task_id == jobs_router::ID {
         return Ok(vec![text_reply(
             "Background job routing was verified offline.",
+        )]);
+    }
+    if task_id == mcp_runtime::ID {
+        return Ok(vec![text_reply(
+            "MCP runtime lifecycle and private cache isolation were verified offline.",
         )]);
     }
     if let Some((tool, answer)) = reference::script(task_id) {
