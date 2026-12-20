@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Connection, McpRuntime, McpRuntimeError};
+use super::{Connection, McpRuntime, McpRuntimeError, ServiceEntry};
 use crate::{
     AuthenticatedHttpBinding, DirectoryBinding, DirectoryPool, HttpDirectoryBinding,
     McpCredentialError, McpCredentialStore, McpSecretToken,
@@ -19,7 +19,6 @@ use thalion_core::{
     tool::{CancelToken, ToolCtx},
 };
 use thalion_tools::{FileCheckpointStore, InvocationStatus, ToolRegistry};
-use tokio::sync::Mutex as AsyncMutex;
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{method, path},
@@ -197,7 +196,7 @@ fn insert_public_fixture(runtime: &McpRuntime, server: Arc<MockServer>, id: &str
         .unwrap();
     runtime.services.lock().unwrap().insert(
         id.into(),
-        Arc::new(AsyncMutex::new(Some(Connection::Public { pool, reopen }))),
+        Arc::new(ServiceEntry::new(Connection::Public { pool, reopen })),
     );
 }
 
@@ -290,7 +289,7 @@ fn insert_authenticated_fixture(runtime: &McpRuntime, binding: AuthenticatedHttp
     let pool = crate::AuthenticatedHttpPool::fixture(binding).unwrap();
     runtime.services.lock().unwrap().insert(
         id,
-        Arc::new(AsyncMutex::new(Some(Connection::Authenticated(pool)))),
+        Arc::new(ServiceEntry::new(Connection::Authenticated(Box::new(pool)))),
     );
 }
 
@@ -1024,10 +1023,10 @@ async fn shutdown_detaches_connections_when_service_close_fails() {
     )
     .unwrap();
     let runtime = McpRuntime::default();
-    let service = Arc::new(AsyncMutex::new(Some(Connection::Public {
+    let service = Arc::new(ServiceEntry::new(Connection::Public {
         pool,
         reopen: Arc::new(|| None),
-    })));
+    }));
     runtime
         .services
         .lock()
@@ -1050,10 +1049,10 @@ async fn cancelled_shutdown_can_be_retried_to_detach_connections() {
     )
     .unwrap();
     let runtime = Arc::new(McpRuntime::default());
-    let service = Arc::new(AsyncMutex::new(Some(Connection::Public {
+    let service = Arc::new(ServiceEntry::new(Connection::Public {
         pool,
         reopen: Arc::new(|| None),
-    })));
+    }));
     runtime
         .services
         .lock()

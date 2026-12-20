@@ -74,7 +74,7 @@ impl JobHandler for PublicMcpRefreshJob {
     }
 }
 
-fn is_target_id(value: &str) -> bool {
+pub(crate) fn is_target_id(value: &str) -> bool {
     let mut bytes = value.bytes();
     bytes.next().is_some_and(|first| (b'0'..=b'7').contains(&first))
         && value.len() == 26

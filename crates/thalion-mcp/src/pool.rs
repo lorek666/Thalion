@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -73,6 +76,8 @@ struct DirectoryWorker {
     snapshot: watch::Sender<DirectorySnapshot>,
     finished: watch::Receiver<Option<bool>>,
     calls: Option<calls::CallPort>,
+    retiring: watch::Sender<bool>,
+    persisted: Arc<AtomicBool>,
 }
 
 /// One lazy directory connection per locally authorized service.
@@ -196,6 +201,38 @@ impl DirectoryPool {
             .as_ref()
     }
 
+    pub(crate) fn discovery_pending(&self, local_id: &str) -> bool {
+        self.slots.get(local_id).is_some_and(|slot| {
+            slot.worker.get().is_none_or(|worker| {
+                worker.as_ref().is_some_and(|worker| {
+                    matches!(*worker.snapshot.borrow(), DirectorySnapshot::Pending)
+                        && !*worker.retiring.borrow()
+                })
+            })
+        })
+    }
+
+    /// Drain approved in-flight calls before replacing a directory generation.
+    /// The stop signal outlives a cancelled refresh waiter; hard close can still
+    /// interrupt draining, and no newly approved calls enter the retired worker.
+    pub(crate) async fn retire_for_refresh(&self, local_id: &str) -> bool {
+        let Some(slot) = self.slots.get(local_id) else {
+            return false;
+        };
+        let Some(Some(worker)) = slot.worker.get() else {
+            return true;
+        };
+        if let Some(calls) = &worker.calls {
+            calls.retire();
+        }
+        worker.retiring.send_replace(true);
+        let mut finished = worker.finished.clone();
+        finished
+            .wait_for(Option::is_some)
+            .await
+            .is_ok_and(|result| *result == Some(true))
+    }
+
     /// Invalidate a known slot and wait for its worker to finish closing.
     pub async fn close(&self, local_id: &str) -> bool {
         let Some(slot) = self.slots.get(local_id) else {
@@ -247,6 +284,9 @@ impl DirectoryWorker {
     ) -> Option<Self> {
         let (snapshot, _) = watch::channel(DirectorySnapshot::Pending);
         let (completion, finished) = watch::channel(None);
+        let (retiring, retirement) = watch::channel(false);
+        let persisted = Arc::new(AtomicBool::new(false));
+        let did_persist = persisted.clone();
         let (calls, work, cleaned) = match call_timeout {
             Some(deadline) => {
                 let (port, requests, cleaned) = calls::channel(deadline);
@@ -268,6 +308,8 @@ impl DirectoryWorker {
                                 &worker_snapshot,
                                 work,
                                 &persist,
+                                retirement,
+                                &did_persist,
                             ));
                             runtime.shutdown_timeout(Duration::from_millis(100));
                             result
@@ -291,6 +333,8 @@ impl DirectoryWorker {
             snapshot,
             finished,
             calls,
+            retiring,
+            persisted,
         })
     }
 
@@ -300,6 +344,8 @@ impl DirectoryWorker {
         snapshot: &watch::Sender<DirectorySnapshot>,
         work: Option<mpsc::Receiver<calls::Call>>,
         persist: &Option<Arc<Persist>>,
+        mut retiring: watch::Receiver<bool>,
+        persisted: &AtomicBool,
     ) -> (bool, bool) {
         let mut closure = snapshot.subscribe();
         let connection = tokio::select! {
@@ -317,16 +363,22 @@ impl DirectoryWorker {
         };
         let discovery_failed = labels.is_none();
         if let Some(labels) = labels {
-            Self::persist(persist, binding, labels.clone()).await;
+            persisted.store(
+                Self::persist(persist, binding, labels.clone()).await,
+                Ordering::Release,
+            );
             DirectorySnapshot::publish(snapshot, labels);
             if let Some(mut requests) = work {
                 tokio::select! {
                     biased;
                     () = DirectorySnapshot::wait_until_unavailable(&mut closure) => {},
-                    _ = calls::serve(&connection, &mut requests) => {},
+                    _ = calls::serve_until_retired(&connection, &mut requests, retiring) => {},
                 }
             } else {
-                DirectorySnapshot::wait_until_unavailable(&mut closure).await;
+                tokio::select! {
+                    () = DirectorySnapshot::wait_until_unavailable(&mut closure) => {},
+                    _ = retiring.wait_for(|retired| *retired) => {},
+                }
             }
         }
         DirectorySnapshot::invalidate(snapshot);
@@ -337,10 +389,12 @@ impl DirectoryWorker {
         persist: &Option<Arc<Persist>>,
         binding: &DirectoryBinding,
         labels: Vec<String>,
-    ) {
+    ) -> bool {
         let (Some(persist), binding) = (persist.clone(), binding.clone()) else {
-            return;
+            return true;
         };
-        let _ = tokio::task::spawn_blocking(move || persist(&binding, Some(labels))).await;
+        tokio::task::spawn_blocking(move || persist(&binding, Some(labels)))
+            .await
+            .unwrap_or(false)
     }
 }

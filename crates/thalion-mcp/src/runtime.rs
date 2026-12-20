@@ -42,14 +42,33 @@ impl fmt::Display for McpRuntimeError {
 impl std::error::Error for McpRuntimeError {}
 
 type PublicFactory = Arc<dyn Fn() -> Option<DirectoryPool> + Send + Sync>;
-type Service = Arc<AsyncMutex<Option<Connection>>>;
+type Service = Arc<ServiceEntry>;
+
+struct ServiceEntry {
+    connection: Arc<AsyncMutex<Option<Connection>>>,
+    stopping: watch::Sender<bool>,
+}
+
+impl ServiceEntry {
+    fn new(connection: Connection) -> Self {
+        let (stopping, _) = watch::channel(false);
+        Self {
+            connection: Arc::new(AsyncMutex::new(Some(connection))),
+            stopping,
+        }
+    }
+
+    async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<Connection>> {
+        self.connection.lock().await
+    }
+}
 
 enum Connection {
     Public {
         pool: DirectoryPool,
         reopen: PublicFactory,
     },
-    Authenticated(AuthenticatedHttpPool),
+    Authenticated(Box<AuthenticatedHttpPool>),
 }
 
 impl Connection {
@@ -57,6 +76,27 @@ impl Connection {
         match self {
             Self::Public { pool, .. } => pool.directory(id).await,
             Self::Authenticated(pool) => pool.directory().await,
+        }
+    }
+
+    async fn refresh_directory(
+        &mut self,
+        id: &str,
+        on_started: impl FnOnce(),
+    ) -> Option<Arc<[String]>> {
+        match self {
+            Self::Public { pool, reopen } => {
+                if !pool.discovery_pending(id) {
+                    let next = reopen()?;
+                    if !pool.retire_for_refresh(id).await {
+                        return None;
+                    }
+                    *pool = next;
+                }
+                on_started();
+                pool.directory(id).await
+            }
+            Self::Authenticated(pool) => pool.refresh_directory(on_started).await,
         }
     }
 
@@ -193,10 +233,10 @@ impl McpRuntime {
         let id = binding.directory.local_id.clone();
         self.register(id, move || {
             validate_id(&binding.directory.local_id)?;
-            Ok(Connection::Authenticated(
+            Ok(Connection::Authenticated(Box::new(
                 DirectoryPool::authenticated_https(binding)
                     .ok_or(McpRuntimeError::InvalidBinding)?,
-            ))
+            )))
         })
     }
 
@@ -223,9 +263,11 @@ impl McpRuntime {
     pub async fn directory(&self, id: &str) -> Option<Arc<[String]>> {
         let service = self.lookup(id).ok()?;
         let mut closing = self.closing.subscribe();
+        let mut stopping = service.stopping.subscribe();
         tokio::select! {
             biased;
             _ = closing.wait_for(|closed| *closed) => None,
+            _ = stopping.wait_for(|stopped| *stopped) => None,
             labels = async {
                 let service = service.lock().await;
                 if *self.closing.borrow() {
@@ -233,6 +275,34 @@ impl McpRuntime {
                 }
                 service.as_ref()?.directory(id).await
             } => labels,
+        }
+    }
+
+    /// Discover the current online directory without changing existing snapshots.
+    /// Authenticated bindings with a private cache also verify its persisted result.
+    pub async fn refresh_directory(&self, id: &str) -> Result<Arc<[String]>, McpRuntimeError> {
+        self.refresh_directory_for_job(id, || {}).await
+    }
+
+    pub(crate) async fn refresh_directory_for_job(
+        &self,
+        id: &str,
+        on_started: impl FnOnce(),
+    ) -> Result<Arc<[String]>, McpRuntimeError> {
+        let service = self.lookup(id)?;
+        let mut closing = self.closing.subscribe();
+        let mut stopping = service.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = closing.wait_for(|closed| *closed) => Err(McpRuntimeError::Closed),
+            _ = stopping.wait_for(|stopped| *stopped) => Err(McpRuntimeError::Unavailable),
+            result = async {
+                let mut connection = service.lock().await;
+                if *self.closing.borrow() { return Err(McpRuntimeError::Closed); }
+                if *service.stopping.borrow() { return Err(McpRuntimeError::Unavailable); }
+                connection.as_mut().ok_or(McpRuntimeError::NotFound)?
+                    .refresh_directory(id, on_started).await.ok_or(McpRuntimeError::Unavailable)
+            } => result,
         }
     }
 
@@ -249,9 +319,11 @@ impl McpRuntime {
             _ => "mcp_unavailable",
         })?;
         let mut closing = self.closing.subscribe();
+        let mut stopping = service.stopping.subscribe();
         tokio::select! {
             biased;
             _ = closing.wait_for(|closed| *closed) => Err("mcp_unavailable".into()),
+            _ = stopping.wait_for(|stopped| *stopped) => Err("mcp_unavailable".into()),
             result = async {
                 let service = service.lock().await;
                 if *self.closing.borrow() {
@@ -357,7 +429,7 @@ impl McpRuntime {
             return Err(McpRuntimeError::AlreadyRegistered);
         }
         let connection = create()?;
-        services.insert(id, Arc::new(AsyncMutex::new(Some(connection))));
+        services.insert(id, Arc::new(ServiceEntry::new(connection)));
         Ok(())
     }
 
@@ -377,7 +449,7 @@ impl McpRuntime {
         id: &str,
     ) -> Result<(Service, OwnedMutexGuard<Option<Connection>>), McpRuntimeError> {
         let service = self.lookup(id)?;
-        let guard = service.clone().lock_owned().await;
+        let guard = service.connection.clone().lock_owned().await;
         if *self.closing.borrow() {
             return Err(McpRuntimeError::Closed);
         }
@@ -385,7 +457,9 @@ impl McpRuntime {
     }
 
     async fn remove_inner(&self, id: &str) -> Result<(), McpRuntimeError> {
-        let (service, mut connection) = self.connection(id).await?;
+        let service = self.lookup(id)?;
+        service.stopping.send_replace(true);
+        let mut connection = service.lock().await;
         connection
             .as_mut()
             .ok_or(McpRuntimeError::NotFound)?
@@ -429,3 +503,6 @@ fn validate_id(id: &str) -> Result<(), McpRuntimeError> {
 
 #[cfg(test)]
 mod lifecycle_tests;
+
+#[cfg(test)]
+mod refresh_tests;
