@@ -11,12 +11,11 @@ PROMPT = "Verify the offline MCP runtime lifecycle and private account cache iso
 MARKERS = (
     "fixture-mcp-runtime-account-a-token",
     "fixture-mcp-runtime-account-b-token",
-    "fixture-mcp-runtime-docs-token",
+    "fixture-mcp-runtime-account-docs-token",
     "account-a",
     "account-b",
     "account-docs",
     "https://8.8.8.8/mcp",
-    "SYNTHETIC_MCP_RUNTIME_SECRET",
 )
 REQUIRED = {
     "endpoint_policy",
@@ -95,7 +94,7 @@ def check(output):
         return False
     if proof["unknown_tool_error"] != "mcp_not_found" or proof["disconnect_preserved"] is not True:
         return False
-    if proof["cache_mail_account_a"] != ["mail__calendar", "mail__inbox"]:
+    if proof["cache_mail_account_a"] != ["mail__calendar"]:
         return False
     if proof["switch_account"] != {
         "old_partition_cleared": True,
@@ -120,6 +119,7 @@ def check(output):
         "disconnect": "closed",
         "switch_account": "closed",
         "revoke": "closed",
+        "remove": "closed",
     }:
         return False
     if proof["cache_db"] != "runtime/mcp-private-directory-v1.db":

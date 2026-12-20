@@ -148,7 +148,8 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
     ensure!(home.is_absolute(), "MCP runtime profile must be absolute");
     let credentials = Arc::new(Credentials::default());
     let mail_names = ["calendar", "inbox"];
-    let mail_labels = labels("mail", &mail_names);
+    let mail_labels_a = labels("mail", &["calendar"]);
+    let mail_labels_b = labels("mail", &mail_names);
     let docs_names = ["search"];
     let docs_labels = labels("docs", &docs_names);
 
@@ -180,8 +181,8 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
     credentials.save("docs", DOCS_ACCOUNT, &docs_token)?;
     {
         let mut cache = McpPrivateDirectoryCache::open_at(&home)?;
-        save_partition(&mut cache, "mail", MAIL_A, &mail_labels)?;
-        save_partition(&mut cache, "mail", MAIL_B, &mail_labels)?;
+        save_partition(&mut cache, "mail", MAIL_A, &mail_labels_a)?;
+        save_partition(&mut cache, "mail", MAIL_B, &mail_labels_b)?;
         save_partition(&mut cache, "docs", DOCS_ACCOUNT, &docs_labels)?;
     }
 
@@ -206,7 +207,14 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
         .unwrap_or_default();
     ensure!(duplicate_error == "already_registered");
     let debug = format!("{runtime:?}");
-    ensure!(!debug.contains(ENDPOINT) && !debug.contains(mail_a.expose()));
+    let debug_redacted = !debug.contains(ENDPOINT)
+        && !debug.contains(MAIL_A)
+        && !debug.contains(MAIL_B)
+        && !debug.contains(DOCS_ACCOUNT)
+        && !debug.contains(mail_a.expose())
+        && !debug.contains(mail_b.expose())
+        && !debug.contains(docs_token.expose());
+    ensure!(debug_redacted);
     let service_ids_initial = runtime.service_ids().await;
     let contains_initial = json!({
         "docs": runtime.contains("docs").await,
@@ -225,23 +233,23 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
     ensure!(unknown_tool_error == "mcp_not_found");
 
     runtime.disconnect("mail").await?;
-    let cache_mail_account_a = read_partition(&home, "mail", MAIL_A, &mail_labels)?;
-    let disconnect_preserved = cache_mail_account_a == Some(mail_labels.clone())
+    let cache_mail_account_a = read_partition(&home, "mail", MAIL_A, &mail_labels_a)?;
+    let disconnect_preserved = cache_mail_account_a == Some(mail_labels_a.clone())
         && credentials.load("mail", MAIL_A).is_ok();
     ensure!(disconnect_preserved);
 
     runtime
         .switch_account("mail", MAIL_B.into(), mcp_account_partition(MAIL_B)?)
         .await?;
-    let old_partition_cleared = read_partition(&home, "mail", MAIL_A, &mail_labels)?.is_none();
-    let new_partition_retained =
-        read_partition(&home, "mail", MAIL_B, &mail_labels)? == Some(mail_labels.clone());
+    let old_partition_cleared = read_partition(&home, "mail", MAIL_A, &mail_labels_a)?.is_none();
+    let cache_mail_account_b = read_partition(&home, "mail", MAIL_B, &mail_labels_b)?;
+    let new_partition_retained = cache_mail_account_b == Some(mail_labels_b.clone());
     let docs_partition_retained =
         read_partition(&home, "docs", DOCS_ACCOUNT, &docs_labels)? == Some(docs_labels.clone());
     ensure!(old_partition_cleared && new_partition_retained && docs_partition_retained);
 
     runtime.revoke("mail").await?;
-    let mail_partition_cleared = read_partition(&home, "mail", MAIL_B, &mail_labels)?.is_none();
+    let mail_partition_cleared = read_partition(&home, "mail", MAIL_B, &mail_labels_b)?.is_none();
     let credential_deleted = matches!(
         credentials.load("mail", MAIL_B),
         Err(McpCredentialError::Missing)
@@ -253,11 +261,14 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
         .err()
         .map(error_code)
         .unwrap_or_default();
+    let docs_partition_retained_after_revoke =
+        read_partition(&home, "docs", DOCS_ACCOUNT, &docs_labels)? == Some(docs_labels.clone());
     ensure!(
         mail_partition_cleared
             && credential_deleted
             && mail_removed
             && remove_after_revoke == "not_found"
+            && docs_partition_retained_after_revoke
     );
 
     runtime.remove("public-ref").await?;
@@ -275,6 +286,7 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
         "disconnect": runtime.disconnect("docs").await.err().map(error_code).unwrap_or_default(),
         "switch_account": runtime.switch_account("docs", DOCS_ACCOUNT.into(), mcp_account_partition(DOCS_ACCOUNT)?).await.err().map(error_code).unwrap_or_default(),
         "revoke": runtime.revoke("docs").await.err().map(error_code).unwrap_or_default(),
+        "remove": runtime.remove("docs").await.err().map(error_code).unwrap_or_default(),
     });
     ensure!(shutdown["service_ids"] == json!([]));
     ensure!(
@@ -282,6 +294,7 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
             && shutdown["disconnect"] == "closed"
             && shutdown["switch_account"] == "closed"
             && shutdown["revoke"] == "closed"
+            && shutdown["remove"] == "closed"
     );
     let final_docs = read_partition(&home, "docs", DOCS_ACCOUNT, &docs_labels)?;
     ensure!(final_docs == Some(docs_labels));
@@ -292,7 +305,7 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
         serde_json::to_vec_pretty(&json!({
             "endpoint_policy": endpoint_policy,
             "duplicate_error": duplicate_error,
-            "debug_redacted": !debug.contains(ENDPOINT) && !debug.contains(mail_a.expose()),
+            "debug_redacted": debug_redacted,
             "service_ids_initial": service_ids_initial,
             "contains_initial": contains_initial,
             "cache_mail_account_a": cache_mail_account_a,
@@ -302,12 +315,12 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
                 "old_partition_cleared": old_partition_cleared,
                 "new_partition_retained": new_partition_retained,
                 "docs_partition_retained": docs_partition_retained,
-                "cache_mail_account_b": mail_labels,
+                "cache_mail_account_b": cache_mail_account_b,
             },
             "revoke": {
                 "mail_partition_cleared": mail_partition_cleared,
                 "credential_deleted": credential_deleted,
-                "docs_partition_retained": docs_partition_retained,
+                "docs_partition_retained": docs_partition_retained_after_revoke,
                 "mail_removed": mail_removed,
                 "remove_after_revoke": remove_after_revoke,
             },

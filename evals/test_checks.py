@@ -703,7 +703,7 @@ class CheckScripts(unittest.TestCase):
             "debug_redacted": True,
             "service_ids_initial": ["docs", "mail", "public-ref"],
             "contains_initial": {"docs": True, "mail": True, "public-ref": True, "missing": False},
-            "cache_mail_account_a": ["mail__calendar", "mail__inbox"],
+            "cache_mail_account_a": ["mail__calendar"],
             "unknown_tool_error": "mcp_not_found",
             "disconnect_preserved": True,
             "switch_account": {
@@ -726,6 +726,7 @@ class CheckScripts(unittest.TestCase):
                 "disconnect": "closed",
                 "switch_account": "closed",
                 "revoke": "closed",
+                "remove": "closed",
             },
             "cache_db": "runtime/mcp-private-directory-v1.db",
             "network_discovery_skipped": True,
@@ -759,6 +760,9 @@ class CheckScripts(unittest.TestCase):
             {"service_ids_initial": ["mail", "docs", "public-ref"]},
             {"shutdown": {**proof["shutdown"], "service_ids": ["docs"]}},
             {"revoke": {**proof["revoke"], "mail_partition_cleared": False}},
+            {"switch_account": {**proof["switch_account"], "cache_mail_account_b": ["mail__calendar"]}},
+            {"revoke": {**proof["revoke"], "docs_partition_retained": False}},
+            {"shutdown": {**proof["shutdown"], "remove": "not_found"}},
         ):
             broken = {**proof, **patch}
             (self.output / "mcp-runtime.json").write_text(json.dumps(broken), encoding="utf-8")
