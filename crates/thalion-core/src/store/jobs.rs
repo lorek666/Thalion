@@ -11,7 +11,7 @@ use crate::context::compactor::BackgroundTask;
 
 const LIMIT: i64 = 2;
 // Bound synchronous actor writes so SQLite contention cannot stall cancellation.
-const JOB_QUEUE_BUSY_TIMEOUT: Duration = Duration::from_millis(150);
+pub(super) const JOB_QUEUE_BUSY_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Recognized job categories. A row never contains executable text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -134,7 +134,22 @@ fn payload(target: Ulid, attempt: Option<Ulid>) -> Result<String, JobError> {
 /// Blocking storage for one local scheduler. Run on a blocking thread.
 pub struct JobQueue {
     conn: ProfileConnection,
-    _owner: fs::File,
+    _owner: JobQueueLock,
+}
+
+pub(crate) struct JobQueueLock(fs::File);
+
+impl JobQueueLock {
+    #[cfg(all(test, unix))]
+    pub(super) fn try_clone(&self) -> std::io::Result<fs::File> {
+        self.0.try_clone()
+    }
+}
+
+impl Drop for JobQueueLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl JobQueue {
@@ -145,7 +160,7 @@ impl JobQueue {
     }
 
     /// Acquire the cross-process lock before starting any scheduler thread.
-    pub(crate) fn reserve(home: &Path) -> Result<fs::File, JobError> {
+    pub(crate) fn reserve(home: &Path) -> Result<JobQueueLock, JobError> {
         fs::create_dir_all(home).map_err(|_| JobError::Unavailable)?;
         let owner = open_lock_file(&home.join("thalion.db.jobs.lock"))
             .map_err(|_| JobError::Unavailable)?;
@@ -153,11 +168,11 @@ impl JobQueue {
             fs::TryLockError::WouldBlock => JobError::AlreadyRunning,
             fs::TryLockError::Error(_) => JobError::Unavailable,
         })?;
-        Ok(owner)
+        Ok(JobQueueLock(owner))
     }
 
     /// Open SQLite on the storage actor after ownership has already been reserved.
-    pub(crate) fn open_reserved(home: &Path, owner: fs::File) -> Result<Self, JobError> {
+    pub(crate) fn open_reserved(home: &Path, owner: JobQueueLock) -> Result<Self, JobError> {
         let conn = ProfileConnection::open_with_timeout(home, JOB_QUEUE_BUSY_TIMEOUT)
             .map_err(|_| JobError::Unavailable)?;
         let mut queue = Self {

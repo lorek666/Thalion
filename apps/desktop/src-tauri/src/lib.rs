@@ -144,6 +144,10 @@ fn build_host(
                 tauri::async_runtime::spawn(async move {
                     let _ = jobs.shutdown().await;
                 });
+                let mcp = window.state::<mcp_store::McpStoreHost>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = mcp.shutdown().await;
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![

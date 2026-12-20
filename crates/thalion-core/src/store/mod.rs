@@ -18,6 +18,7 @@ mod messages;
 mod migrate;
 mod model_selection;
 mod resume;
+mod scheduled_jobs;
 mod tool_calls;
 mod trace;
 mod usage;
@@ -51,6 +52,7 @@ pub use explicit_memory::{
     ExplicitMemory, MemoryEntry, MemoryError, MemoryIntent, MemoryScope, memory_intent,
     sensitive_memory,
 };
+pub(crate) use jobs::JobQueueLock;
 pub use jobs::{JobAttempt, JobError, JobKind, JobOutcome, JobQueue, JobRecord, JobStatus};
 pub use language_preferences::{LanguagePreferences, SavedLanguage, UiLanguage};
 pub use mcp_credentials::{
@@ -62,6 +64,10 @@ pub use mcp_private::{McpPrivateDirectoryCache, PrivateMcpDirectoryError, mcp_ac
 pub use messages::{AppendedMessage, NewMessage, StoredMessage};
 pub use model_selection::{ModelSelectionIndex, ModelSelectionRef, SavedModelRef};
 pub use resume::{ResumeReport, UNKNOWN_TOOL_RESULT_CONTENT};
+pub use scheduled_jobs::{
+    MAX_SCHEDULED_JOBS, MissedSchedule, MissedSummary, NewScheduledJob, ScheduledJob,
+    ScheduledJobError, ScheduledJobStore,
+};
 pub use tool_calls::ToolCallRecord;
 pub use trace::StoredSpan;
 pub use usage::{UsageFilter, UsageRecord};

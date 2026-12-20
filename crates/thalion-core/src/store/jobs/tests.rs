@@ -288,3 +288,79 @@ fn jobs_cancel_all_changes_only_queued_and_running_rows() {
         JobStatus::Cancelled
     );
 }
+
+#[test]
+fn jobs_reservation_conflicts_do_not_release_the_existing_owner() {
+    let home = tempdir().unwrap();
+    let first = JobQueue::reserve(home.path()).unwrap();
+    assert!(matches!(
+        JobQueue::reserve(home.path()),
+        Err(JobError::AlreadyRunning)
+    ));
+    assert!(matches!(
+        JobQueue::reserve(home.path()),
+        Err(JobError::AlreadyRunning)
+    ));
+    drop(first);
+    assert!(JobQueue::reserve(home.path()).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn jobs_reservation_drop_unlocks_while_a_cloned_file_handle_is_alive() {
+    let home = tempdir().unwrap();
+    let owner = JobQueue::reserve(home.path()).unwrap();
+    let inherited = owner.try_clone().unwrap();
+    assert!(matches!(
+        JobQueue::reserve(home.path()),
+        Err(JobError::AlreadyRunning)
+    ));
+
+    drop(owner);
+
+    let reopened = JobQueue::reserve(home.path());
+    assert!(reopened.is_ok(), "reservation remained locked by cloned fd");
+    drop(reopened);
+    drop(inherited);
+}
+
+#[cfg(unix)]
+#[test]
+fn jobs_queue_drop_unlocks_while_a_cloned_file_handle_is_alive() {
+    let home = tempdir().unwrap();
+    let queue = JobQueue::open_at(home.path()).unwrap();
+    let inherited = queue._owner.try_clone().unwrap();
+    assert!(matches!(
+        JobQueue::reserve(home.path()),
+        Err(JobError::AlreadyRunning)
+    ));
+
+    drop(queue);
+
+    let reopened = JobQueue::reserve(home.path());
+    assert!(reopened.is_ok(), "queue drop left its cloned fd locked");
+    drop(reopened);
+    drop(inherited);
+}
+
+#[cfg(unix)]
+#[test]
+fn jobs_open_reserved_failure_unlocks_while_a_cloned_file_handle_is_alive() {
+    let home = tempdir().unwrap();
+    let owner = JobQueue::reserve(home.path()).unwrap();
+    let inherited = owner.try_clone().unwrap();
+    std::fs::create_dir(home.path().join(crate::store::DATABASE_FILE)).unwrap();
+
+    assert!(matches!(
+        JobQueue::open_reserved(home.path(), owner),
+        Err(JobError::Unavailable)
+    ));
+
+    let reopened = JobQueue::reserve(home.path());
+    assert!(
+        reopened.is_ok(),
+        "failed queue open left its cloned fd locked"
+    );
+    drop(reopened);
+    drop(inherited);
+}
