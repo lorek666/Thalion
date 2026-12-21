@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "manage-mcp-store"
 description = "Manage MCP service connection authorization through the local main webview."
-commands.allow = ["list_mcp_store", "toggle_mcp_service", "revoke_mcp_service", "add_custom_mcp_service", "remove_custom_mcp_service"]
+commands.allow = ["list_mcp_store", "toggle_mcp_service", "revoke_mcp_service", "add_custom_mcp_service", "remove_custom_mcp_service", "start_mcp_oauth_login", "cancel_mcp_oauth_login"]

@@ -86,6 +86,9 @@ impl McpCredentialStore for BlockingDeleteCredentials {
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), McpCredentialError> {
+        if service != "mail" {
+            return self.entries.delete(service, account);
+        }
         self.started
             .send(())
             .map_err(|_| McpCredentialError::Unavailable)?;

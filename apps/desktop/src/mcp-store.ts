@@ -3,18 +3,21 @@ import type {MessageKey} from './locale-display.ts';
 import type {ModelInvoke} from './model-wire.ts';
 
 export type McpService = {id:string;name:string;nameKey:string|null;categoryKey:string;builtin:boolean;enabled:boolean;
-  hasAuthorization:boolean;transportKey:string;authMode:'oauth'|'public';connectionStatus:'disabled'|'needs_authorization'|'allowed';requiresPerCallApproval:true};
-export type CustomMcpService = {id:string;name:string;endpointUrl:string;requiresAuth:boolean};
-type McpView = {busy:boolean;rows:McpService[]|null;error:MessageKey|null;updated:boolean};
-export const initialMcpStore:McpView = {busy:false,rows:null,error:null,updated:false};
+  hasAuthorization:boolean;oauthConfigured:boolean;transportKey:string;authMode:'oauth'|'public';connectionStatus:'disabled'|'needs_authorization'|'allowed';requiresPerCallApproval:true};
+export type CustomMcpService = {id:string;name:string;endpointUrl:string;requiresAuth:boolean;authorizationEndpoint?:string;tokenEndpoint?:string;clientId?:string;scope?:string};
+type McpView = {busy:boolean;oauthLoginId:string|null;rows:McpService[]|null;error:MessageKey|null;updated:boolean};
+export const initialMcpStore:McpView = {busy:false,oauthLoginId:null,rows:null,error:null,updated:false};
 const errors = new Map<unknown,MessageKey>([
   ['invalid_id','errors.mcp.invalidId'],['invalid_name','errors.mcp.invalidName'],['invalid_url','errors.mcp.invalidUrl'],
   ['duplicate','errors.mcp.duplicate'],['limit_reached','errors.mcp.limit'],['not_found','errors.mcp.notFound'],
   ['busy','errors.mcp.busy'],
+  ['invalid_oauth_config','errors.mcp.oauthConfig'],
+  ['oauth_not_configured','errors.mcp.oauthNotConfigured'],['oauth_denied','errors.mcp.oauthDenied'],
+  ['oauth_timeout','errors.mcp.oauthTimeout'],['oauth_failed','errors.mcp.oauthFailed'],['cancelled','errors.mcp.oauthCancelled'],
 ]);
 export function mcpProblem(reason:unknown):MessageKey { return errors.get(reason) ?? 'errors.mcp.unavailable'; }
 
-const keys = ['id','name','nameKey','categoryKey','transportKey','builtin','enabled','hasAuthorization','authMode','connectionStatus','requiresPerCallApproval'];
+const keys = ['id','name','nameKey','categoryKey','transportKey','builtin','enabled','hasAuthorization','oauthConfigured','authMode','connectionStatus','requiresPerCallApproval'];
 export function parseMcpStore(value:unknown):McpService[] {
   if (!Array.isArray(value)||value.length>18) throw Error('invalid MCP service list');
   const rows = value.map((item:unknown):McpService => {
@@ -24,7 +27,7 @@ export function parseMcpStore(value:unknown):McpService[] {
       ||!(item.nameKey===null||typeof item.nameKey==='string'&&/^settings\.mcp\.[a-zA-Z]+$/u.test(item.nameKey))
       ||typeof item.categoryKey!=='string'||!/^settings\.mcp\.[a-zA-Z]+$/u.test(item.categoryKey)
       ||item.transportKey!=='settings.mcp.transportHttp'
-      ||typeof item.builtin!=='boolean'||typeof item.enabled!=='boolean'||typeof item.hasAuthorization!=='boolean'
+      ||typeof item.builtin!=='boolean'||typeof item.enabled!=='boolean'||typeof item.hasAuthorization!=='boolean'||typeof item.oauthConfigured!=='boolean'
       ||(item.authMode!=='oauth'&&item.authMode!=='public')
       ||!(['disabled','needs_authorization','allowed'] as unknown[]).includes(item.connectionStatus)
       ||item.requiresPerCallApproval!==true
@@ -109,9 +112,18 @@ export function validCustomMcpService(value:CustomMcpService):boolean {
   if(!/^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/u.test(value.id)||value.id.length>48||value.id.includes('__')
     ||!value.name.trim()||value.name.trim()!==value.name||Array.from(value.name).length>64||/[\u0000-\u001f\u007f]/u.test(value.name)
     ||typeof value.requiresAuth!=='boolean'||value.endpointUrl.length>2048||/[\\\s\u0000-\u001f]/u.test(value.endpointUrl)) return false;
+  if(value.requiresAuth&&(!value.authorizationEndpoint||!value.tokenEndpoint||!value.clientId
+    ||value.clientId.length>1024||/[\u0000-\u001f\u007f]/u.test(value.clientId)
+    ||(value.scope!==undefined&&(value.scope.length>2048||/[\u0000-\u001f\u007f]/u.test(value.scope))))) return false;
   try {
     const url=new URL(value.endpointUrl);
-    return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&publicHost(url.hostname);
+    const oauthEndpoint=(raw:string|undefined)=>{
+      if(!raw||raw.length>2048||/[\\\s\u0000-\u001f]/u.test(raw))return false;
+      try {const endpoint=new URL(raw);return endpoint.protocol==='https:'&&!endpoint.username&&!endpoint.password&&!endpoint.search&&!endpoint.hash&&publicHost(endpoint.hostname);}
+      catch{return false;}
+    };
+    return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&publicHost(url.hostname)
+      &&(!value.requiresAuth||oauthEndpoint(value.authorizationEndpoint)&&oauthEndpoint(value.tokenEndpoint));
   } catch { return false; }
 }
 
@@ -121,7 +133,7 @@ export function createMcpStore(invoke:ModelInvoke,notify:(view:McpView)=>void) {
   async function read(updated:boolean) {
     try { update({rows:parseMcpStore(await invoke('list_mcp_store',{})),error:null,updated}); }
     catch(error) { update({rows:null,error:mcpProblem(error),updated}); }
-    finally { update({busy:false}); }
+    finally { update({busy:false,oauthLoginId:null}); }
   }
   async function command(name:string,args:Record<string,unknown>):Promise<boolean> {
     if(!live||view.busy)return false;
@@ -135,8 +147,27 @@ export function createMcpStore(invoke:ModelInvoke,notify:(view:McpView)=>void) {
     async load(){if(live&&!view.busy){update({busy:true,error:null,updated:false});await read(false);}},
     toggle(id:string,enabled:boolean){return command('toggle_mcp_service',{id,enabled});},
     revoke(id:string){return command('revoke_mcp_service',{id});},
+    async login(id:string,successTitle:string,successMessage:string){
+      if(!live||view.busy)return false;
+      update({busy:true,oauthLoginId:id,error:null,updated:false});
+      try {
+        const receipt=await invoke('start_mcp_oauth_login',{id,successTitle,successMessage});
+        if(receipt!==null)throw Error('invalid OAuth receipt');
+      }
+      catch(error) { update({busy:false,oauthLoginId:null,error:mcpProblem(error)});return false; }
+      await read(true);return live&&view.error===null;
+    },
+    async cancelLogin(id:string){
+      try {
+        const receipt=await invoke('cancel_mcp_oauth_login',{id});
+        if(receipt!==null)throw Error('invalid OAuth cancellation receipt');
+      }
+      catch(error) { update({error:mcpProblem(error)}); }
+    },
     add(value:CustomMcpService){return validCustomMcpService(value)
-      ?command('add_custom_mcp_service',{id:value.id,name:value.name,endpointUrl:value.endpointUrl,requiresAuth:value.requiresAuth})
+      ?command('add_custom_mcp_service',{id:value.id,name:value.name,endpointUrl:value.endpointUrl,requiresAuth:value.requiresAuth,
+        oauth:value.requiresAuth?{authorizationEndpoint:value.authorizationEndpoint,tokenEndpoint:value.tokenEndpoint,
+          clientId:value.clientId,scope:value.scope??null}:null})
       :Promise.resolve(false);},
     remove(id:string){return command('remove_custom_mcp_service',{id});},
     dispose(){live=false;},

@@ -164,6 +164,8 @@ fn build_host(
             mcp_store::revoke_mcp_service,
             mcp_store::add_custom_mcp_service,
             mcp_store::remove_custom_mcp_service,
+            mcp_store::start_mcp_oauth_login,
+            mcp_store::cancel_mcp_oauth_login,
             model_commands::open_model_setup,
             model_commands::invalidate_model_work,
             model_commands::close_model_setup,
