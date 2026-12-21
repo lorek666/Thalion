@@ -683,6 +683,7 @@ class CheckScripts(unittest.TestCase):
 
     def mcp_runtime_fixture(self):
         task = "z19-mcp-runtime"
+        (self.output / "trace.log").write_bytes(b"DEBUG z19_mcp_runtime_start\n")
         runtime = self.output.parent / "runtime"
         runtime.mkdir()
         database = runtime / "mcp-private-directory-v1.db"
@@ -707,6 +708,7 @@ class CheckScripts(unittest.TestCase):
             "unknown_tool_error": "mcp_not_found",
             "disconnect_preserved": True,
             "switch_account": {
+                "credentials_preserved": True,
                 "old_partition_cleared": True,
                 "new_partition_retained": True,
                 "docs_partition_retained": True,
@@ -715,6 +717,7 @@ class CheckScripts(unittest.TestCase):
             "revoke": {
                 "mail_partition_cleared": True,
                 "credential_deleted": True,
+                "other_credentials_preserved": True,
                 "docs_partition_retained": True,
                 "mail_removed": True,
                 "remove_after_revoke": "not_found",
@@ -803,6 +806,34 @@ class CheckScripts(unittest.TestCase):
                        ("wrong-partition", json.dumps(["mail__calendar"])))
             db.commit()
         self.check(task, False)
+
+    def test_mcp_runtime_checker_requires_the_lifecycle_trace(self):
+        task, _, _ = self.mcp_runtime_fixture()
+        trace = self.output / "trace.log"
+        original = trace.read_bytes()
+        trace.unlink()
+        self.check(task, False)
+        for contents in (b"", b"only the later mock conversation\n",
+                         original + b"fixture-mcp-runtime-account-b-token\n"):
+            with self.subTest(contents=contents):
+                trace.write_bytes(contents)
+                self.check(task, False)
+
+    def test_mcp_runtime_checker_requires_preserved_credentials(self):
+        task, _, proof = self.mcp_runtime_fixture()
+        for phase, key in (("switch_account", "credentials_preserved"),
+                           ("revoke", "credential_deleted"),
+                           ("revoke", "other_credentials_preserved")):
+            for value in (None, False, 1):
+                with self.subTest(phase=phase, value=value):
+                    evidence = proof[phase].copy()
+                    if value is None:
+                        evidence.pop(key, None)
+                    else:
+                        evidence[key] = value
+                    (self.output / "mcp-runtime.json").write_text(
+                        json.dumps({**proof, phase: evidence}), encoding="utf-8")
+                    self.check(task, False)
 
     def test_mcp_runtime_checker_ignores_windows_active_lock(self):
         task, database, _ = self.mcp_runtime_fixture()

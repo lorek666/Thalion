@@ -65,6 +65,9 @@ def check(output):
     database = output.parent / "runtime" / "mcp-private-directory-v1.db"
     if not proof_path.is_file() or not database.is_file():
         return False
+    # A later mock turn alone can produce a nonempty trace even if setup cleared the lifecycle.
+    if b"z19_mcp_runtime_start" not in (output / "trace.log").read_bytes():
+        return False
     proof_bytes = proof_path.read_bytes()
     proof = json.loads(proof_bytes.decode("utf-8"))
     if set(proof) != REQUIRED:
@@ -97,6 +100,7 @@ def check(output):
     if proof["cache_mail_account_a"] != ["mail__calendar"]:
         return False
     if proof["switch_account"] != {
+        "credentials_preserved": True,
         "old_partition_cleared": True,
         "new_partition_retained": True,
         "docs_partition_retained": True,
@@ -106,10 +110,16 @@ def check(output):
     if proof["revoke"] != {
         "mail_partition_cleared": True,
         "credential_deleted": True,
+        "other_credentials_preserved": True,
         "docs_partition_retained": True,
         "mail_removed": True,
         "remove_after_revoke": "not_found",
     }:
+        return False
+    # Python's dictionary equality also accepts the number 1 for True.
+    if (proof["switch_account"]["credentials_preserved"] is not True
+            or proof["revoke"]["credential_deleted"] is not True
+            or proof["revoke"]["other_credentials_preserved"] is not True):
         return False
     if proof["remove_public"] != {"ok": True, "public_removed": True}:
         return False

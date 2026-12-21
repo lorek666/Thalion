@@ -339,9 +339,6 @@ async fn run_one(
     if task.id == jobs_router::ID {
         jobs_router::run(&runtime, &output).await?;
     }
-    if task.id == mcp_runtime::ID {
-        mcp_runtime::run(&runtime, &output).await?;
-    }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
         search::configure(&mut registry)?;
@@ -369,6 +366,10 @@ async fn run_one(
         _ => String::new(),
     };
     trace_buffer.clear();
+    // The z19 lifecycle is measured work. Keep its trace alongside the mock turn.
+    if task.id == mcp_runtime::ID {
+        mcp_runtime::run(&runtime, &output).await?;
+    }
     let measured_start = history.messages().len();
     let (result, telemetry) = app::run_task(
         app::TaskRun {
