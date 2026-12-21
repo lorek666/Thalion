@@ -75,13 +75,24 @@ impl MemoryExtractInput {
 
 fn safe_text(s: &str, w: &Path, max: usize, left: &mut usize) -> Option<String> {
     let s = s.trim();
-    if s.is_empty() || sensitive_memory(s, w) || has_reference_data(s) {
+    if s.is_empty() || sensitive_memory(s, w) || has_bearer_credential(s) || has_reference_data(s) {
         return None;
     }
     let s: String = s.chars().take(max.min(*left)).collect::<String>();
     let s = s.trim_end().to_owned();
     *left = left.saturating_sub(s.chars().count());
     (!s.is_empty()).then_some(s)
+}
+
+fn has_bearer_credential(text: &str) -> bool {
+    text.split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|words| {
+            words[0].eq_ignore_ascii_case("bearer")
+                && words[1].chars().count() >= 8
+                && words[1].bytes().all(|byte| byte.is_ascii_graphic())
+        })
 }
 
 fn has_reference_data(text: &str) -> bool {
