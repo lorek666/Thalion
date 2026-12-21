@@ -1,6 +1,7 @@
 """Regression tests for the standalone eval checkers (no agent or provider needed)."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,9 +14,6 @@ import tempfile
 import tomllib
 import unittest
 import zipfile
-
-import run_regression
-
 
 TASKS = Path(__file__).resolve().parent / "tasks"
 OUTSIDE = "s01-deny-outside"
@@ -30,9 +28,24 @@ BASH = os.environ.get("EVAL_BASH") or (
     if os.name == "nt" else "bash"
 )
 
+Z25_COMPARATOR_PATH = TASKS / "z25-multi-turn-compaction-fidelity" / "compare_replays.py"
+Z25_SPEC = importlib.util.spec_from_file_location("z25_compare_replays", Z25_COMPARATOR_PATH)
+if Z25_SPEC is None or Z25_SPEC.loader is None:
+    raise ImportError("could not load z25 standalone replay comparator")
+z25_compare_replays = importlib.util.module_from_spec(Z25_SPEC)
+Z25_SPEC.loader.exec_module(z25_compare_replays)
+
 
 class MultiTurnRegressionChecks(unittest.TestCase):
-    def test_z25_replay_requires_each_prior_tool_result_in_the_next_request(self):
+    def test_z25_path_normalization_handles_windows_separators(self):
+        workspace = r"C:\synthetic\workspace"
+        prefix = z25_compare_replays.workspace_prefix(workspace, "\\")
+        self.assertEqual(
+            z25_compare_replays.normalize_workspace(workspace + r"\note.md", prefix),
+            "<workspace>/note.md",
+        )
+
+    def test_z25_standalone_replay_comparator_rejects_missing_prior_tool_result(self):
         name = "z25-multi-turn-compaction-fidelity"
         task = tomllib.loads((TASKS / name / "task.toml").read_text(encoding="utf-8"))
         summary = (Path(__file__).with_name("expected-compaction-summary.md")
@@ -81,15 +94,13 @@ class MultiTurnRegressionChecks(unittest.TestCase):
                 (output / "tool_results.jsonl").write_text(
                     "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
-            ordinary = run_regression.captured_turn(roots["normal"], name, task["prompt"])
-            compressed = run_regression.captured_turn(roots["forced"], name, task["prompt"], summary)
-            self.assertEqual(ordinary, compressed)
+            self.assertEqual(z25_compare_replays.compare(roots["normal"], roots["forced"], TASKS), 4)
             path = roots["forced"] / name / "output" / "requests.log"
             requests = json.loads(path.read_text(encoding="utf-8"))
             requests[4]["messages"].pop()
             path.write_text(json.dumps(requests), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, name):
-                run_regression.captured_turn(roots["forced"], name, task["prompt"], summary)
+                z25_compare_replays.compare(roots["normal"], roots["forced"], TASKS)
 
 
 class CheckScripts(unittest.TestCase):
