@@ -2,8 +2,9 @@ use tauri::WebviewWindowBuilder;
 use thalion_desktop::is_internal_app_url;
 
 fn main() -> tauri::Result<()> {
-    thalion_desktop::desktop_builder(thalion_core::store::thalion_home())
-        .setup(|app| {
+    let home = thalion_core::store::thalion_home();
+    thalion_desktop::desktop_builder(home.clone())
+        .setup(move |app| {
             let config = app
                 .config()
                 .app
@@ -14,6 +15,7 @@ fn main() -> tauri::Result<()> {
                 .on_navigation(is_internal_app_url)
                 .devtools(false)
                 .build()?;
+            thalion_desktop::setup_tray(app, home.clone());
             Ok(())
         })
         .run(tauri::generate_context!())

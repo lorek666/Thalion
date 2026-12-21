@@ -245,6 +245,42 @@ async fn shutdown_pauses_jobs_and_only_an_explicit_resume_runs_them_again() {
 }
 
 #[tokio::test]
+async fn jobs_host_forwards_safe_lifecycle_events_to_tray_subscribers() {
+    let home = tempdir().unwrap();
+    let (starts, _) = mpsc::unbounded_channel();
+    let host = JobsHost::with_handler(
+        home.path().to_owned(),
+        handler(starts, Arc::new(Semaphore::new(1))),
+    );
+    let mut events = host.subscribe_job_events();
+    let target = thalion_core::tool::new_tool_id();
+    let id = host
+        .enqueue_for_test(JobKind::CheckpointGc, &target)
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let mut statuses = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while statuses.last() != Some(&JobStatus::Succeeded) {
+            let event = events.recv().await.unwrap();
+            if event.id == id {
+                statuses.push(event.status);
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        statuses,
+        [JobStatus::Queued, JobStatus::Running, JobStatus::Succeeded]
+    );
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn shutdown_closes_the_host_before_waiting_and_late_reads_cannot_reopen_it() {
     let home = tempdir().unwrap();
     let (started, mut started_rx) = mpsc::unbounded_channel();

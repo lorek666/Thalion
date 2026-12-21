@@ -1,0 +1,9 @@
+tray:
+  jobs: "后台任务（%{count}）"
+  emergency_stop: "紧急停止"
+  show_window: "显示主窗口"
+  quit: "退出"
+notification:
+  title: "泰然 Thalion"
+  job_succeeded: "后台任务已完成。"
+  job_failed: "后台任务未能完成。"

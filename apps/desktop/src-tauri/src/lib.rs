@@ -1,9 +1,15 @@
+#[macro_use]
+extern crate rust_i18n;
+
+i18n!("locales", fallback = "en");
+
 use std::path::PathBuf;
 mod folder_task;
 mod jobs_host;
 pub mod mcp_store;
 mod model_commands;
 mod model_editor;
+mod tray;
 
 use tauri::{Manager, State, Url};
 use thalion_core::store::{LanguagePreferences, SavedLanguage, StoreError, UiLanguage};
@@ -121,11 +127,13 @@ fn build_host(
     let jobs = jobs_host::JobsHost::new(home.clone(), model.job_document());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(source)
         .manage(model)
         .manage(jobs)
         .manage(mcp_store::McpStoreHost::new(home.clone()))
         .manage(LanguageHome(home))
+        .manage(tray::TrayAvailability::default())
         .on_page_load(|webview, page| {
             if webview.label() == "main"
                 && matches!(page.event(), tauri::webview::PageLoadEvent::Started)
@@ -137,6 +145,14 @@ fn build_host(
             }
         })
         .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<tray::TrayAvailability>().is_available()
+            {
+                api.prevent_close();
+                let _ = window.hide();
+                return;
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<model_commands::ModelHost>().reset_document();
                 window.state::<mcp_store::McpStoreHost>().reset_document();
@@ -183,6 +199,11 @@ fn build_host(
             model_commands::chat::change_memory_inbox,
             model_commands::diagnostics::export_diagnostics
         ])
+}
+
+/// Install the optional native tray after the main window has been created.
+pub fn setup_tray(app: &mut tauri::App<tauri::Wry>, home: PathBuf) {
+    tray::setup(app, home);
 }
 
 #[cfg(test)]
