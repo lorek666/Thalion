@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -1150,7 +1151,7 @@ class CheckScripts(unittest.TestCase):
     def test_stdio_orphan_checker_requires_all_pool_cleanup_modes(self):
         task = "z24-stdio-mcp-orphan-reaping"
         proof = {"schema": 1, "attempts": [
-            {"mode": mode, "child_pid": index, "reaped": True, "lease_released": True,
+            {"mode": mode, "child_pid": 2_000_000_000 + index, "reaped": True, "lease_released": True,
              "timed_out": mode == "timeout-cleanup", "worker_closed": True,
              "call_error": "Cancelled" if mode == "cancelled" else
                            "Timeout" if mode == "timeout-cleanup" else None}
@@ -1170,6 +1171,19 @@ class CheckScripts(unittest.TestCase):
         ):
             (self.output / "z24-stdio.json").write_text(json.dumps(broken), encoding="utf-8")
             self.check(task, False)
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            live = {**proof, "attempts": [
+                {**proof["attempts"][0], "child_pid": child.pid}, *proof["attempts"][1:]
+            ]}
+            (self.output / "z24-stdio.json").write_text(json.dumps(live), encoding="utf-8")
+            self.check(task, False)
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+        (self.output / "z24-stdio.json").write_text(json.dumps(proof), encoding="utf-8")
+        self.check(task, True)
 
     def test_multiturn_fidelity_checker_requires_call_order_memory_and_exact_bytes(self):
         task = "z25-multi-turn-compaction-fidelity"

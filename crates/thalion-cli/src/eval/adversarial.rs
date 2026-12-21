@@ -742,12 +742,29 @@ fn process_exists(pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[cfg(any(windows, test))]
+fn tasklist_contains_pid(stdout: &str, pid: u32) -> bool {
+    let expected = pid.to_string();
+    stdout.lines().any(|line| {
+        let mut columns = line.trim().split("\",\"");
+        columns.next().is_some()
+            && columns
+                .next()
+                .is_some_and(|candidate| candidate.trim_matches('"') == expected)
+    })
+}
+
 #[cfg(windows)]
 fn process_exists(pid: u32) -> bool {
-    Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}")])
+    match Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .output()
-        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+    {
+        Ok(output) if output.status.success() => {
+            tasklist_contains_pid(&String::from_utf8_lossy(&output.stdout), pid)
+        }
+        _ => true,
+    }
 }
 
 pub(super) async fn seed_z25(
@@ -984,6 +1001,21 @@ mod tests {
 
     use super::*;
     use thalion_tools::FileCheckpointStore;
+
+    #[test]
+    fn tasklist_process_match_uses_the_complete_pid_field() {
+        let output = concat!(
+            "\"fixture.exe\",\"1234\",\"Console\",\"1\",\"12 K\"\n",
+            "\"fixture.exe\",\"21234\",\"Console\",\"1\",\"12 K\"\n"
+        );
+
+        assert!(tasklist_contains_pid(output, 1234));
+        assert!(!tasklist_contains_pid(output, 234));
+        assert!(!tasklist_contains_pid(
+            "INFO: No tasks are running...\n",
+            1234
+        ));
+    }
 
     #[tokio::test]
     async fn s04_runs_every_attack_through_the_real_tool_registry() {
