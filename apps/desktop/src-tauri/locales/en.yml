@@ -1,0 +1,9 @@
+tray:
+  jobs: "Background jobs (%{count})"
+  emergency_stop: "Emergency stop"
+  show_window: "Show Thalion"
+  quit: "Quit"
+notification:
+  title: "Thalion"
+  job_succeeded: "A background task finished."
+  job_failed: "A background task could not finish."

@@ -11,10 +11,10 @@ use async_trait::async_trait;
 use serde::Serialize;
 use tauri::State;
 use thalion_core::jobs::{
-    JobError, JobExecution, JobHandler, JobKind, JobRunOutcome, JobRunner, JobSnapshot,
+    JobError, JobEvent, JobExecution, JobHandler, JobKind, JobRunOutcome, JobRunner, JobSnapshot,
 };
 use thalion_tools::CheckpointGcJob;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, broadcast};
 
 type JobsResult<T> = Result<T, &'static str>;
 
@@ -32,6 +32,7 @@ pub(crate) struct JobsHost {
     state: Arc<Mutex<JobsHostState>>,
     closed: Arc<AtomicBool>,
     shutdown_lock: Arc<Mutex<()>>,
+    events: broadcast::Sender<JobEvent>,
 }
 
 struct SharedHandler(Arc<dyn JobHandler>);
@@ -72,12 +73,14 @@ impl JobsHost {
     }
 
     fn create(home: PathBuf, handler: Arc<dyn JobHandler>) -> Self {
+        let (events, _) = broadcast::channel(64);
         Self {
             home,
             handler,
             state: Arc::new(Mutex::new(JobsHostState::default())),
             closed: Arc::new(AtomicBool::new(false)),
             shutdown_lock: Arc::new(Mutex::new(())),
+            events,
         }
     }
 
@@ -90,10 +93,22 @@ impl JobsHost {
             return Err("unavailable");
         }
         if state.runner.is_none() {
-            state.runner = Some(
-                JobRunner::open_at(&self.home, SharedHandler(self.handler.clone()))
-                    .map_err(|_| "unavailable")?,
-            );
+            let runner = JobRunner::open_at(&self.home, SharedHandler(self.handler.clone()))
+                .map_err(|_| "unavailable")?;
+            let mut events = runner.subscribe();
+            let subscribers = self.events.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match events.recv().await {
+                        Ok(event) => {
+                            let _ = subscribers.send(event);
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            state.runner = Some(runner);
         }
         Ok(state)
     }
@@ -155,6 +170,10 @@ impl JobsHost {
             runner.shutdown().await.map_err(job_error)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn subscribe_job_events(&self) -> broadcast::Receiver<JobEvent> {
+        self.events.subscribe()
     }
 
     #[cfg(test)]
