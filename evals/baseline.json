@@ -68,7 +68,11 @@
     "z16-live-jobs-gc",
     "z17-memory-extract",
     "z18-jobs-router",
-    "z19-mcp-runtime"
+    "z19-mcp-runtime",
+    "z20-scheduled-jobs-store",
+    "z21-mcp-oauth-pkce-security",
+    "z22-provider-cache-and-tiered-budget",
+    "z23-compaction-read-ledger-and-artifacts"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",

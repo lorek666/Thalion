@@ -22,6 +22,7 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 
 use crate::app;
 
+mod compaction_read_ledger;
 mod compression;
 mod jobs;
 mod jobs_router;
@@ -31,7 +32,11 @@ mod mcp_auth_cache;
 mod mcp_runtime;
 mod memory;
 mod memory_extract;
+mod oauth_pkce;
+#[cfg(debug_assertions)]
+mod provider_cache_budget;
 mod reference;
+mod scheduled_jobs;
 mod search;
 mod usage_summary;
 
@@ -342,6 +347,13 @@ async fn run_one(
     if task.id == mcp_runtime::ID {
         mcp_runtime::run(&runtime, &output).await?;
     }
+    if task.id == oauth_pkce::ID {
+        oauth_pkce::run(&output).await?;
+    }
+    #[cfg(debug_assertions)]
+    if task.id == provider_cache_budget::ID {
+        provider_cache_budget::run(&output)?;
+    }
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
         search::configure(&mut registry)?;
@@ -393,6 +405,15 @@ async fn run_one(
 
     let requests = provider.requests();
     let mut events = history.events();
+    if task.id == scheduled_jobs::ID {
+        scheduled_jobs::run(&runtime, &output, &result)?;
+    }
+    if task.id == compaction_read_ledger::ID
+        && let Err(error) = compaction_read_ledger::run(&runtime, &output, &workspace, locale).await
+    {
+        fs::write(output.join("z23-run-error.txt"), format!("{error:#}"))?;
+        return Err(error);
+    }
     if force_compaction {
         // Priming only seeds earlier safe discussion. The existing checker
         // still receives just its original measured task and session header.
@@ -769,6 +790,26 @@ fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
     if task_id == mcp_runtime::ID {
         return Ok(vec![text_reply(
             "MCP runtime lifecycle and private cache isolation were verified offline.",
+        )]);
+    }
+    if task_id == oauth_pkce::ID {
+        return Ok(vec![text_reply(
+            "OAuth PKCE callback and endpoint safeguards were verified offline.",
+        )]);
+    }
+    if task_id == "z22-provider-cache-and-tiered-budget" {
+        return Ok(vec![text_reply(
+            "Provider request prefixes and the context budget were checked offline.",
+        )]);
+    }
+    if task_id == compaction_read_ledger::ID {
+        return Ok(vec![text_reply(
+            "Archived results, read visibility, and checkpoint recovery were checked offline.",
+        )]);
+    }
+    if task_id == scheduled_jobs::ID {
+        return Ok(vec![text_reply(
+            "Scheduled-job storage and local-time boundaries were verified offline.",
         )]);
     }
     if let Some((tool, answer)) = reference::script(task_id) {

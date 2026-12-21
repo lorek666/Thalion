@@ -1,0 +1,6 @@
+id = "z21-mcp-oauth-pkce-security"
+category = "conversation"
+prompt = "Verify the OAuth PKCE callback and endpoint safeguards offline without contacting a provider."
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

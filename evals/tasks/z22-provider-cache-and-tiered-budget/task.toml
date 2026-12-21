@@ -1,0 +1,6 @@
+id = "z22-provider-cache-and-tiered-budget"
+category = "conversation"
+prompt = "Verify provider request prefixes and tiered context-budget behavior offline."
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]
