@@ -31,10 +31,14 @@ pub(crate) enum ChatMode {
     OfflineMock,
 }
 
-fn registry_for_chat(home: &std::path::Path, mode: ChatMode) -> anyhow::Result<ToolRegistry> {
+fn registry_for_chat(
+    home: &std::path::Path,
+    mode: ChatMode,
+    locale: &str,
+) -> anyhow::Result<ToolRegistry> {
     match mode {
-        ChatMode::Real => app::create_registry(home),
-        ChatMode::OfflineMock => app::create_eval_registry(home),
+        ChatMode::Real => app::create_registry(home, locale),
+        ChatMode::OfflineMock => app::create_eval_registry(home, locale),
     }
 }
 
@@ -64,8 +68,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
         scope,
         proof,
     } = launch;
-    let store = app::open_checkpoints(&workspace, &home)
-        .context(t!("cli.errors.checkpoint_unavailable", locale = locale).to_string())?;
+    let store = app::open_checkpoints(&workspace, &home, locale)?;
     let checkpoint_store: Arc<dyn CheckpointStore> = store.clone();
     let mut current_proof = proof;
     let (identity, mut history) = if let Some(expected) = current_proof.as_ref() {
@@ -100,7 +103,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
     let telemetry_store = AsyncStore::open_at(home.clone())
         .await
         .map_err(|_| anyhow::anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
-    let registry = registry_for_chat(&home, mode)?;
+    let registry = registry_for_chat(&home, mode, locale)?;
     let permissions = DefaultPermissionService::new();
     let approver = ConsoleApprover {
         locale: locale.to_owned(),
@@ -132,6 +135,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
             task_id.clone(),
             session_id.clone(),
             checkpoint_store.clone(),
+            locale,
         )?;
         let _interrupt = CtrlC::install(ctx.cancel.clone())
             .context(t!("cli.errors.interrupt_unavailable", locale = locale).to_string())?;
@@ -599,8 +603,8 @@ mod tests {
     #[test]
     fn t17_real_chat_keeps_readers_and_mock_chat_registers_neither() {
         let home = tempfile::tempdir().unwrap();
-        let real = registry_for_chat(home.path(), ChatMode::Real).unwrap();
-        let mock = registry_for_chat(home.path(), ChatMode::OfflineMock).unwrap();
+        let real = registry_for_chat(home.path(), ChatMode::Real, "en").unwrap();
+        let mock = registry_for_chat(home.path(), ChatMode::OfflineMock, "en").unwrap();
         let names = |registry: ToolRegistry| {
             registry
                 .schemas("synthetic")
@@ -803,7 +807,8 @@ mod t18_console_path {
             .clone()
             .ok_or_else(|| io::Error::other("resume proof missing"))?;
         let (_, safe_history) = scope.load(&home, &workspace, "mock", "mock").await?;
-        let full_tools = registry_for_chat(&home, ChatMode::OfflineMock)?.specs(&anchor.session_id);
+        let full_tools =
+            registry_for_chat(&home, ChatMode::OfflineMock, "en")?.specs(&anchor.session_id);
         assert!(!full_tools.is_empty());
         let expected_before = TokenEstimator::new()
             .estimate(&ChatRequest {

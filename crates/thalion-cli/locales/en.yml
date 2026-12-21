@@ -25,6 +25,16 @@ cli:
     checkpoint_unavailable: "Restore history could not be opened. Check the workspace and Thalion data folder."
     undo_failed: "The task could not be undone. Review the task ID and any reported conflicts."
     interrupt_unavailable: "Emergency stop could not be installed on this system."
+    tool_setup_failed: "Could not prepare Thalion's local tools. Check the installation and folder permissions, then try again."
+    eval_tasks_unavailable: "Could not open the Eval task folder. Check that it exists and contains baseline.json."
+    eval_baseline_unavailable: "Could not read the Eval baseline. Check baseline.json format and permissions."
+    eval_output_unavailable: "Could not create Eval output under THALION_HOME. Check disk space and folder permissions."
+    eval_setup_failed: "Could not prepare the offline Eval run. Check THALION_HOME and try again."
+    eval_inventory_mismatch: "The Eval task list does not match baseline.json."
+    eval_safety_inventory_mismatch: "The safety Eval task list does not match baseline.json."
+    eval_task_invalid: "Could not read Eval task %{task}. Check its task.toml and fixture files."
+    eval_task_failed: "Eval task %{task} failed. Check its fixture and local tool permissions."
+    eval_live_failed: "The live model evaluation failed. Check the provider, model, saved key, and network."
   chat:
     memory_saved: "Saved for this workspace without sending it to the model. Related chats may include this memory."
     memory_separate: "Nothing was saved or sent. Send the preference and the task in separate messages."
@@ -60,6 +70,7 @@ cli:
   undo:
     result: "Task %{task}: restored %{restored} files, conflicts %{conflicts}."
   connection:
+    check_result: "%{name}: %{status}"
     next_chat: "All four checks were detected. You can start a chat with this provider."
     next_limited: "Some capabilities could not be verified. Check the model or rerun with --retest."
     cache_not_updated: "One or more checks could not finish. The saved result was not replaced."

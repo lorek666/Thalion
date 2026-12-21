@@ -45,19 +45,24 @@ fn eval_rejects_a_reduced_task_inventory() -> Result<(), Box<dyn Error>> {
         only_task.join("task.toml"),
     )?;
 
-    let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
-        .args(["eval", "run"])
-        .arg(&tasks)
-        .args(["--min-pass", "0.9"])
-        .env("THALION_HOME", temp.path().join("runtime"))
-        .output()?;
+    for (locale, expected) in [
+        ("en", "The Eval task list does not match baseline.json."),
+        ("zh-CN", "评测任务列表与 baseline.json 不一致。"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+            .args(["--locale", locale, "eval", "run"])
+            .arg(&tasks)
+            .args(["--min-pass", "0.9"])
+            .env(
+                "THALION_HOME",
+                temp.path().join(format!("runtime-{locale}")),
+            )
+            .output()?;
 
-    assert!(!output.status.success());
-    let error = String::from_utf8(output.stderr)?;
-    assert!(
-        error.contains("Eval task inventory does not match its baseline"),
-        "unexpected error {error}"
-    );
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(error.contains(expected), "unexpected error {error}");
+    }
     Ok(())
 }
 
@@ -135,17 +140,118 @@ fn eval_rejects_a_failed_command_even_when_the_mock_answer_is_correct() -> Resul
 #[test]
 fn test_connection_reports_missing_service_url_in_the_selected_locale() -> Result<(), Box<dyn Error>>
 {
-    for tag in ["zh-CN", "ZH_HK.UTF-8"] {
+    for (tag, expected) in [
+        ("zh-CN", "请通过 --base-url"),
+        ("en", "Set --base-url"),
+        ("ZH_HK.UTF-8", "请通过 --base-url"),
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
             .args(["test-connection", "--locale", tag])
             .env_remove("THALION_BASE_URL")
             .output()?;
         assert!(!output.status.success());
         let error = String::from_utf8(output.stderr)?;
+        assert!(error.contains(expected), "unexpected error {error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn eval_preflight_errors_are_localized_and_give_the_next_step() -> Result<(), Box<dyn Error>> {
+    for (locale, expected, next_step) in [
+        (
+            "en",
+            "Could not open the Eval task folder.",
+            "Check that it exists and contains baseline.json.",
+        ),
+        (
+            "zh-CN",
+            "无法打开评测任务目录。",
+            "请确认目录存在，并包含 baseline.json。",
+        ),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+            .args(["--locale", locale, "eval", "run"])
+            .arg(temp.path().join("missing-tasks"))
+            .env("THALION_HOME", temp.path().join("runtime"))
+            .output()?;
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr)?;
         assert!(
-            error.contains("请通过 --base-url"),
+            error.contains(expected) && error.contains(next_step),
             "unexpected error {error}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn eval_minimum_pass_validation_is_localized_before_reading_task_paths()
+-> Result<(), Box<dyn Error>> {
+    for (locale, expected) in [
+        ("en", "--min-pass must be between 0.9 and 1.0."),
+        ("zh-CN", "--min-pass 必须在 0.9 到 1.0 之间。"),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+            .args([
+                "--locale",
+                locale,
+                "eval",
+                "run",
+                "missing",
+                "--min-pass",
+                "0.8",
+            ])
+            .env("THALION_HOME", temp.path().join("runtime"))
+            .output()?;
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(error.contains(expected), "unexpected error {error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn connection_configuration_errors_are_localized_before_keyring_or_network()
+-> Result<(), Box<dyn Error>> {
+    for (locale, provider, value, expected) in [
+        ("en", "gemini", "https://relay.invalid", "Remove --base-url"),
+        (
+            "zh-CN",
+            "gemini",
+            "https://relay.invalid",
+            "请移除 --base-url",
+        ),
+        (
+            "en",
+            "relay",
+            "file:///tmp/fixture",
+            "Use an HTTP(S) base address",
+        ),
+        (
+            "zh-CN",
+            "relay",
+            "file:///tmp/fixture",
+            "请使用不含凭据、查询参数或片段的 HTTP(S) 基础地址",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_thalion"))
+            .args([
+                "--locale",
+                locale,
+                "test-connection",
+                "--provider",
+                provider,
+                "--base-url",
+                value,
+            ])
+            .env_remove("THALION_BASE_URL")
+            .output()?;
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(error.contains(expected), "unexpected error {error}");
     }
     Ok(())
 }

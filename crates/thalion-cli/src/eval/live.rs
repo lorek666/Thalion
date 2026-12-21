@@ -138,8 +138,8 @@ async fn run_one(
     fs::write(&path, &case.input)?;
     let mut registry = ToolRegistry::at(&runtime);
     register_file_tools(&mut registry).map_err(anyhow::Error::msg)?;
-    let store = app::open_checkpoints(&workspace, &runtime)?;
-    let ctx = app::create_context(&workspace, new_tool_id(), new_tool_id(), store)?;
+    let store = app::open_checkpoints(&workspace, &runtime, locale)?;
+    let ctx = app::create_context(&workspace, new_tool_id(), new_tool_id(), store, locale)?;
     let mut history = SessionHistory::default();
     let prompt = format!(
         "{} Return only the requested value, without formatting. Use the file tools for evidence.",

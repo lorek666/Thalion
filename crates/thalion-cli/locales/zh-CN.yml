@@ -25,6 +25,16 @@ cli:
     checkpoint_unavailable: "无法打开恢复记录，请检查工作区和泰然数据目录。"
     undo_failed: "无法撤销此任务，请检查任务编号和冲突项。"
     interrupt_unavailable: "当前系统无法安装紧急停止监听。"
+    tool_setup_failed: "无法准备泰然的本机工具。请检查程序安装和文件夹权限后重试。"
+    eval_tasks_unavailable: "无法打开评测任务目录。请确认目录存在，并包含 baseline.json。"
+    eval_baseline_unavailable: "无法读取评测基线。请检查 baseline.json 格式和读取权限。"
+    eval_output_unavailable: "无法在 THALION_HOME 下创建评测结果。请检查磁盘空间和文件夹权限。"
+    eval_setup_failed: "无法准备离线评测。请检查 THALION_HOME 设置后重试。"
+    eval_inventory_mismatch: "评测任务列表与 baseline.json 不一致。"
+    eval_safety_inventory_mismatch: "安全评测任务列表与 baseline.json 不一致。"
+    eval_task_invalid: "无法读取评测任务 %{task}。请检查其 task.toml 和夹具文件。"
+    eval_task_failed: "评测任务 %{task} 执行失败。请检查夹具和本机工具权限。"
+    eval_live_failed: "真实模型评测失败。请检查 Provider、模型、已保存的 Key 和网络连接。"
   chat:
     memory_saved: "已保存到当前工作区，未发送给模型。以后相关的对话可能会引用这条记忆。"
     memory_separate: "未保存，也未发送给模型。请把要记住的内容和其他请求分开发送。"
@@ -60,6 +70,7 @@ cli:
   undo:
     result: "任务 %{task}：已恢复 %{restored} 个文件，冲突 %{conflicts} 项。"
   connection:
+    check_result: "%{name}：%{status}"
     next_chat: "四项兼容性检查均通过，可以使用此服务开始对话。"
     next_limited: "部分能力未能验证。请检查模型，或使用 --retest 重新检测。"
     cache_not_updated: "部分自检未能完成，已保存的结果没有被替换。"

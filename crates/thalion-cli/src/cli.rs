@@ -134,7 +134,9 @@ pub async fn run() -> anyhow::Result<()> {
             )
             .map_err(|err| connection::config_error(err, locale))?;
             let client = plan.connect(locale)?;
-            eval::live::run(client.provider(), &model, locale).await
+            eval::live::run(client.provider(), &model, locale)
+                .await
+                .context(t!("cli.errors.eval_live_failed", locale = locale).to_string())
         }
         Command::Eval {
             command:
