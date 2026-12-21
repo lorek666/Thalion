@@ -120,6 +120,7 @@ async fn remember(chat: &Arc<FolderConversation>, message: &str) -> Option<Memor
 #[tauri::command]
 pub(crate) async fn send_folder_message(
     host: State<'_, ModelHost>,
+    jobs: State<'_, crate::jobs_host::JobsHost>,
     session: u32,
     folder_id: u32,
     message: String,
@@ -142,9 +143,14 @@ pub(crate) async fn send_folder_message(
     if let Some(receipt) = remember(&chat, &message).await {
         return Ok(ChatReceipt::Memory(receipt));
     }
-    chat.send(&model, message, locale, move |notice| {
-        notices.send(notice).is_ok()
-    })
+    chat.send(
+        &model,
+        message,
+        locale,
+        move |notice| notices.send(notice).is_ok(),
+        jobs.inner(),
+        host.auto_extract_flag(),
+    )
     .await
     .map(|reply| ChatReceipt::Task(Box::new(reply)))
 }

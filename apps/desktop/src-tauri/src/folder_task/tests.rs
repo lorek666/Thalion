@@ -169,8 +169,11 @@ async fn memory_management_is_bound_to_the_open_folder_and_cannot_edit_another_s
     ));
     assert_eq!(reopened.read_memories().await.unwrap(), remembered);
 }
+use crate::jobs_host::JobsHost;
 use serde_json::json;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+use thalion_core::jobs::{JobKind, JobStatus};
 use thalion_core::provider::{StopReason, StreamEvent, ToolCall};
 use thalion_providers::mock::{MockProvider, Reply};
 
@@ -366,6 +369,294 @@ fn done() -> Reply {
         })),
         Ok(StreamEvent::Done(StopReason::EndTurn)),
     ])
+}
+
+fn extraction_reply() -> Reply {
+    Reply::Stream(vec![
+        Ok(StreamEvent::TextDelta(
+            r#"{"candidates":[{"scope":"workspace","content":"Prefer short summaries."}]}"#.into(),
+        )),
+        Ok(StreamEvent::Done(StopReason::EndTurn)),
+    ])
+}
+
+fn memory_context(
+    jobs: JobsHost,
+    provider: Arc<MockProvider>,
+    enabled: Arc<AtomicBool>,
+) -> super::MemoryExtractionContext {
+    let flag = enabled.clone();
+    super::MemoryExtractionContext {
+        jobs,
+        provider,
+        model: "fixture-model".into(),
+        enabled: Arc::new(move || flag.load(Ordering::Acquire)),
+    }
+}
+
+async fn memory_job_id(jobs: &JobsHost) -> Option<String> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let snapshot = jobs.read().await.ok()?;
+            if let Some(job) = snapshot
+                .jobs
+                .iter()
+                .find(|job| job.kind == JobKind::MemoryExtract)
+            {
+                return Some(job.id.to_string());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn wait_for_job(jobs: &JobsHost, id: &str, expected: JobStatus) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if jobs
+                .read()
+                .await
+                .unwrap()
+                .jobs
+                .iter()
+                .any(|job| job.id.to_string() == id && job.status == expected)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn completed_folder_task_stages_only_safe_user_input_for_confirmable_memory_inbox() {
+    use thalion_core::store::ExplicitMemory;
+
+    let (temp, _folder, chat) = selected();
+    let home = temp.path().join("app");
+    let jobs = JobsHost::new(
+        home.clone(),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+    let provider = Arc::new(MockProvider::new([done(), extraction_reply(), done()]));
+    let enabled = Arc::new(AtomicBool::new(true));
+    let result = chat
+        .run_with_memory(
+            CheckedModel {
+                provider: provider.as_ref(),
+                model: "fixture-model",
+                tools: false,
+            },
+            "I prefer concise task notes.".into(),
+            UiLanguage::English,
+            |_| true,
+            memory_context(jobs.clone(), provider.clone(), enabled),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.outcome, TaskOutcome::Completed);
+    let id = memory_job_id(&jobs).await.unwrap();
+    wait_for_job(&jobs, &id, JobStatus::Succeeded).await;
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].tools.is_empty());
+    assert!(
+        serde_json::to_string(&requests[1])
+            .unwrap()
+            .contains("I prefer concise task notes.")
+    );
+    let memory = ExplicitMemory::open_at(&home, chat.workspace.path()).unwrap();
+    let inbox = memory.list_inbox().unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].content, "Prefer short summaries.");
+    assert!(memory.list_active().unwrap().is_empty());
+    let candidate = inbox[0].clone();
+    drop(memory);
+    chat.change_memory_inbox(
+        super::memory::MemoryInboxChange::Confirm {
+            id: candidate.id.to_string(),
+            expected: candidate.content,
+            edited: None,
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let next = chat
+        .run(
+            CheckedModel {
+                provider: provider.as_ref(),
+                model: "fixture-model",
+                tools: false,
+            },
+            "Should I prefer short summaries for the next report?".into(),
+            UiLanguage::English,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.outcome, TaskOutcome::Completed);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2]
+            .dynamic_environment
+            .contains("Prefer short summaries.")
+    );
+    jobs.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn closed_auto_extract_switch_does_not_enqueue_after_a_completed_task() {
+    let (temp, _folder, chat) = selected();
+    let jobs = JobsHost::new(
+        temp.path().join("app"),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+    let provider = Arc::new(MockProvider::new([done()]));
+    let result = chat
+        .run_with_memory(
+            CheckedModel {
+                provider: provider.as_ref(),
+                model: "fixture-model",
+                tools: false,
+            },
+            "I prefer concise task notes.".into(),
+            UiLanguage::English,
+            |_| true,
+            memory_context(
+                jobs.clone(),
+                provider.clone(),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.outcome, TaskOutcome::Completed);
+    assert_eq!(provider.requests().len(), 1);
+    assert!(jobs.read().await.unwrap().jobs.is_empty());
+    jobs.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_folder_task_does_not_enqueue_memory_extract() {
+    let (temp, _folder, chat) = selected();
+    let jobs = JobsHost::new(
+        temp.path().join("app"),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+    let provider = Arc::new(MockProvider::new([move_call(), extraction_reply()]));
+    let activity = chat.clone();
+    let result = chat
+        .run_with_memory(
+            CheckedModel {
+                provider: provider.as_ref(),
+                model: "fixture-model",
+                tools: true,
+            },
+            "Sort the folder.".into(),
+            UiLanguage::English,
+            move |notice| {
+                if let TaskNotice::Review { preview } = notice {
+                    assert!(activity.stop(&preview.key.task));
+                }
+                true
+            },
+            memory_context(
+                jobs.clone(),
+                provider.clone(),
+                Arc::new(AtomicBool::new(true)),
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.outcome, TaskOutcome::Cancelled);
+    assert_eq!(provider.requests().len(), 1);
+    assert!(jobs.read().await.unwrap().jobs.is_empty());
+    jobs.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_folder_task_does_not_enqueue_memory_extract() {
+    use thalion_core::provider::ProviderError;
+
+    let (temp, _folder, chat) = selected();
+    let jobs = JobsHost::new(
+        temp.path().join("app"),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+    let provider = Arc::new(MockProvider::new([Reply::Error(ProviderError::Timeout)]));
+    let result = chat
+        .run_with_memory(
+            CheckedModel {
+                provider: provider.as_ref(),
+                model: "fixture-model",
+                tools: false,
+            },
+            "I prefer concise task notes.".into(),
+            UiLanguage::English,
+            |_| true,
+            memory_context(
+                jobs.clone(),
+                provider.clone(),
+                Arc::new(AtomicBool::new(true)),
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.outcome, TaskOutcome::Error);
+    assert_eq!(provider.requests().len(), 1);
+    assert!(jobs.read().await.unwrap().jobs.is_empty());
+    jobs.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn sensitive_user_text_is_not_sent_to_the_background_extractor() {
+    let (temp, _folder, chat) = selected();
+    let jobs = JobsHost::new(
+        temp.path().join("app"),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+    let provider = Arc::new(MockProvider::new([done(), extraction_reply()]));
+    let result = chat
+        .run_with_memory(
+            CheckedModel {
+                provider: provider.as_ref(),
+                model: "fixture-model",
+                tools: false,
+            },
+            "Please remember password: fixture-only-sensitive-marker.".into(),
+            UiLanguage::English,
+            |_| true,
+            memory_context(
+                jobs.clone(),
+                provider.clone(),
+                Arc::new(AtomicBool::new(true)),
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.outcome, TaskOutcome::Completed);
+    let id = memory_job_id(&jobs).await.unwrap();
+    wait_for_job(&jobs, &id, JobStatus::Succeeded).await;
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        !serde_json::to_string(&requests[1])
+            .unwrap()
+            .contains("fixture-only-sensitive-marker")
+    );
+    jobs.shutdown().await.unwrap();
 }
 
 fn selected() -> (

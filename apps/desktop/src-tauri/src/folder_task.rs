@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::jobs_host::JobsHost;
 use serde::Serialize;
 use thalion_core::agent::{Agent, SessionHistory, TaskRequest};
 use thalion_core::diagnostics::{
@@ -9,6 +10,7 @@ use thalion_core::diagnostics::{
     DiagnosticObservations,
 };
 use thalion_core::event::Event;
+use thalion_core::memory_extract::{MemoryExtractInput, MemoryExtractJob};
 use thalion_core::permission::DefaultPermissionService;
 use thalion_core::provider::{Provider, Usage};
 use thalion_core::session::{Part, Role, TaskEndKind, TaskOutcome};
@@ -134,6 +136,13 @@ struct CheckedModel<'a> {
     provider: &'a dyn Provider,
     model: &'a str,
     tools: bool,
+}
+
+struct MemoryExtractionContext {
+    jobs: JobsHost,
+    provider: Arc<dyn Provider>,
+    model: String,
+    enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl FolderConversation {
@@ -305,8 +314,10 @@ impl FolderConversation {
         message: String,
         locale: UiLanguage,
         deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
+        jobs: &JobsHost,
+        auto_extract_enabled: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<TaskReply, TaskError> {
-        self.run(
+        self.run_with_memory(
             CheckedModel {
                 provider: model.provider(),
                 model: &model.selection().model,
@@ -315,16 +326,46 @@ impl FolderConversation {
             message,
             locale,
             deliver,
+            MemoryExtractionContext {
+                jobs: jobs.clone(),
+                provider: model.shared_provider(),
+                model: model.selection().model.clone(),
+                enabled: Arc::new(auto_extract_enabled),
+            },
         )
         .await
     }
 
+    #[cfg(test)]
     async fn run(
         &self,
         model: CheckedModel<'_>,
         message: String,
         locale: UiLanguage,
         deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
+    ) -> Result<TaskReply, TaskError> {
+        self.run_inner(model, message, locale, deliver, None).await
+    }
+
+    async fn run_with_memory(
+        &self,
+        model: CheckedModel<'_>,
+        message: String,
+        locale: UiLanguage,
+        deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
+        extract_context: MemoryExtractionContext,
+    ) -> Result<TaskReply, TaskError> {
+        self.run_inner(model, message, locale, deliver, Some(extract_context))
+            .await
+    }
+
+    async fn run_inner(
+        &self,
+        model: CheckedModel<'_>,
+        message: String,
+        locale: UiLanguage,
+        deliver: impl Fn(TaskNotice) -> bool + Send + Sync + 'static,
+        extract_context: Option<MemoryExtractionContext>,
     ) -> Result<TaskReply, TaskError> {
         if message.trim().is_empty() || message.len() > 64 * 1024 {
             return Err(TaskError::InvalidMessage);
@@ -431,6 +472,28 @@ impl FolderConversation {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .observe_committed_calls(calls);
+        }
+        if result.outcome == TaskOutcome::Completed
+            && !active.cancel.is_cancelled()
+            && let Some(memory) = extract_context
+            && (memory.enabled)()
+            && let Some(input) = MemoryExtractInput::from_messages(
+                &history.messages()[first..],
+                Some("Folder task completed successfully."),
+                &ctx.workspace,
+            )
+        {
+            let job = MemoryExtractJob::new(
+                self.workspace.application_home().to_owned(),
+                memory.provider,
+                memory.model,
+                512,
+                memory.enabled,
+            );
+            let _ = memory
+                .jobs
+                .enqueue_memory_extract(job, ctx.workspace.clone(), input, active.cancel.clone())
+                .await;
         }
         Ok(TaskReply {
             answers,

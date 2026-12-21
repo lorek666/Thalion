@@ -3,6 +3,10 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use tempfile::tempdir;
 use thalion_core::jobs::{JobExecution, JobHandler, JobKind, JobRunOutcome, JobStatus};
+use thalion_core::memory_extract::{MemoryExtractInput, MemoryExtractJob};
+use thalion_core::session::{Message, Part, Role};
+use thalion_core::tool::CancelToken;
+use thalion_providers::mock::{MockProvider, Reply};
 use tokio::sync::{Semaphore, mpsc};
 
 use super::jobs_host::JobsHost;
@@ -284,6 +288,130 @@ async fn shutdown_closes_the_host_before_waiting_and_late_reads_cannot_reopen_it
     cleanup.add_permits(1);
     closing.await.unwrap().unwrap();
     assert_eq!(host.read().await, Err("unavailable"));
+}
+
+#[tokio::test]
+async fn application_router_dispatches_memory_extract_into_the_unconfirmed_inbox() {
+    use thalion_core::provider::{StopReason, StreamEvent};
+    use thalion_core::store::ExplicitMemory;
+
+    let home = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let provider = Arc::new(MockProvider::new([Reply::Stream(vec![
+        Ok(StreamEvent::TextDelta(
+            r#"{"candidates":[{"scope":"workspace","content":"Use concise summaries."}]}"#.into(),
+        )),
+        Ok(StreamEvent::Done(StopReason::EndTurn)),
+    ])]));
+    let input = MemoryExtractInput::from_messages(
+        &[Message {
+            role: Role::User,
+            parts: vec![Part::Text("I prefer short summaries.".into())],
+            interrupted: false,
+        }],
+        Some("Folder task completed successfully."),
+        workspace.path(),
+    )
+    .unwrap();
+    let job = MemoryExtractJob::new(
+        home.path(),
+        provider.clone(),
+        "fixture-model",
+        256,
+        Arc::new(|| true),
+    );
+    let host = JobsHost::new(
+        home.path().to_owned(),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+
+    let id = host
+        .enqueue_memory_extract(job, workspace.path().to_owned(), input, CancelToken::new())
+        .await
+        .unwrap();
+    terminal(&host, &id, JobStatus::Succeeded).await;
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].tools.is_empty());
+    assert!(
+        !requests[0]
+            .dynamic_environment
+            .contains("private-job-marker")
+    );
+    let memory = ExplicitMemory::open_at(home.path(), workspace.path()).unwrap();
+    let inbox = memory.list_inbox().unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].content, "Use concise summaries.");
+    assert!(memory.list_active().unwrap().is_empty());
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_cancels_unfinished_memory_extract_instead_of_leaving_a_resumable_job() {
+    use thalion_core::provider::StreamEvent;
+
+    let home = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let provider = Arc::new(MockProvider::new([Reply::PendingStream(vec![Ok(
+        StreamEvent::TextDelta("{".into()),
+    )])]));
+    let input = MemoryExtractInput::from_messages(
+        &[Message {
+            role: Role::User,
+            parts: vec![Part::Text("Remember a safe preference.".into())],
+            interrupted: false,
+        }],
+        None,
+        workspace.path(),
+    )
+    .unwrap();
+    let job = MemoryExtractJob::new(
+        home.path(),
+        provider,
+        "fixture-model",
+        256,
+        Arc::new(|| true),
+    );
+    let host = JobsHost::new(
+        home.path().to_owned(),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+    let id = host
+        .enqueue_memory_extract(job, workspace.path().to_owned(), input, CancelToken::new())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if host
+                .read()
+                .await
+                .unwrap()
+                .jobs
+                .iter()
+                .any(|job| job.id.to_string() == id && job.status == JobStatus::Running)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    host.shutdown().await.unwrap();
+    let reopened = JobsHost::new(
+        home.path().to_owned(),
+        Arc::new(crate::model_commands::chat::Document::default()),
+    );
+    let snapshot = reopened.read().await.unwrap();
+    assert!(snapshot.jobs.iter().any(|job| {
+        job.id.to_string() == id
+            && job.kind == JobKind::MemoryExtract
+            && job.status == JobStatus::Cancelled
+    }));
+    assert_eq!(snapshot.paused_count, 0);
+    reopened.shutdown().await.unwrap();
 }
 
 struct ShutdownHandler {
