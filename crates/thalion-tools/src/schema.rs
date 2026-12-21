@@ -274,24 +274,115 @@ fn validate_number_value(
     value: &Value,
     path: &str,
 ) -> Result<(), String> {
-    let number = value
+    value
         .as_f64()
         .ok_or_else(|| format!("{path} must be a number"))?;
-    if schema
-        .get("minimum")
-        .and_then(Value::as_f64)
-        .is_some_and(|minimum| number < minimum)
-    {
+    let exact_integer = schema.get("type").and_then(Value::as_str) == Some("integer");
+    if schema.get("minimum").is_some_and(|minimum| {
+        compare_number_values(value, minimum, exact_integer)
+            .is_some_and(|ordering| ordering.is_lt())
+    }) {
         return Err(format!("{path} is below minimum"));
     }
-    if schema
-        .get("maximum")
-        .and_then(Value::as_f64)
-        .is_some_and(|maximum| number > maximum)
-    {
+    if schema.get("maximum").is_some_and(|maximum| {
+        compare_number_values(value, maximum, exact_integer)
+            .is_some_and(|ordering| ordering.is_gt())
+    }) {
         return Err(format!("{path} is above maximum"));
     }
     Ok(())
+}
+
+fn compare_number_values(
+    value: &Value,
+    bound: &Value,
+    exact_integer: bool,
+) -> Option<std::cmp::Ordering> {
+    if exact_integer {
+        let value = value.as_number()?;
+        let bound = bound.as_number()?;
+        if let Some(ordering) = compare_integer_values(value, bound) {
+            return Some(ordering);
+        }
+    }
+    value.as_f64()?.partial_cmp(&bound.as_f64()?)
+}
+
+fn compare_integer_values(
+    value: &serde_json::Number,
+    bound: &serde_json::Number,
+) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+
+    match (
+        value.as_i64(),
+        value.as_u64(),
+        bound.as_i64(),
+        bound.as_u64(),
+    ) {
+        (Some(value), _, Some(bound), _) => Some(value.cmp(&bound)),
+        (Some(value), _, _, Some(bound)) => Some(if value < 0 {
+            Ordering::Less
+        } else {
+            (value as u64).cmp(&bound)
+        }),
+        (_, Some(value), Some(bound), _) => Some(if bound < 0 {
+            Ordering::Greater
+        } else {
+            value.cmp(&(bound as u64))
+        }),
+        (_, Some(value), _, Some(bound)) => Some(value.cmp(&bound)),
+        _ => {
+            let bound = bound.as_f64()?;
+            if let Some(value) = value.as_i64() {
+                compare_i64_to_f64(value, bound)
+            } else {
+                compare_u64_to_f64(value.as_u64()?, bound)
+            }
+        }
+    }
+}
+
+fn compare_i64_to_f64(value: i64, bound: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+
+    if bound.is_nan() {
+        return None;
+    }
+    if bound < i64::MIN as f64 {
+        return Some(Ordering::Greater);
+    }
+    if bound >= i64::MAX as f64 {
+        return Some(Ordering::Less);
+    }
+
+    let whole = bound.trunc() as i64;
+    Some(match value.cmp(&whole) {
+        Ordering::Equal if bound.fract() > 0.0 => Ordering::Less,
+        Ordering::Equal if bound.fract() < 0.0 => Ordering::Greater,
+        ordering => ordering,
+    })
+}
+
+fn compare_u64_to_f64(value: u64, bound: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+
+    if bound.is_nan() {
+        return None;
+    }
+    if bound < 0.0 {
+        return Some(Ordering::Greater);
+    }
+    if bound >= u64::MAX as f64 {
+        return Some(Ordering::Less);
+    }
+
+    let whole = bound.trunc() as u64;
+    Some(match value.cmp(&whole) {
+        Ordering::Equal if bound.fract() > 0.0 => Ordering::Less,
+        Ordering::Equal if bound.fract() < 0.0 => Ordering::Greater,
+        ordering => ordering,
+    })
 }
 
 fn matches_type(schema_type: &str, value: &Value) -> bool {
@@ -303,5 +394,81 @@ fn matches_type(schema_type: &str, value: &Value) -> bool {
         "boolean" => value.is_boolean(),
         "array" => value.is_array(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{validate_arguments, validate_schema_definition};
+
+    #[test]
+    fn integer_maximum_does_not_round_adjacent_u64_values_together() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sequence": {
+                    "type": "integer",
+                    "maximum": 9_007_199_254_740_992_u64
+                }
+            },
+            "required": ["sequence"],
+            "additionalProperties": false
+        });
+        validate_schema_definition(&schema).expect("schema should be valid");
+
+        assert!(
+            validate_arguments(&schema, &json!({"sequence": 9_007_199_254_740_992_u64})).is_ok()
+        );
+        assert!(
+            validate_arguments(&schema, &json!({"sequence": 9_007_199_254_740_993_u64})).is_err()
+        );
+    }
+
+    #[test]
+    fn integer_maximum_does_not_round_u64_values_against_a_float_bound() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sequence": {
+                    "type": "integer",
+                    "maximum": 9_007_199_254_740_992_f64
+                }
+            },
+            "required": ["sequence"],
+            "additionalProperties": false
+        });
+        validate_schema_definition(&schema).expect("schema should be valid");
+
+        assert!(
+            validate_arguments(&schema, &json!({"sequence": 9_007_199_254_740_992_u64})).is_ok()
+        );
+        assert!(
+            validate_arguments(&schema, &json!({"sequence": 9_007_199_254_740_993_u64})).is_err()
+        );
+    }
+
+    #[test]
+    fn integer_minimum_does_not_round_adjacent_i64_values_together() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sequence": {
+                    "type": "integer",
+                    "minimum": -9_007_199_254_740_992_i64
+                }
+            },
+            "required": ["sequence"],
+            "additionalProperties": false
+        });
+        validate_schema_definition(&schema).expect("schema should be valid");
+
+        assert!(
+            validate_arguments(&schema, &json!({"sequence": -9_007_199_254_740_992_i64})).is_ok()
+        );
+        assert!(
+            validate_arguments(&schema, &json!({"sequence": -9_007_199_254_740_993_i64})).is_err()
+        );
     }
 }
