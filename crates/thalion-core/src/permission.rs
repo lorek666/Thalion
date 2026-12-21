@@ -474,6 +474,13 @@ fn is_sensitive_name(name: &OsStr) -> bool {
 
     starts_with_ascii_case_insensitive(&units, b".env")
         || equals_ascii_case_insensitive(&units, b".ssh")
+        || equals_ascii_case_insensitive(&units, b"id_rsa")
+        || equals_ascii_case_insensitive(&units, b"id_dsa")
+        || equals_ascii_case_insensitive(&units, b"id_ecdsa")
+        || equals_ascii_case_insensitive(&units, b"id_ed25519")
+        || equals_ascii_case_insensitive(&units, b"id_ecdsa_sk")
+        || equals_ascii_case_insensitive(&units, b"id_ed25519_sk")
+        || equals_ascii_case_insensitive(&units, b"identity")
         || ends_with_ascii_case_insensitive(&units, b".pem")
         || ends_with_ascii_case_insensitive(&units, b".key")
         || equals_ascii_case_insensitive(&units, b"keychains")

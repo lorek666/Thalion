@@ -17,7 +17,10 @@ WINDOW_FIELDS = {
     "context_window_id", "before_tokens", "after_tokens",
 }
 GREETING = "z01-hello-budget"
-NAMED_REPLAYS = ("r03-read-slice", "r04-list-ordered", "d03-heading-edit", "f05-create-note", "h02-http-refused")
+NAMED_REPLAYS = (
+    "r03-read-slice", "r04-list-ordered", "d03-heading-edit", "f05-create-note",
+    "h02-http-refused",
+)
 
 
 def require(condition, message):
@@ -179,6 +182,8 @@ def captured_turn(root, name, prompt, expected_summary=None):
         requests = requests[1:]
     if name == "d03-heading-edit":
         return captured_heading_edit(root, name, prompt, requests, expected_summary)
+    if name == "z25-multi-turn-compaction-fidelity":
+        return captured_multi_turn(root, name, prompt, requests, expected_summary)
     require(len(requests) == 2 and requests[0]["cache_key"]
             and requests[0]["cache_key"] == requests[1]["cache_key"],
             f"{name}: expected a tool step and its continuation in one session")
@@ -214,6 +219,64 @@ def captured_turn(root, name, prompt, expected_summary=None):
     return goal, trace
 
 
+def captured_multi_turn(root, name, prompt, requests, expected_summary):
+    require(len(requests) == 5 and requests[0]["cache_key"]
+            and all(req["cache_key"] == requests[0]["cache_key"] for req in requests),
+            f"{name}: expected four tool steps and a final answer in one session")
+    opening = requests[0]["messages"]
+    require(opening and prompt in json.dumps(opening, ensure_ascii=False),
+            f"{name}: opening request lost the user task")
+    if expected_summary is not None:
+        first = opening[0]
+        summary = first["parts"][0].get("text", "") if len(first["parts"]) == 1 else ""
+        require(len(opening) > 1 and first["role"] == "user" and expected_summary
+                and (summary == expected_summary or summary.endswith("\n\n" + expected_summary)),
+                f"{name}: the forced replay omitted its compaction summary")
+    require(all("Prefer a concise published checklist." in req.get("dynamic_environment", "")
+                for req in requests),
+            f"{name}: the model request did not receive the saved preference")
+    rows = [json.loads(line) for line in (root / name / "output" / "tool_results.jsonl")
+            .read_text(encoding="utf-8").splitlines()]
+    expected = [
+        ("read_file", {"path": "note.md"}),
+        ("edit_file", {"path": "note.md", "old_string": "# Draft", "new_string": "# Published"}),
+        ("move_files", {"moves": [{"from": "move.txt", "to": "archive/move.txt"}],
+                         "on_conflict": "skip"}),
+        ("read_file", {"path": "archive/move.txt"}),
+    ]
+    require(len(rows) == len(expected), f"{name}: the tool result inventory changed")
+    history = list(opening)
+    trace = []
+    for index, (request, row, (tool, args)) in enumerate(zip(requests[:-1], rows, expected, strict=True)):
+        messages = request["messages"]
+        require(messages[:len(history)] == history,
+                f"{name}: request {index + 1} dropped or reordered an earlier tool result")
+        require(row["tool"] == tool and not row["is_error"],
+                f"{name}: tool result {index + 1} changed or failed")
+        if index < len(rows):
+            if index + 1 < len(requests):
+                following = requests[index + 1]["messages"]
+                require(following[:len(history)] == history,
+                        f"{name}: request {index + 2} changed prior conversation history")
+                exchange = following[len(history):len(history) + 2]
+                require(len(exchange) == 2 and exchange[0]["role"] == "assistant"
+                        and len(exchange[0]["parts"]) == 1 and exchange[1]["role"] == "tool",
+                        f"{name}: request {index + 2} did not include tool result {index + 1}")
+                call = exchange[0]["parts"][0].get("tool_call", {})
+                result = exchange[1]["parts"][0].get("tool_result", {})
+                require(call.get("name") == tool and call.get("args") == args
+                        and call.get("id") == row["tool_call_id"]
+                        and result == {key: row[key] for key in ("tool_call_id", "content", "is_error")},
+                        f"{name}: request {index + 2} did not receive the recorded tool result")
+                workspace = str((root / name / "workspace").resolve()) + os.sep
+                normalized = dict(row)
+                normalized["content"] = normalized["content"].replace(workspace, "<workspace>/")
+                trace.append((call, {key: normalized[key]
+                                     for key in ("tool_call_id", "content", "is_error")}))
+                history.extend(exchange)
+    return prompt, trace
+
+
 def compare_named_replays(tasks, normal_root, forced_root, normal, forced):
     passed = {}
     summary = Path(__file__).with_name("expected-compaction-summary.md").read_text(encoding="utf-8").strip()
@@ -226,6 +289,19 @@ def compare_named_replays(tasks, normal_root, forced_root, normal, forced):
         require(ordinary == compressed, f"{name}: the replay changed the task, calls or results")
         passed[name] = len(compressed[1])
     return passed
+
+
+def compare_multi_turn_replay(tasks, normal_root, forced_root, normal, forced):
+    name = "z25-multi-turn-compaction-fidelity"
+    require(normal.get(name) == forced.get(name) == "passed",
+            f"{name}: normal and forced fixture checks must pass")
+    with (tasks / name / "task.toml").open("rb") as file:
+        prompt = tomllib.load(file)["prompt"]
+    summary = Path(__file__).with_name("expected-compaction-summary.md").read_text(encoding="utf-8").strip()
+    ordinary = captured_turn(normal_root, name, prompt)
+    compressed = captured_turn(forced_root, name, prompt, summary)
+    require(ordinary == compressed, f"{name}: multi-turn replay changed after forced compaction")
+    return len(ordinary[1])
 
 
 def invoke(binary, tasks, output, mode, expected):
@@ -268,6 +344,9 @@ def main():
         evidence = [measure_run(normal_root, applicable, False), measure_run(forced_root, applicable, True)]
         report = compare(baseline, inventory, applicable, normal, forced, evidence)
         report["replayed_tool_calls"] = compare_named_replays(tasks, normal_root, forced_root, normal, forced)
+        report["multi_turn_compaction_tool_calls"] = compare_multi_turn_replay(
+            tasks, normal_root, forced_root, normal, forced
+        )
         (output / "comparison.json").write_text(
             json.dumps(report, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
