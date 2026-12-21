@@ -6,7 +6,7 @@ import zh from '../src/i18n/locales/zh-CN.json' with {type:'json'};
 import {createMcpStore, mcpProblem, parseMcpStore, validCustomMcpService} from '../src/mcp-store.ts';
 
 const mail = {id:'mail',name:'',nameKey:'settings.mcp.mail',categoryKey:'settings.mcp.productivity',transportKey:'settings.mcp.transportHttp',
-  builtin:true,enabled:false,hasAuthorization:false,authMode:'oauth',connectionStatus:'disabled',requiresPerCallApproval:true};
+  builtin:true,enabled:false,hasAuthorization:false,oauthConfigured:false,authMode:'oauth',connectionStatus:'disabled',requiresPerCallApproval:true};
 
 test('MCP store controller loads a strictly projected catalog and sends typed host commands', async () => {
   let rows = [mail];
@@ -38,15 +38,40 @@ test('MCP store controller submits only valid custom service fields and removes 
   const invoke=async(command,args)=>{calls.push([command,args]);return command==='list_mcp_store'?[mail]:null;};
   const store=createMcpStore(invoke,()=>{});
   await store.load();
-  const form={id:'notes',name:'Notes',endpointUrl:'https://notes.example/mcp',requiresAuth:true};
+  const form={id:'notes',name:'Notes',endpointUrl:'https://notes.example/mcp',requiresAuth:true,
+    authorizationEndpoint:'https://auth.notes.example/authorize',tokenEndpoint:'https://auth.notes.example/token',clientId:'fixture-client',scope:'mcp tools'};
   assert.equal(await store.add({...form,endpointUrl:'http://notes.example'}),false);
+  assert.equal(await store.add({...form,authorizationEndpoint:'http://auth.notes.example/authorize'}),false);
+  assert.equal(await store.add({...form,clientId:''}),false);
   assert.equal(calls.some(([name])=>name==='add_custom_mcp_service'),false);
   assert.equal(await store.add(form),true);
   assert.deepEqual(calls.find(([name])=>name==='add_custom_mcp_service'),[
-    'add_custom_mcp_service',{id:'notes',name:'Notes',endpointUrl:'https://notes.example/mcp',requiresAuth:true},
+    'add_custom_mcp_service',{id:'notes',name:'Notes',endpointUrl:'https://notes.example/mcp',requiresAuth:true,
+      oauth:{authorizationEndpoint:'https://auth.notes.example/authorize',tokenEndpoint:'https://auth.notes.example/token',clientId:'fixture-client',scope:'mcp tools'}},
   ]);
   assert.equal(await store.remove('notes'),true);
   assert.deepEqual(calls.find(([name])=>name==='remove_custom_mcp_service'),['remove_custom_mcp_service',{id:'notes'}]);
+  store.dispose();
+});
+
+test('OAuth login and cancellation send only service ID and localized success text',async()=>{
+  let rows=[{...mail,enabled:true,oauthConfigured:true,connectionStatus:'needs_authorization'}];
+  const calls=[];
+  const invoke=async(command,args)=>{
+    calls.push([command,args]);
+    if(command==='list_mcp_store')return rows;
+    if(command==='start_mcp_oauth_login'){rows=[{...rows[0],hasAuthorization:true,connectionStatus:'allowed'}];return null;}
+    return null;
+  };
+  const store=createMcpStore(invoke,()=>{});
+  await store.load();
+  assert.equal(await store.login('mail','Localized title','Localized success text'),true);
+  assert.deepEqual(calls[1],['start_mcp_oauth_login',{id:'mail',successTitle:'Localized title',successMessage:'Localized success text'}]);
+  assert.deepEqual(store.state().rows,rows);
+  await store.cancelLogin('mail');
+  assert.deepEqual(calls[3],['cancel_mcp_oauth_login',{id:'mail'}]);
+  assert.equal(JSON.stringify(calls).includes('token'),false);
+  assert.equal(JSON.stringify(calls).includes('endpoint'),false);
   store.dispose();
 });
 
@@ -97,6 +122,8 @@ test('custom-service form rejects unsafe values before invoking the host', () =>
 test('fixed host error codes map to localized messages without echoing host errors', () => {
   assert.equal(mcpProblem('invalid_url'),'errors.mcp.invalidUrl');
   assert.equal(mcpProblem('limit_reached'),'errors.mcp.limit');
+  assert.equal(mcpProblem('oauth_denied'),'errors.mcp.oauthDenied');
+  assert.equal(mcpProblem('oauth_timeout'),'errors.mcp.oauthTimeout');
   assert.equal(mcpProblem('https://secret.example/path'),'errors.mcp.unavailable');
 });
 
@@ -118,6 +145,11 @@ test('store UI is bilingual, keeps advanced fields collapsed, and exposes the ap
   assert.match(panel,/showModal/u);
   assert.match(panel,/opener\?\.isConnected\)opener\.focus\(\)/u);
   assert.match(panel,/row\.hasAuthorization/u);
+  assert.match(panel,/settings\.mcp\.switchAccount/u);
+  assert.match(panel,/settings\.mcp\.confirmSwitch/u);
+  assert.match(panel,/switchConfirm\.current\?\.focus\(\)/u);
+  assert.match(panel,/settings\.mcp\.authorizationEndpoint/u);
+  assert.match(panel,/cancelLogin/u);
   assert.match(panel,/settings\.mcp\.nameHint/u);
   const conversation = readFileSync(new URL('../src/conversation-panel.tsx',import.meta.url),'utf8');
   assert.match(conversation,/McpStoreButton/u);
@@ -133,6 +165,6 @@ test('only the local main webview receives the five MCP store host commands', ()
   assert.deepEqual(capability.webviews,['main']);
   const permission = readFileSync(new URL('permissions/mcp-store.toml',root),'utf8');
   assert.deepEqual(JSON.parse(permission.match(/commands\.allow\s*=\s*(\[[^\]]*\])/s)[1]),[
-    'list_mcp_store','toggle_mcp_service','revoke_mcp_service','add_custom_mcp_service','remove_custom_mcp_service',
+    'list_mcp_store','toggle_mcp_service','revoke_mcp_service','add_custom_mcp_service','remove_custom_mcp_service','start_mcp_oauth_login','cancel_mcp_oauth_login',
   ]);
 });
