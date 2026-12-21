@@ -13,6 +13,10 @@ use thalion_core::tool::{
 };
 use thalion_tools::{InvocationStatus, ToolRegistry, register_command_tool, register_file_tools};
 
+#[cfg(target_os = "macos")]
+// Keep test-only sandbox launches from racing each other's launcher control frames.
+static MACOS_COMMAND_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Journal;
 
 impl CheckpointStore for Journal {
@@ -90,6 +94,7 @@ impl Fixture {
 
     #[cfg(target_os = "macos")]
     async fn run(&self, call: ToolCall) -> io::Result<thalion_core::tool::ToolResult> {
+        let _run_lock = MACOS_COMMAND_TEST_LOCK.lock().await;
         let (_, approval_digest, argv) = needs_approval(self.invoke(call.clone()).await)?;
         assert!(Path::new(&argv[0]).is_absolute());
         let raw: Vec<String> = serde_json::from_value(call.args["argv"].clone())?;
