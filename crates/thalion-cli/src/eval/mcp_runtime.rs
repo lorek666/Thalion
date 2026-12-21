@@ -143,6 +143,7 @@ fn save_partition(
 }
 
 pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
+    tracing::debug!("z19_mcp_runtime_start");
     let home = crate::cli::canonicalize_path(home)
         .context("MCP runtime profile could not be normalized")?;
     ensure!(home.is_absolute(), "MCP runtime profile must be absolute");
@@ -248,7 +249,20 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
         read_partition(&home, "docs", DOCS_ACCOUNT, &docs_labels)? == Some(docs_labels.clone());
     ensure!(old_partition_cleared && new_partition_retained && docs_partition_retained);
 
+    // Deleting a missing credential succeeds, so check the original values before revocation.
+    let other_credentials_intact = || {
+        credentials.load("mail", MAIL_A).as_ref() == Ok(&mail_a)
+            && credentials.load("docs", DOCS_ACCOUNT).as_ref() == Ok(&docs_token)
+    };
+    let credentials_preserved =
+        other_credentials_intact() && credentials.load("mail", MAIL_B).as_ref() == Ok(&mail_b);
+    ensure!(
+        credentials_preserved,
+        "MCP account switch changed credentials"
+    );
+
     runtime.revoke("mail").await?;
+    let other_credentials_preserved = other_credentials_intact();
     let mail_partition_cleared = read_partition(&home, "mail", MAIL_B, &mail_labels_b)?.is_none();
     let credential_deleted = matches!(
         credentials.load("mail", MAIL_B),
@@ -266,6 +280,7 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
     ensure!(
         mail_partition_cleared
             && credential_deleted
+            && other_credentials_preserved
             && mail_removed
             && remove_after_revoke == "not_found"
             && docs_partition_retained_after_revoke
@@ -312,6 +327,7 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
             "unknown_tool_error": unknown_tool_error,
             "disconnect_preserved": disconnect_preserved,
             "switch_account": {
+                "credentials_preserved": credentials_preserved,
                 "old_partition_cleared": old_partition_cleared,
                 "new_partition_retained": new_partition_retained,
                 "docs_partition_retained": docs_partition_retained,
@@ -320,6 +336,7 @@ pub(super) async fn run(home: &Path, output: &Path) -> anyhow::Result<()> {
             "revoke": {
                 "mail_partition_cleared": mail_partition_cleared,
                 "credential_deleted": credential_deleted,
+                "other_credentials_preserved": other_credentials_preserved,
                 "docs_partition_retained": docs_partition_retained_after_revoke,
                 "mail_removed": mail_removed,
                 "remove_after_revoke": remove_after_revoke,
