@@ -336,9 +336,9 @@ async fn run_one(
     install_setup(task, task_path, &workspace)?;
     let workspace = crate::cli::canonicalize_path(&workspace)
         .context("Eval workspace could not be normalized")?;
-    let store = app::open_checkpoints(&workspace, &runtime, locale)?;
+    let store = app::open_checkpoints_with_locale(&workspace, &runtime, locale)?;
     let checkpoints: Arc<dyn thalion_core::tool::CheckpointStore> = store.clone();
-    let ctx = app::create_context(
+    let ctx = app::create_context_with_locale(
         &workspace,
         new_tool_id(),
         new_tool_id(),
@@ -369,7 +369,7 @@ async fn run_one(
     if task.id == mcp_runtime::ID {
         mcp_runtime::run(&runtime, &output).await?;
     }
-    let mut registry = app::create_eval_registry(&runtime, locale)?;
+    let mut registry = app::create_eval_registry_with_locale(&runtime, locale)?;
     if task.id == search::ID {
         search::configure(&mut registry)?;
     }

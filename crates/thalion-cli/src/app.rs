@@ -19,10 +19,17 @@ pub fn create_registry(runtime_home: &Path, locale: &str) -> anyhow::Result<Tool
     registry(runtime_home, true, locale)
 }
 
-pub(crate) fn create_eval_registry(
+pub(crate) fn create_eval_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
+    registry(runtime_home, false, "en")
+}
+
+pub(crate) fn create_eval_registry_with_locale(
     runtime_home: &Path,
     locale: &str,
 ) -> anyhow::Result<ToolRegistry> {
+    if locale == "en" {
+        return create_eval_registry(runtime_home);
+    }
     // The Eval approver is scripted; it must never reach real network tools.
     registry(runtime_home, false, locale)
 }
@@ -54,6 +61,28 @@ pub fn create_context(
     task_id: String,
     session_id: String,
     checkpoints: Arc<dyn CheckpointStore>,
+) -> anyhow::Result<ToolCtx> {
+    create_context_inner(workspace, task_id, session_id, checkpoints, "en")
+}
+
+pub fn create_context_with_locale(
+    workspace: &Path,
+    task_id: String,
+    session_id: String,
+    checkpoints: Arc<dyn CheckpointStore>,
+    locale: &str,
+) -> anyhow::Result<ToolCtx> {
+    if locale == "en" {
+        return create_context(workspace, task_id, session_id, checkpoints);
+    }
+    create_context_inner(workspace, task_id, session_id, checkpoints, locale)
+}
+
+fn create_context_inner(
+    workspace: &Path,
+    task_id: String,
+    session_id: String,
+    checkpoints: Arc<dyn CheckpointStore>,
     locale: &str,
 ) -> anyhow::Result<ToolCtx> {
     let workspace_dir = ToolCtx::open_workspace(workspace)
@@ -69,7 +98,22 @@ pub fn create_context(
     })
 }
 
-pub fn open_checkpoints(
+pub fn open_checkpoints(workspace: &Path, home: &Path) -> anyhow::Result<Arc<FileCheckpointStore>> {
+    open_checkpoints_inner(workspace, home, "en")
+}
+
+pub fn open_checkpoints_with_locale(
+    workspace: &Path,
+    home: &Path,
+    locale: &str,
+) -> anyhow::Result<Arc<FileCheckpointStore>> {
+    if locale == "en" {
+        return open_checkpoints(workspace, home);
+    }
+    open_checkpoints_inner(workspace, home, locale)
+}
+
+fn open_checkpoints_inner(
     workspace: &Path,
     home: &Path,
     locale: &str,

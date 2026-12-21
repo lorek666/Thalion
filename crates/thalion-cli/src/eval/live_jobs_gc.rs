@@ -82,7 +82,7 @@ pub(super) async fn run(
             anyhow::Ok(())
         })
         .await??;
-        let registry = app::create_eval_registry(home, locale)?;
+        let registry = app::create_eval_registry_with_locale(home, locale)?;
         let permissions = DefaultPermissionService::new();
         let mut history = SessionHistory::default();
         compression::prime(&mut history, &registry, &permissions, ctx).await?;

@@ -35,9 +35,9 @@ async fn search_is_local_permission_checked_and_resets_between_tasks() -> anyhow
     let home = tempfile::tempdir()?;
     let folder = tempfile::tempdir()?;
     let workspace = crate::cli::canonicalize_path(folder.path())?;
-    let mut registry = app::create_eval_registry(home.path(), "en")?;
-    let store = app::open_checkpoints(&workspace, home.path(), "en")?;
-    let mut ctx = app::create_context(&workspace, new_tool_id(), new_tool_id(), store, "en")?;
+    let mut registry = app::create_eval_registry(home.path())?;
+    let store = app::open_checkpoints(&workspace, home.path())?;
+    let mut ctx = app::create_context(&workspace, new_tool_id(), new_tool_id(), store)?;
     let search = || call("find", "tool_search", json!({"query":NAME}));
     let policy = DefaultPermissionService::new();
     assert!(matches!(registry.invoke(search(),&ctx,&policy).await,

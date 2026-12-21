@@ -38,7 +38,7 @@ fn registry_for_chat(
 ) -> anyhow::Result<ToolRegistry> {
     match mode {
         ChatMode::Real => app::create_registry(home, locale),
-        ChatMode::OfflineMock => app::create_eval_registry(home, locale),
+        ChatMode::OfflineMock => app::create_eval_registry_with_locale(home, locale),
     }
 }
 
@@ -68,7 +68,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
         scope,
         proof,
     } = launch;
-    let store = app::open_checkpoints(&workspace, &home, locale)?;
+    let store = app::open_checkpoints_with_locale(&workspace, &home, locale)?;
     let checkpoint_store: Arc<dyn CheckpointStore> = store.clone();
     let mut current_proof = proof;
     let (identity, mut history) = if let Some(expected) = current_proof.as_ref() {
@@ -130,7 +130,7 @@ pub(crate) async fn chat(launch: ChatLaunch<'_>) -> anyhow::Result<()> {
         }
 
         let task_id = app::new_task_id();
-        let ctx = app::create_context(
+        let ctx = app::create_context_with_locale(
             &workspace,
             task_id.clone(),
             session_id.clone(),
