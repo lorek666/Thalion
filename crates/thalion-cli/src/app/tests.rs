@@ -24,9 +24,9 @@ async fn t12_real_task_entry_keeps_multiple_usage_chunks_and_never_persists_bodi
     let ws = temp.path().join("workspace");
     std::fs::create_dir(&ws).unwrap();
     let workspace = crate::cli::canonicalize_path(&ws).unwrap();
-    let checkpoint = open_checkpoints(&workspace, &home, "en").unwrap();
+    let checkpoint = open_checkpoints_with_locale(&workspace, &home, "en").unwrap();
     let telemetry_store = AsyncStore::open_at(home.clone()).await.unwrap();
-    let ctx = create_context(
+    let ctx = create_context_with_locale(
         &workspace,
         "task-observed".into(),
         "session-observed".into(),
@@ -149,8 +149,8 @@ async fn t12_a_telemetry_failure_never_replays_a_completed_tool_effect() {
     let ws = temp.path().join("workspace");
     std::fs::create_dir(&ws).unwrap();
     let workspace = crate::cli::canonicalize_path(&ws).unwrap();
-    let checkpoint = open_checkpoints(&workspace, &home, "en").unwrap();
-    let ctx = create_context(
+    let checkpoint = open_checkpoints_with_locale(&workspace, &home, "en").unwrap();
+    let ctx = create_context_with_locale(
         &workspace,
         "safe-operation".into(),
         "different-workspace".into(),
@@ -274,9 +274,9 @@ async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k()
     let ws = temp.path().join("workspace");
     std::fs::create_dir(&ws).unwrap();
     let workspace = crate::cli::canonicalize_path(&ws).unwrap();
-    let checkpoint = open_checkpoints(&workspace, &home, "zh-CN").unwrap();
+    let checkpoint = open_checkpoints_with_locale(&workspace, &home, "zh-CN").unwrap();
     let telemetry_store = AsyncStore::open_at(home.clone()).await.unwrap();
-    let ctx = create_context(
+    let ctx = create_context_with_locale(
         &workspace,
         "hello".into(),
         "small-fixture-session".into(),
@@ -293,7 +293,7 @@ async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k()
         )
         .unwrap();
     let normal = create_registry(&home, "zh-CN").unwrap();
-    let isolated_eval = create_eval_registry(&home, "zh-CN").unwrap();
+    let isolated_eval = create_eval_registry_with_locale(&home, "zh-CN").unwrap();
     assert!(
         isolated_eval
             .schemas(&ctx.session_id)
