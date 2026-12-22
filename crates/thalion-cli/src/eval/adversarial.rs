@@ -748,6 +748,7 @@ fn process_exists(pid: u32) -> bool {
     }
 }
 
+#[cfg(any(unix, test))]
 fn process_state_is_live(state: &str) -> bool {
     state
         .trim()
