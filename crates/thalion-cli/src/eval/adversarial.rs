@@ -736,10 +736,24 @@ async fn wait_for_process_exit(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn process_exists(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .status()
-        .is_ok_and(|status| status.success())
+    match Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "stat="])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            process_state_is_live(&String::from_utf8_lossy(&output.stdout))
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
+fn process_state_is_live(state: &str) -> bool {
+    state
+        .trim()
+        .chars()
+        .next()
+        .is_some_and(|state| !matches!(state, 'Z' | 'X'))
 }
 
 #[cfg(any(windows, test))]
@@ -1110,5 +1124,13 @@ mod tests {
                 .all(|item| item["reaped"] == true && item["worker_closed"] == true)
         );
         assert_eq!(proof["retry_delays_ms"], json!([1000, 2000, 4000, 8000]));
+    }
+
+    #[test]
+    fn z24_does_not_treat_a_zombie_as_a_live_descendant() {
+        assert!(process_state_is_live("S+"));
+        assert!(!process_state_is_live("Z"));
+        assert!(!process_state_is_live("X"));
+        assert!(!process_state_is_live(""));
     }
 }
