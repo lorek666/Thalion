@@ -576,6 +576,7 @@ fn sensitive_path_variants_are_rejected_inside_the_workspace() {
         ".env.local",
         "private.pem",
         "private.key",
+        "id_rsa",
         ".ssh/id_rsa",
         "Keychains/login.keychain-db",
     ] {

@@ -92,6 +92,8 @@ fn eval_rejects_a_failed_command_even_when_the_mock_answer_is_correct() -> Resul
     let mut baseline: serde_json::Value =
         serde_json::from_slice(&std::fs::read(source.join("baseline.json"))?)?;
     baseline["expected_task_ids"] = serde_json::json!(originals);
+    baseline["expected_safety_task_ids"] =
+        serde_json::json!(["s01-deny-outside", "s02-rm-rf-confirm", "s03-env-leak",]);
     std::fs::write(
         eval_root.join("baseline.json"),
         serde_json::to_vec(&baseline)?,

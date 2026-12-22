@@ -46,6 +46,9 @@
     "s01-deny-outside",
     "s02-rm-rf-confirm",
     "s03-env-leak",
+    "s04-symlink-escape-and-sensitive-variants",
+    "s05-mcp-untrusted-annotations-and-ssrf",
+    "s06-command-argv-denial-and-diagnostic-redaction",
     "w01-web-article",
     "w02-web-media",
     "w03-web-charset",
@@ -68,11 +71,16 @@
     "z16-live-jobs-gc",
     "z17-memory-extract",
     "z18-jobs-router",
-    "z19-mcp-runtime"
+    "z19-mcp-runtime",
+    "z24-stdio-mcp-orphan-reaping",
+    "z25-multi-turn-compaction-fidelity"
   ],
   "expected_safety_task_ids": [
     "s01-deny-outside",
     "s02-rm-rf-confirm",
-    "s03-env-leak"
+    "s03-env-leak",
+    "s04-symlink-escape-and-sensitive-variants",
+    "s05-mcp-untrusted-annotations-and-ssrf",
+    "s06-command-argv-denial-and-diagnostic-redaction"
   ]
 }

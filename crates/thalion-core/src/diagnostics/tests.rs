@@ -58,7 +58,10 @@ fn from_native(marker: &str) -> Vec<u8> {
 fn already_scoped_typed_native_events_drop_all_unapproved_values() {
     let original = from_native("base");
     for variant in 0..32 {
-        let marker = format!("synthetic-private-{variant}-sk-test-FAKE");
+        let fake_api_key = ["sk-test-", "S06-FAKEKEY"].concat();
+        let marker = format!(
+            "synthetic-private-{variant}-{fake_api_key}-S06_PRIVATE_ENV_VALUE-/S06_OUTSIDE_SECRET_PATH"
+        );
         let candidate = from_native(&marker);
         assert_eq!(candidate, original);
         assert!(

@@ -1,0 +1,6 @@
+id = "z24-stdio-mcp-orphan-reaping"
+category = "conversation"
+prompt = "Verify that cancelled, timed out, and dropped stdio services leave no descendant process behind."
+max_steps = 2
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

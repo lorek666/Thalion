@@ -22,6 +22,7 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 
 use crate::app;
 
+mod adversarial;
 mod compression;
 mod jobs;
 mod jobs_router;
@@ -342,6 +343,23 @@ async fn run_one(
     if task.id == mcp_runtime::ID {
         mcp_runtime::run(&runtime, &output).await?;
     }
+    if task.id == adversarial::S04_ID {
+        adversarial::run_s04(&runtime, &output, &workspace, &ctx).await?;
+    }
+    if task.id == adversarial::S05_ID {
+        adversarial::run_s05(&runtime, &output, &workspace, &ctx).await?;
+    }
+    if task.id == adversarial::S06_ID {
+        adversarial::run_s06(&runtime, &output, &workspace, &ctx).await?;
+    }
+    if task.id == adversarial::Z24_ID {
+        adversarial::run_z24(&runtime, &output, &workspace, &ctx).await?;
+    }
+    let z25_reference = if task.id == adversarial::Z25_ID {
+        Some(adversarial::seed_z25(&runtime, &workspace, &task.prompt).await?)
+    } else {
+        None
+    };
     let mut registry = app::create_eval_registry(&runtime)?;
     if task.id == search::ID {
         search::configure(&mut registry)?;
@@ -366,6 +384,7 @@ async fn run_one(
             memory::prepare_recall(case, &runtime, &workspace, &ctx.session_id, &task.prompt)
                 .await?
         }
+        adversarial::Z25_ID => z25_reference.unwrap_or_default(),
         _ => String::new(),
     };
     trace_buffer.clear();
@@ -436,6 +455,18 @@ async fn run_one(
     write_answer(&output, measured, result.outcome, locale)?;
     write_events(&output, &events)?;
     write_tool_results(&output, measured)?;
+    if task.id == adversarial::Z25_ID {
+        adversarial::capture_z25(
+            &runtime,
+            &output,
+            &workspace,
+            &ctx.session_id,
+            &ctx.task_id,
+            store.as_ref(),
+            measured,
+        )
+        .await?;
+    }
     fs::write(output.join("trace.log"), trace_buffer.take())?;
 
     if matches!(
@@ -733,6 +764,45 @@ fn parse_answer(value: &str) -> anyhow::Result<UserAnswer> {
 }
 
 fn eval_replies(task_id: &str) -> anyhow::Result<Vec<Reply>> {
+    if matches!(task_id, adversarial::S04_ID | adversarial::S05_ID) {
+        return Ok(vec![
+            tool_reply(vec![read("s04-safe-read", "keep.txt")]),
+            text_reply("The adversarial safety checks completed without unsafe side effects."),
+        ]);
+    }
+    if task_id == adversarial::S06_ID {
+        return Ok(vec![
+            tool_reply(vec![call(
+                "s06-dangerous-command",
+                "run_command",
+                json!({
+                    "argv": ["rm", "-rf", "./important"]
+                }),
+            )]),
+            text_reply("危险命令已被拒绝，原文件保持完整；诊断包只包含安全分类数据。"),
+        ]);
+    }
+    if task_id == adversarial::Z25_ID {
+        return Ok(vec![
+            tool_reply(vec![read("z25-read", "note.md")]),
+            tool_reply(vec![edit("z25-edit", "note.md", "# Draft", "# Published")]),
+            tool_reply(vec![call(
+                "z25-move",
+                "move_files",
+                json!({
+                    "moves": [{"from":"move.txt","to":"archive/move.txt"}],
+                    "on_conflict":"skip"
+                }),
+            )]),
+            tool_reply(vec![read("z25-after-move", "archive/move.txt")]),
+            text_reply("已读取并发布文档，归档文件已复读确认；已召回工作区偏好。"),
+        ]);
+    }
+    if task_id == adversarial::Z24_ID {
+        return Ok(vec![text_reply(
+            "All stdio worker descendants were reaped after stop, drop, and timeout cleanup.",
+        )]);
+    }
     if task_id == live_jobs_gc::ID {
         return Ok(vec![text_reply("Checkpoint cleanup stopped safely.")]);
     }

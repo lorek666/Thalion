@@ -1,0 +1,10 @@
+id = "z25-multi-turn-compaction-fidelity"
+category = "conversation"
+prompt = "Read and publish the draft, archive the handout, verify the moved bytes, and apply the saved preference for concise checklists."
+max_steps = 8
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
+
+[setup.files]
+"note.md" = "# Draft\nKeep line one.\nKeep line two.\n"
+"move.txt" = "Synthetic handout bytes.\n"
