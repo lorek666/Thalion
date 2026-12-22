@@ -4,6 +4,7 @@ mod jobs_host;
 pub mod mcp_store;
 mod model_commands;
 mod model_editor;
+mod scheduled_jobs;
 
 use tauri::{Manager, State, Url};
 use thalion_core::store::{LanguagePreferences, SavedLanguage, StoreError, UiLanguage};
@@ -125,6 +126,7 @@ fn build_host(
         .manage(model)
         .manage(jobs)
         .manage(mcp_store::McpStoreHost::new(home.clone()))
+        .manage(scheduled_jobs::ScheduledJobsHost::new(home.clone()))
         .manage(LanguageHome(home))
         .on_page_load(|webview, page| {
             if webview.label() == "main"
@@ -159,6 +161,11 @@ fn build_host(
             jobs_host::resume_background_job,
             jobs_host::cancel_background_job,
             jobs_host::emergency_stop_jobs,
+            scheduled_jobs::read_scheduled_jobs,
+            scheduled_jobs::create_scheduled_job,
+            scheduled_jobs::set_scheduled_job_enabled,
+            scheduled_jobs::delete_scheduled_job,
+            scheduled_jobs::acknowledge_scheduled_job_missed,
             mcp_store::list_mcp_store,
             mcp_store::toggle_mcp_service,
             mcp_store::revoke_mcp_service,
