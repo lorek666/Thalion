@@ -2,6 +2,14 @@
 
 [English](README.en.md)
 
+## 用户文档
+
+- [快速上手](docs/zh/quickstart.md)
+- [安全与权限](docs/zh/security-and-permissions.md)
+- [记忆与后台任务](docs/zh/memory-and-jobs.md)
+- [用量与诊断](docs/zh/usage-and-diagnostics.md)
+- [CLI 与开发指南](docs/zh/cli-guide.md)
+
 泰然是一款面向普通用户的开源桌面 Agent。当前桌面预览版可以对话、列出所选文件夹里的文件，并在你批准后移动文件。编辑文档或运行命令，请使用下面的命令行版。
 
 > 目前可从源码试用 macOS 命令行和桌面预览版。本指南不提供桌面安装包。请先用文件副本试验。
