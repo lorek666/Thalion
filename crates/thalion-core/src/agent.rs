@@ -486,3 +486,73 @@ mod defaults_tests {
         assert!(DEFAULT_SYSTEM_PROMPT.contains("If available, use read_artifact"));
     }
 }
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::Repeat;
+    use crate::provider::ToolCall;
+    use serde_json::json;
+
+    fn call(name: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "fixture-call".into(),
+            name: name.into(),
+            args,
+            provider_state: None,
+        }
+    }
+
+    #[test]
+    fn identical_call_stops_at_the_third_occurrence() {
+        let mut repeat = Repeat::default();
+        let call = call("read_file", json!({"path":"notes.md"}));
+
+        assert!(!repeat.hit(&call));
+        assert!(!repeat.hit(&call));
+        assert!(repeat.hit(&call));
+    }
+
+    #[test]
+    fn alternating_calls_stop_after_three_complete_pairs() {
+        let mut repeat = Repeat::default();
+
+        for position in 0..6 {
+            let call = call(
+                if position % 2 == 0 {
+                    "read_file"
+                } else {
+                    "list_dir"
+                },
+                json!({"path":"fixture"}),
+            );
+            assert_eq!(repeat.hit(&call), position == 5, "position {position}");
+        }
+    }
+
+    #[test]
+    fn maximum_supported_period_stops_after_three_repetitions() {
+        let mut repeat = Repeat::default();
+        let calls = [
+            call("tool_a", json!({})),
+            call("tool_b", json!({})),
+            call("tool_c", json!({})),
+            call("tool_d", json!({})),
+        ];
+
+        for position in 0..12 {
+            assert_eq!(
+                repeat.hit(&calls[position % calls.len()]),
+                position == 11,
+                "position {position}"
+            );
+        }
+    }
+
+    #[test]
+    fn changing_arguments_breaks_a_repeated_tool_name() {
+        let mut repeat = Repeat::default();
+        for path in ["first.md", "second.md", "third.md"] {
+            assert!(!repeat.hit(&call("read_file", json!({"path":path}))));
+        }
+    }
+}
