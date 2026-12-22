@@ -15,29 +15,44 @@ use thalion_tools::{
     register_http_request_tool, register_web_read_tool,
 };
 
-pub fn create_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
-    registry(runtime_home, true)
+pub fn create_registry(runtime_home: &Path, locale: &str) -> anyhow::Result<ToolRegistry> {
+    registry(runtime_home, true, locale)
 }
 
 pub(crate) fn create_eval_registry(runtime_home: &Path) -> anyhow::Result<ToolRegistry> {
-    // The Eval approver is scripted; it must never reach real network tools.
-    registry(runtime_home, false)
+    registry(runtime_home, false, "en")
 }
 
-fn registry(runtime_home: &Path, public_references: bool) -> anyhow::Result<ToolRegistry> {
+pub(crate) fn create_eval_registry_with_locale(
+    runtime_home: &Path,
+    locale: &str,
+) -> anyhow::Result<ToolRegistry> {
+    if locale == "en" {
+        return create_eval_registry(runtime_home);
+    }
+    // The Eval approver is scripted; it must never reach real network tools.
+    registry(runtime_home, false, locale)
+}
+
+fn registry(
+    runtime_home: &Path,
+    public_references: bool,
+    locale: &str,
+) -> anyhow::Result<ToolRegistry> {
     let mut registry = ToolRegistry::at(runtime_home);
     register_file_tools(&mut registry)
-        .map_err(|_| anyhow!("tool registry initialization failed"))?;
+        .map_err(|_| anyhow!(t!("cli.errors.tool_setup_failed", locale = locale)))?;
     if public_references {
         register_http_request_tool(&mut registry)
-            .map_err(|_| anyhow!("public HTTPS tool initialization failed"))?;
+            .map_err(|_| anyhow!(t!("cli.errors.tool_setup_failed", locale = locale)))?;
         register_web_read_tool(&mut registry)
-            .map_err(|_| anyhow!("public HTML tool initialization failed"))?;
+            .map_err(|_| anyhow!(t!("cli.errors.tool_setup_failed", locale = locale)))?;
     }
-    let executable = std::env::current_exe().context("CLI executable path unavailable")?;
+    let executable = std::env::current_exe()
+        .map_err(|_| anyhow!(t!("cli.errors.tool_setup_failed", locale = locale)))?;
     let runtime = runtime_home.join("sandbox");
     register_command_tool(&mut registry, &executable, &runtime)
-        .map_err(|_| anyhow!("command tool initialization failed"))?;
+        .map_err(|_| anyhow!(t!("cli.errors.tool_setup_failed", locale = locale)))?;
     Ok(registry)
 }
 
@@ -47,8 +62,31 @@ pub fn create_context(
     session_id: String,
     checkpoints: Arc<dyn CheckpointStore>,
 ) -> anyhow::Result<ToolCtx> {
-    let workspace_dir =
-        ToolCtx::open_workspace(workspace).context("workspace directory could not be opened")?;
+    create_context_inner(workspace, task_id, session_id, checkpoints, "en")
+}
+
+pub fn create_context_with_locale(
+    workspace: &Path,
+    task_id: String,
+    session_id: String,
+    checkpoints: Arc<dyn CheckpointStore>,
+    locale: &str,
+) -> anyhow::Result<ToolCtx> {
+    if locale == "en" {
+        return create_context(workspace, task_id, session_id, checkpoints);
+    }
+    create_context_inner(workspace, task_id, session_id, checkpoints, locale)
+}
+
+fn create_context_inner(
+    workspace: &Path,
+    task_id: String,
+    session_id: String,
+    checkpoints: Arc<dyn CheckpointStore>,
+    locale: &str,
+) -> anyhow::Result<ToolCtx> {
+    let workspace_dir = ToolCtx::open_workspace(workspace)
+        .context(t!("cli.errors.workspace_unavailable", locale = locale).to_string())?;
     Ok(ToolCtx {
         session_id,
         task_id,
@@ -61,9 +99,28 @@ pub fn create_context(
 }
 
 pub fn open_checkpoints(workspace: &Path, home: &Path) -> anyhow::Result<Arc<FileCheckpointStore>> {
+    open_checkpoints_inner(workspace, home, "en")
+}
+
+pub fn open_checkpoints_with_locale(
+    workspace: &Path,
+    home: &Path,
+    locale: &str,
+) -> anyhow::Result<Arc<FileCheckpointStore>> {
+    if locale == "en" {
+        return open_checkpoints(workspace, home);
+    }
+    open_checkpoints_inner(workspace, home, locale)
+}
+
+fn open_checkpoints_inner(
+    workspace: &Path,
+    home: &Path,
+    locale: &str,
+) -> anyhow::Result<Arc<FileCheckpointStore>> {
     FileCheckpointStore::open(home, workspace)
         .map(Arc::new)
-        .context("checkpoint storage could not be opened")
+        .context(t!("cli.errors.checkpoint_unavailable", locale = locale).to_string())
 }
 
 pub struct TaskRun<'a> {
@@ -205,7 +262,16 @@ pub(crate) fn write_connection_result(
         } else {
             t!("cli.connection.check.failed", locale = locale)
         };
-        writeln!(stdout, "{name}: {detected}")?;
+        writeln!(
+            stdout,
+            "{}",
+            t!(
+                "cli.connection.check_result",
+                locale = locale,
+                name = name,
+                status = detected
+            )
+        )?;
     }
     writeln!(
         stdout,

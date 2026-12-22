@@ -24,16 +24,17 @@ async fn t12_real_task_entry_keeps_multiple_usage_chunks_and_never_persists_bodi
     let ws = temp.path().join("workspace");
     std::fs::create_dir(&ws).unwrap();
     let workspace = crate::cli::canonicalize_path(&ws).unwrap();
-    let checkpoint = open_checkpoints(&workspace, &home).unwrap();
+    let checkpoint = open_checkpoints_with_locale(&workspace, &home, "en").unwrap();
     let telemetry_store = AsyncStore::open_at(home.clone()).await.unwrap();
-    let ctx = create_context(
+    let ctx = create_context_with_locale(
         &workspace,
         "task-observed".into(),
         "session-observed".into(),
         checkpoint,
+        "en",
     )
     .unwrap();
-    let registry = create_registry(&home).unwrap();
+    let registry = create_registry(&home, "en").unwrap();
     let perm = DefaultPermissionService::new();
     let mut history = SessionHistory::default();
 
@@ -148,12 +149,13 @@ async fn t12_a_telemetry_failure_never_replays_a_completed_tool_effect() {
     let ws = temp.path().join("workspace");
     std::fs::create_dir(&ws).unwrap();
     let workspace = crate::cli::canonicalize_path(&ws).unwrap();
-    let checkpoint = open_checkpoints(&workspace, &home).unwrap();
-    let ctx = create_context(
+    let checkpoint = open_checkpoints_with_locale(&workspace, &home, "en").unwrap();
+    let ctx = create_context_with_locale(
         &workspace,
         "safe-operation".into(),
         "different-workspace".into(),
         checkpoint.clone(),
+        "en",
     )
     .unwrap();
     let db = Store::open_at(&home).unwrap();
@@ -168,7 +170,7 @@ async fn t12_a_telemetry_failure_never_replays_a_completed_tool_effect() {
     };
     db.upsert_session(&prev).unwrap();
     let telemetry_store = AsyncStore::open_at(home.clone()).await.unwrap();
-    let registry = create_registry(&home).unwrap();
+    let registry = create_registry(&home, "en").unwrap();
     let permission = DefaultPermissionService::new();
     let mut history = SessionHistory::default();
     let provider = MockProvider::new([
@@ -221,7 +223,7 @@ async fn t12_a_telemetry_failure_never_replays_a_completed_tool_effect() {
 #[test]
 fn t15_normal_cli_registry_advertises_the_bounded_public_read_tool() {
     let home = tempfile::tempdir().unwrap();
-    let registry = create_registry(home.path()).unwrap();
+    let registry = create_registry(home.path(), "en").unwrap();
     let definitions = registry.schemas("fixture-session");
     let item = definitions
         .iter()
@@ -246,7 +248,7 @@ fn t15_normal_cli_registry_advertises_the_bounded_public_read_tool() {
 #[test]
 fn t16_normal_cli_registers_a_distinct_bounded_web_read_schema() {
     let home = tempfile::tempdir().unwrap();
-    let registry = create_registry(home.path()).unwrap();
+    let registry = create_registry(home.path(), "en").unwrap();
     let definitions = registry.schemas("fixture-session");
     assert!(definitions.iter().any(|tool| tool.name == "http_request"));
     let item = definitions
@@ -272,13 +274,14 @@ async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k()
     let ws = temp.path().join("workspace");
     std::fs::create_dir(&ws).unwrap();
     let workspace = crate::cli::canonicalize_path(&ws).unwrap();
-    let checkpoint = open_checkpoints(&workspace, &home).unwrap();
+    let checkpoint = open_checkpoints_with_locale(&workspace, &home, "zh-CN").unwrap();
     let telemetry_store = AsyncStore::open_at(home.clone()).await.unwrap();
-    let ctx = create_context(
+    let ctx = create_context_with_locale(
         &workspace,
         "hello".into(),
         "small-fixture-session".into(),
         checkpoint,
+        "zh-CN",
     )
     .unwrap();
     ArtifactStore::at(&home)
@@ -289,8 +292,8 @@ async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k()
             &workspace,
         )
         .unwrap();
-    let normal = create_registry(&home).unwrap();
-    let isolated_eval = create_eval_registry(&home).unwrap();
+    let normal = create_registry(&home, "zh-CN").unwrap();
+    let isolated_eval = create_eval_registry_with_locale(&home, "zh-CN").unwrap();
     assert!(
         isolated_eval
             .schemas(&ctx.session_id)
@@ -375,6 +378,8 @@ async fn t14_full_real_catalog_and_minimal_chinese_request_are_below_d3_and_8k()
 struct FakeConnectionProbe {
     list_error: Option<ProviderError>,
     observations: std::sync::Mutex<Vec<(String, bool)>>,
+    report: SelfCheckReport,
+    persisted: bool,
 }
 
 #[async_trait::async_trait]
@@ -397,12 +402,7 @@ impl ConnectionProbe for FakeConnectionProbe {
             .lock()
             .unwrap()
             .push((model.into(), retest));
-        let item = thalion_core::provider::SelfCheckItem {
-            kind: SelfCheckKind::Tools,
-            passed: true,
-            detail_key: "fixture-private-detail".into(),
-        };
-        Ok((SelfCheckReport { items: vec![item] }, false))
+        Ok((self.report.clone(), self.persisted))
     }
 }
 
@@ -412,26 +412,126 @@ async fn t18_connection_results_are_actionable_without_provider_text_or_real_cre
     let probe = FakeConnectionProbe {
         list_error: None,
         observations: Default::default(),
+        report: SelfCheckReport {
+            items: [
+                SelfCheckKind::Tools,
+                SelfCheckKind::Streaming,
+                SelfCheckKind::LongContext,
+                SelfCheckKind::PromptCache,
+            ]
+            .into_iter()
+            .map(|kind| thalion_core::provider::SelfCheckItem {
+                kind,
+                passed: true,
+                detail_key: "fixture-private-detail".into(),
+            })
+            .collect(),
+        },
+        persisted: true,
     };
     let result = connection_test(&probe, None, true, "en").await?;
-    let mut output = Vec::new();
-    write_connection_result(&mut output, &result, "en")?;
-    let text = String::from_utf8(output)?;
-    assert!(text.contains("Connection test succeeded") && text.contains("--retest"));
-    assert!(text.contains("Available models: 1"));
-    assert!(
-        !text.contains("fixture-opaque-model-label") && !text.contains("fixture-private-detail")
-    );
+    for (locale, expected) in [
+        (
+            "en",
+            [
+                "Connection test succeeded",
+                "Tool calls: supported",
+                "Streaming: supported",
+                "Long context: supported",
+                "Prompt cache: supported",
+                "Available models: 1",
+                "All four checks were detected",
+            ]
+            .as_slice(),
+        ),
+        (
+            "zh-CN",
+            [
+                "连接测试成功",
+                "工具调用：支持",
+                "流式输出：支持",
+                "长上下文：支持",
+                "提示缓存：支持",
+                "可用模型：1 个",
+                "四项兼容性检查均通过",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let mut output = Vec::new();
+        write_connection_result(&mut output, &result, locale)?;
+        let text = String::from_utf8(output)?;
+        for phrase in expected {
+            assert!(text.contains(phrase), "missing {phrase} in {text}");
+        }
+        assert!(
+            !text.contains("fixture-opaque-model-label")
+                && !text.contains("fixture-private-detail")
+        );
+        assert!(!text.contains("could not finish") && !text.contains("未能完成"));
+    }
     assert_eq!(
         *probe.observations.lock().unwrap(),
         [("fixture-opaque-model-label".to_owned(), true)]
     );
+    let partial = FakeConnectionProbe {
+        list_error: None,
+        observations: Default::default(),
+        report: SelfCheckReport {
+            items: [
+                (SelfCheckKind::Tools, true),
+                (SelfCheckKind::Streaming, false),
+                (SelfCheckKind::LongContext, true),
+                (SelfCheckKind::PromptCache, false),
+            ]
+            .into_iter()
+            .map(|(kind, passed)| thalion_core::provider::SelfCheckItem {
+                kind,
+                passed,
+                detail_key: "fixture-private-detail".into(),
+            })
+            .collect(),
+        },
+        persisted: false,
+    };
+    let partial_result = connection_test(&partial, None, false, "en").await?;
+    for (locale, expected) in [
+        (
+            "en",
+            [
+                "Some capabilities could not be verified",
+                "saved result was not replaced",
+                "Streaming: not detected",
+                "Prompt cache: not detected",
+            ]
+            .as_slice(),
+        ),
+        (
+            "zh-CN",
+            [
+                "部分能力未能验证",
+                "已保存的结果没有被替换",
+                "流式输出：未检测到",
+                "提示缓存：未检测到",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let mut partial_output = Vec::new();
+        write_connection_result(&mut partial_output, &partial_result, locale)?;
+        let text = String::from_utf8(partial_output)?;
+        for phrase in expected {
+            assert!(text.contains(phrase), "missing {phrase} in {text}");
+        }
+    }
     let typed = FakeConnectionProbe {
         list_error: Some(ProviderError::Http(
             503,
             "fixture-never-echo-provider-detail".into(),
         )),
         observations: Default::default(),
+        report: SelfCheckReport { items: Vec::new() },
+        persisted: false,
     };
     let Err(error) = connection_test(&typed, None, false, "zh-CN").await else {
         return Err(anyhow!("fake error did not reach the console boundary"));

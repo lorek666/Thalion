@@ -19,6 +19,7 @@ pub(super) async fn run(
     workspace: &Path,
     store: Arc<FileCheckpointStore>,
     ctx: &ToolCtx,
+    locale: &str,
 ) -> anyhow::Result<()> {
     let workspace = crate::cli::canonicalize_path(workspace)?;
     for task in ["gc-first", "gc-second"] {
@@ -81,7 +82,7 @@ pub(super) async fn run(
             anyhow::Ok(())
         })
         .await??;
-        let registry = app::create_eval_registry(home)?;
+        let registry = app::create_eval_registry_with_locale(home, locale)?;
         let permissions = DefaultPermissionService::new();
         let mut history = SessionHistory::default();
         compression::prime(&mut history, &registry, &permissions, ctx).await?;
@@ -92,7 +93,8 @@ pub(super) async fn run(
             task_id: new_tool_id(),
             ..ctx.clone()
         };
-        let settings = app::task_settings("mock", "Warm the local history.".into(), 1, false, "en");
+        let settings =
+            app::task_settings("mock", "Warm the local history.".into(), 1, false, locale);
         let result = seed_actor
             .run_task(&mut history, settings, &seed_ctx, |_| {})
             .await;
@@ -106,7 +108,7 @@ pub(super) async fn run(
         )
         .with_running_jobs_source(&runner);
         let events_before = history.events().len();
-        let settings = app::task_settings("mock", "Continue the fixture.".into(), 1, false, "en");
+        let settings = app::task_settings("mock", "Continue the fixture.".into(), 1, false, locale);
         let compacted = actor
             .compact_history(&mut history, &settings, ctx, |_| {})
             .await;

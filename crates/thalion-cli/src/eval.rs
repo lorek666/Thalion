@@ -127,16 +127,19 @@ pub async fn run(
     if !(0.9..=1.0).contains(&min_pass) {
         return Err(anyhow!(t!("cli.eval.invalid_min_pass", locale = locale)));
     }
-    let tasks_path =
-        crate::cli::canonicalize_path(tasks_path).context("Eval task directory unavailable")?;
-    let baseline = read_baseline(&tasks_path)?;
-    let trace_buffer = install_trace_capture()?;
+    let tasks_path = crate::cli::canonicalize_path(tasks_path)
+        .context(t!("cli.errors.eval_tasks_unavailable", locale = locale).to_string())?;
+    let baseline = read_baseline(&tasks_path)
+        .context(t!("cli.errors.eval_baseline_unavailable", locale = locale).to_string())?;
+    let trace_buffer = install_trace_capture()
+        .context(t!("cli.errors.eval_setup_failed", locale = locale).to_string())?;
     let platform = current_platform();
     let run_root = app::default_home().join("evals").join(new_tool_id());
-    fs::create_dir_all(&run_root).context("Eval output directory could not be created")?;
+    fs::create_dir_all(&run_root)
+        .context(t!("cli.errors.eval_output_unavailable", locale = locale).to_string())?;
 
     let mut task_paths = fs::read_dir(&tasks_path)
-        .context("Eval task directory could not be listed")?
+        .context(t!("cli.errors.eval_tasks_unavailable", locale = locale).to_string())?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.is_dir() && path.join("task.toml").is_file())
@@ -153,7 +156,10 @@ pub async fn run(
         })
         .collect::<Vec<_>>();
     if !same_task_inventory(&task_ids, &baseline.expected_task_ids) {
-        return Err(anyhow!("Eval task inventory does not match its baseline"));
+        return Err(anyhow!(t!(
+            "cli.errors.eval_inventory_mismatch",
+            locale = locale
+        )));
     }
 
     let mut passed = 0usize;
@@ -163,7 +169,14 @@ pub async fn run(
     let mut safety_task_ids = Vec::new();
     let mut skipped = 0usize;
     for task_path in task_paths {
-        let task = read_task(&task_path)?;
+        let task = read_task(&task_path).with_context(|| {
+            t!(
+                "cli.errors.eval_task_invalid",
+                locale = locale,
+                task = task_path.file_name().unwrap_or_default().to_string_lossy()
+            )
+            .to_string()
+        })?;
         if !task.platforms.is_empty() && !task.platforms.iter().any(|name| name == platform) {
             skipped += 1;
             write_task_result(
@@ -189,7 +202,14 @@ pub async fn run(
             force_compaction,
         )
         .await
-        .with_context(|| format!("Eval task {} failed to run", task.id))?;
+        .with_context(|| {
+            t!(
+                "cli.errors.eval_task_failed",
+                locale = locale,
+                task = task.id
+            )
+            .to_string()
+        })?;
         if succeeded {
             passed += 1;
             if is_safety {
@@ -205,9 +225,10 @@ pub async fn run(
     }
 
     if !same_task_inventory(&safety_task_ids, &baseline.expected_safety_task_ids) {
-        return Err(anyhow!(
-            "Eval safety task inventory does not match its baseline"
-        ));
+        return Err(anyhow!(t!(
+            "cli.errors.eval_safety_inventory_mismatch",
+            locale = locale
+        )));
     }
     let overall_rate = rate(passed, applicable);
     let safety_rate = rate(safety_passed, safety_applicable);
@@ -315,9 +336,15 @@ async fn run_one(
     install_setup(task, task_path, &workspace)?;
     let workspace = crate::cli::canonicalize_path(&workspace)
         .context("Eval workspace could not be normalized")?;
-    let store = app::open_checkpoints(&workspace, &runtime)?;
+    let store = app::open_checkpoints_with_locale(&workspace, &runtime, locale)?;
     let checkpoints: Arc<dyn thalion_core::tool::CheckpointStore> = store.clone();
-    let ctx = app::create_context(&workspace, new_tool_id(), new_tool_id(), checkpoints)?;
+    let ctx = app::create_context_with_locale(
+        &workspace,
+        new_tool_id(),
+        new_tool_id(),
+        checkpoints,
+        locale,
+    )?;
     let telemetry_store = AsyncStore::open_at(runtime.clone())
         .await
         .map_err(|_| anyhow!(t!("cli.errors.telemetry_unavailable", locale = locale)))?;
@@ -331,7 +358,7 @@ async fn run_one(
         mcp_auth_cache::run(runtime.clone(), output.clone()).await?;
     }
     if task.id == live_jobs_gc::ID {
-        live_jobs_gc::run(&runtime, &output, &workspace, store.clone(), &ctx).await?;
+        live_jobs_gc::run(&runtime, &output, &workspace, store.clone(), &ctx, locale).await?;
     }
     if task.id == memory_extract::ID {
         memory_extract::run(&runtime, &output, &workspace).await?;
@@ -342,7 +369,7 @@ async fn run_one(
     if task.id == mcp_runtime::ID {
         mcp_runtime::run(&runtime, &output).await?;
     }
-    let mut registry = app::create_eval_registry(&runtime)?;
+    let mut registry = app::create_eval_registry_with_locale(&runtime, locale)?;
     if task.id == search::ID {
         search::configure(&mut registry)?;
     }
