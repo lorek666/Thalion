@@ -372,7 +372,7 @@ pub(super) async fn run_s06(
     ];
     let calls = [DiagnosticCall::Model(DiagnosticStatus::Error)];
     let errors = [DiagnosticIssue::OtherKnown];
-    let archive = DiagnosticArchive::build(DiagnosticSnapshot {
+    let _archive = DiagnosticArchive::build(DiagnosticSnapshot {
         capabilities: Some(DiagnosticCapabilities {
             tools: Some(true),
             streaming: None,
@@ -390,7 +390,7 @@ pub(super) async fn run_s06(
                 .context("s06 selected workspace could not be bound")?;
             let archive_path = workspace.join("thalion-diagnostics.zip");
             selected
-                .save_diagnostics(&archive, &archive_path, || true)
+                .save_diagnostics(&_archive, &archive_path, || true)
                 .map_err(|error| anyhow::anyhow!("s06 diagnostics export failed: {error}"))?;
             let bytes = fs::read(archive_path)?;
             ensure!(
