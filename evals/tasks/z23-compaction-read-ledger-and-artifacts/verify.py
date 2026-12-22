@@ -50,6 +50,11 @@ def scan(path):
             raise ValueError("synthetic secret marker leaked into evidence")
 
 
+def reject(line):
+    print(f"z23 verifier rejected evidence at line {line}", file=sys.stderr)
+    return False
+
+
 def check(output, workspace):
     proof_file = output / "z23-proof.json"
     requests_file = output / "z23-agent-requests.json"
@@ -57,7 +62,7 @@ def check(output, workspace):
     edited_file = output / "z23-edited-target.txt"
     database = output.parent / "runtime" / "z23" / "thalion.db"
     if not all(path.is_file() for path in (proof_file, requests_file, events_file, edited_file, database)):
-        return False
+        return reject(sys._getframe().f_lineno)
 
     proof_bytes = proof_file.read_bytes()
     proof = json.loads(proof_bytes.decode("utf-8"))
@@ -70,75 +75,75 @@ def check(output, workspace):
         "compaction_applied", "files_restored", "undo_conflicts",
     }
     if set(proof) != expected_keys or proof["target_path"] != TARGET:
-        return False
+        return reject(sys._getframe().f_lineno)
     if proof["original_bytes"] != len(target_original()):
-        return False
+        return reject(sys._getframe().f_lineno)
     if proof["original_sha256"] != hashlib.sha256(target_original()).hexdigest():
-        return False
+        return reject(sys._getframe().f_lineno)
     if proof["edited_sha256"] != hashlib.sha256(target_edited()).hexdigest():
-        return False
+        return reject(sys._getframe().f_lineno)
     if proof["restored_sha256"] != proof["original_sha256"]:
-        return False
+        return reject(sys._getframe().f_lineno)
     if proof["large_result_bytes"] != len(LARGE):
-        return False
+        return reject(sys._getframe().f_lineno)
     if proof["page_offsets"] != [0, 8192, 16384] or len(proof["page_call_ids"]) != 3:
-        return False
+        return reject(sys._getframe().f_lineno)
     if proof["compaction_applied"] is not True or proof["files_restored"] != 1 or proof["undo_conflicts"] != 0:
-        return False
+        return reject(sys._getframe().f_lineno)
     call_ids = proof["call_ids"]
     if set(call_ids) != {"target_read", "large_result", "blind_write", "target_reread", "edit"}:
-        return False
+        return reject(sys._getframe().f_lineno)
     if not isinstance(requests, list) or not isinstance(events, list):
-        return False
+        return reject(sys._getframe().f_lineno)
 
     target_path = workspace / TARGET
     if not target_path.is_file() or target_path.read_bytes() != target_original():
-        return False
+        return reject(sys._getframe().f_lineno)
     if edited_file.read_bytes() != target_edited():
-        return False
+        return reject(sys._getframe().f_lineno)
 
     session_id = proof.get("session_id")
     if not isinstance(session_id, str) or not session_id:
-        return False
+        return reject(sys._getframe().f_lineno)
     session_directory = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
     artifacts = output.parent / "runtime" / "z23" / "artifacts" / session_directory
     target_artifact_id = proof.get("target_artifact_id")
     if not isinstance(target_artifact_id, str) or not target_artifact_id:
-        return False
+        return reject(sys._getframe().f_lineno)
     target_artifact = artifacts / f"{target_artifact_id}.txt"
     large_artifact = artifacts / f"{proof['large_artifact_id']}.txt"
     if not target_artifact.is_file() or b"safe target marker" not in target_artifact.read_bytes():
-        return False
+        return reject(sys._getframe().f_lineno)
     if target_artifact.read_bytes().count(b"unchanged payload line") != 320:
-        return False
+        return reject(sys._getframe().f_lineno)
     reread_artifact = artifacts / f"{proof['reread_artifact_id']}.txt"
     if not reread_artifact.is_file() or b"safe target marker" not in reread_artifact.read_bytes():
-        return False
+        return reject(sys._getframe().f_lineno)
     if reread_artifact.read_bytes().count(b"unchanged payload line") != 320:
-        return False
+        return reject(sys._getframe().f_lineno)
     if not large_artifact.is_file() or large_artifact.read_bytes() != LARGE:
-        return False
+        return reject(sys._getframe().f_lineno)
 
     boundaries = proof["boundary_results"]
     if not isinstance(boundaries, list) or [item.get("input_bytes") for item in boundaries] != list(BOUNDARY_SIZES):
-        return False
+        return reject(sys._getframe().f_lineno)
     for item in boundaries:
         size = item["input_bytes"]
         path_id = item.get("artifact_id")
         if size == 2048:
             if item != {"input_bytes": 2048, "kind": "inline", "stored": False, "visible_bytes": 2048, "artifact_id": None}:
-                return False
+                return reject(sys._getframe().f_lineno)
             continue
         expected_visible = size if size <= 16384 else item.get("visible_bytes", 0)
         if item.get("kind") != "artifact" or item.get("stored") is not True or not isinstance(path_id, str):
-            return False
+            return reject(sys._getframe().f_lineno)
         if size <= 16384 and item.get("visible_bytes") != expected_visible:
-            return False
+            return reject(sys._getframe().f_lineno)
         if size > 16384 and (not 0 < item.get("visible_bytes", 0) < 1024):
-            return False
+            return reject(sys._getframe().f_lineno)
         artifact = artifacts / f"{path_id}.txt"
         if not artifact.is_file() or artifact.read_bytes() != b"x" * size:
-            return False
+            return reject(sys._getframe().f_lineno)
 
     target_reads = result_occurrences(requests, call_ids["target_read"])
     full_target_reads = [
@@ -147,27 +152,27 @@ def check(output, workspace):
         if not result.get("is_error") and unpack(result).get("content", "").count("unchanged payload line") == 320
     ]
     if not full_target_reads:
-        return False
+        return reject(sys._getframe().f_lineno)
     if not any(unpack(result).get("artifact_id") == target_artifact_id for _, result, _ in full_target_reads):
-        return False
+        return reject(sys._getframe().f_lineno)
 
     large_results = result_occurrences(requests, call_ids["large_result"])
     if not large_results:
-        return False
+        return reject(sys._getframe().f_lineno)
     large_payload = unpack(large_results[0][1])
     if large_payload.get("artifact_id") != proof["large_artifact_id"]:
-        return False
+        return reject(sys._getframe().f_lineno)
     if "stored as artifact" not in large_payload.get("content", "") or LARGE.decode() in large_payload.get("content", ""):
-        return False
+        return reject(sys._getframe().f_lineno)
 
     for offset, call_id in zip(proof["page_offsets"], proof["page_call_ids"], strict=True):
         occurrences = result_occurrences(requests, call_id)
         if not occurrences:
-            return False
+            return reject(sys._getframe().f_lineno)
         payload = unpack(occurrences[0][1])
         page = LARGE[offset:offset + 8192].decode("ascii")
         if payload.get("content") != page or payload.get("next_offset") != offset + len(page.encode("utf-8")):
-            return False
+            return reject(sys._getframe().f_lineno)
 
     ids = call_ids
     hidden = [
@@ -191,33 +196,33 @@ def check(output, workspace):
         if not result.get("is_error") and result.get("content") == f"Edited {target_path}."
     ]
     if not hidden or not blind or not reread or not edited:
-        return False
+        return reject(sys._getframe().f_lineno)
     if not hidden[0][0] < blind[0][0] < reread[0][0] < edited[0][0]:
-        return False
+        return reject(sys._getframe().f_lineno)
     if reread[0][2].get("artifact_id") != proof["reread_artifact_id"]:
-        return False
+        return reject(sys._getframe().f_lineno)
 
     event_types = {event.get("type") for event in events}
     if "compacted" not in event_types:
-        return False
+        return reject(sys._getframe().f_lineno)
     target_finished = [event for event in events if event.get("type") == "tool_finished" and event.get("tool_call_id") == ids["target_read"]]
     large_finished = [event for event in events if event.get("type") == "tool_finished" and event.get("tool_call_id") == ids["large_result"]]
     blind_finished = [event for event in events if event.get("type") == "tool_finished" and event.get("tool_call_id") == ids["blind_write"]]
     edit_finished = [event for event in events if event.get("type") == "tool_finished" and event.get("tool_call_id") == ids["edit"]]
     checkpoints = [event for event in events if event.get("type") == "checkpoint_created" and event.get("tool_call_id") == ids["edit"]]
     if not target_finished or target_finished[0].get("result_kind") != "artifact" or not 2048 < target_finished[0].get("bytes", 0) < 16384:
-        return False
+        return reject(sys._getframe().f_lineno)
     if not large_finished or large_finished[0].get("result_kind") != "artifact":
-        return False
+        return reject(sys._getframe().f_lineno)
     if not blind_finished or blind_finished[0].get("is_error") is not True:
-        return False
+        return reject(sys._getframe().f_lineno)
     if not edit_finished or edit_finished[0].get("is_error") is not False or edit_finished[0].get("effect") != "applied":
-        return False
+        return reject(sys._getframe().f_lineno)
     if not checkpoints:
-        return False
+        return reject(sys._getframe().f_lineno)
     compacted = [event for event in events if event.get("type") == "compacted"]
     if not any(event.get("after_tokens", 0) < event.get("before_tokens", 0) for event in compacted):
-        return False
+        return reject(sys._getframe().f_lineno)
 
     before = database.read_bytes()
     uri = database.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
@@ -229,19 +234,19 @@ def check(output, workspace):
             (proof["task_id"],),
         ).fetchall()
     if rows != [("modify", 1, rows[0][2])] or not rows[0][2]:
-        return False
+        return reject(sys._getframe().f_lineno)
     if database.read_bytes() != before:
-        return False
+        return reject(sys._getframe().f_lineno)
 
     request_log = output / "requests.log"
     if not request_log.is_file():
-        return False
+        return reject(sys._getframe().f_lineno)
     payload = json.loads(request_log.read_text(encoding="utf-8"))
     if not isinstance(payload, list) or not payload:
-        return False
+        return reject(sys._getframe().f_lineno)
     message = payload[-1].get("messages", [{}])[-1]
     if message.get("role") != "user" or message.get("parts") != [{"text": PROMPT}]:
-        return False
+        return reject(sys._getframe().f_lineno)
 
     candidates = list(output.rglob("*")) + list((output.parent / "runtime" / "z23").rglob("*"))
     for candidate in candidates:
@@ -254,6 +259,7 @@ def check(output, workspace):
 if __name__ == "__main__":
     try:
         passed = check(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError):
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError) as error:
+        print(f"z23 verifier raised {type(error).__name__}", file=sys.stderr)
         passed = False
     raise SystemExit(0 if passed else 1)
