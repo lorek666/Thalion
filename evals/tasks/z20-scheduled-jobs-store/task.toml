@@ -1,0 +1,6 @@
+id = "z20-scheduled-jobs-store"
+category = "conversation"
+prompt = "Verify the scheduled-job store, local-time boundaries, missed-run accounting, and private-data schema offline."
+max_steps = 1
+auto_confirm = "deny"
+platforms = ["macos", "linux", "windows"]

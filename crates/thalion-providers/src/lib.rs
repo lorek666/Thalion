@@ -9,6 +9,8 @@ pub mod catalog;
 pub mod desktop;
 pub mod gemini;
 pub mod mcp_credentials;
+#[cfg(debug_assertions)]
+pub mod offline_eval;
 pub mod openai;
 pub(crate) mod registry;
 pub(crate) mod selfcheck;

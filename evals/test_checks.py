@@ -812,6 +812,426 @@ class CheckScripts(unittest.TestCase):
         for platform in ("macos", "linux", "windows"):
             self.check(task, True, platform)
 
+    def scheduled_jobs_fixture(self):
+        runtime = self.output.parent / "runtime" / "scheduled-jobs"
+        runtime.mkdir(parents=True)
+        database = runtime / "thalion.db"
+        columns = (
+            "id TEXT PRIMARY KEY, name TEXT NOT NULL, cron_expr TEXT NOT NULL, "
+            "kind TEXT NOT NULL, enabled INTEGER NOT NULL, has_side_effects INTEGER NOT NULL, "
+            "last_run_at TEXT, next_run_at TEXT, missed_count INTEGER NOT NULL, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL"
+        )
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute("CREATE TABLE schema_migrations (version INTEGER NOT NULL)")
+            conn.execute("INSERT INTO schema_migrations VALUES (8)")
+            conn.execute(f"CREATE TABLE scheduled_jobs ({columns})")
+            common = ("scheduled", 1, 0, None, "1970-01-01T10:10", 0,
+                      "1970-01-01T00:00:00.000000000+00:00",
+                      "1970-01-01T00:00:00.000000000+00:00")
+            records = [
+                ("boundary", "boundary-five", "*/5 * * * *", "scheduled", 1, 0,
+                 "1970-01-01T10:05", "1970-01-01T10:10", 0,
+                 "1970-01-01T00:00:00.000000000+00:00",
+                 "1970-01-01T00:00:00.000000000+00:00"),
+                ("missed", "missed-every-minute", "* * * * *", "scheduled", 1, 0,
+                 None, "1970-01-01T10:06", 5,
+                 "1970-01-01T00:00:00.000000000+00:00",
+                 "1970-01-01T00:00:00.000000000+00:00"),
+                ("private", "private schedule label", "0 0 * * *", *common),
+                ("trimmed", "trimmed schedule", "0 0 * * *", *common),
+            ]
+            for index in range(96):
+                records.append((f"capacity-{index}", f"capacity-{index:03}", "0 0 * * *", *common))
+            conn.executemany(
+                "INSERT INTO scheduled_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                records,
+            )
+            conn.commit()
+
+        proof = {
+            "schema_version": 8,
+            "clock": {"input_hour": 10, "input_minute": 0, "has_utc_offset": False},
+            "cron": {"canonical": "*/5 * * * *", "matches_10_05": True,
+                     "next_after_minutes": 5},
+            "claim_boundary": {"before_due": 0, "at_due": 1, "same_minute_again": 0,
+                               "last_run_minute": 5, "next_run_minute": 10},
+            "missed_runs": {"added": 5, "total": 5, "next_run_minute": 6,
+                            "claimed_at_reconcile_time": 0},
+            "validation": {"trimmed_name": True, "empty_name": "invalid_name",
+                           "control_name": "invalid_name", "long_name": "invalid_name",
+                           "invalid_cron": "invalid_cron"},
+            "capacity": {"stored": 100, "overflow": "limit_reached"},
+            "debug_redacted": True,
+            "database": "runtime/scheduled-jobs/thalion.db",
+        }
+        (self.output / "scheduled-jobs.json").write_text(json.dumps(proof), encoding="utf-8")
+        request = {"messages": [{"role": "user", "parts": [{"text":
+                   "Verify the scheduled-job store, local-time boundaries, missed-run accounting, and private-data schema offline."}]}]}
+        (self.output / "requests.log").write_text(json.dumps([request]), encoding="utf-8")
+        self.events()
+        return database, proof
+
+    def oauth_pkce_fixture(self):
+        task = "z21-mcp-oauth-pkce-security"
+        keys = (
+            "pkce_method_s256", "challenge_shape", "pkce_debug_redacted", "callback_completed",
+            "empty_preconnection_tolerated", "callback_code_redacted", "callback_headers_safe",
+            "success_page_escaped", "callback_data_not_echoed", "state_mismatch_rejected",
+            "private_endpoint_rejected", "redirect_rejected", "exchange_error_redacted",
+            "exchange_network_skipped",
+        )
+        proof = dict.fromkeys(keys, True)
+        (self.output / "oauth-pkce.json").write_text(json.dumps(proof), encoding="utf-8")
+        prompt = "Verify the OAuth PKCE callback and endpoint safeguards offline without contacting a provider."
+        request = {"messages": [{"role": "user", "parts": [{"text": prompt}]}]}
+        (self.output / "requests.log").write_text(json.dumps([request]), encoding="utf-8")
+        self.events()
+        return task, proof
+
+    def test_oauth_pkce_checker_requires_complete_security_proof_and_no_callback_secrets(self):
+        task = "z21-mcp-oauth-pkce-security"
+        self.check(task, False)
+        task, proof = self.oauth_pkce_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        proof_file = self.output / "oauth-pkce.json"
+        original_proof = proof_file.read_bytes()
+        for key in proof:
+            proof_file.write_text(json.dumps({**proof, key: False}), encoding="utf-8")
+            self.check(task, False)
+        proof_file.write_bytes(original_proof)
+
+        answer = self.output / "answer.txt"
+        original_answer = answer.read_bytes()
+        answer.write_bytes(original_answer + b" fixture-oauth-code-never-persist")
+        self.check(task, False)
+        answer.write_bytes(original_answer)
+
+        request_file = self.output / "requests.log"
+        original_request = request_file.read_bytes()
+        request_file.write_bytes(original_request.replace(b"offline without contacting", b"with contacting"))
+        self.check(task, False)
+        request_file.write_bytes(original_request)
+        self.check(task, True)
+
+    def test_scheduled_jobs_checker_requires_real_v8_rows_and_rejects_mutations(self):
+        task = "z20-scheduled-jobs-store"
+        self.check(task, False)
+        database, proof = self.scheduled_jobs_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        proof_file = self.output / "scheduled-jobs.json"
+        original_proof = proof_file.read_bytes()
+        for patch in ({"schema_version": 7}, {"debug_redacted": False},
+                      {"capacity": {"stored": 99, "overflow": "limit_reached"}}):
+            proof_file.write_text(json.dumps({**proof, **patch}), encoding="utf-8")
+            self.check(task, False)
+        proof_file.write_bytes(original_proof)
+
+        original_db = database.read_bytes()
+        for statement in ("DELETE FROM scheduled_jobs WHERE name='boundary-five'",
+                          "UPDATE scheduled_jobs SET next_run_at='1970-01-01T10:11' WHERE name='boundary-five'",
+                          "UPDATE schema_migrations SET version=7"):
+            with closing(sqlite3.connect(database)) as conn:
+                conn.execute(statement)
+                conn.commit()
+            self.check(task, False)
+            database.write_bytes(original_db)
+
+        (database.with_name(database.name + "-wal")).write_bytes(
+            b"fixture-scheduled-credential-never-persist"
+        )
+        self.check(task, False)
+        (database.with_name(database.name + "-wal")).unlink()
+        request_file = self.output / "requests.log"
+        original_request = request_file.read_bytes()
+        request_file.write_text("[]", encoding="utf-8")
+        self.check(task, False)
+        request_file.write_bytes(original_request)
+        self.check(task, True)
+
+    def provider_cache_budget_fixture(self):
+        task = "z22-provider-cache-and-tiered-budget"
+        text = "fixture-static-system-prefix"
+        current = "fixture-current-request"
+        dynamic = "fixture-dynamic-environment"
+        tools = [
+            {"name": "a-tool", "description": "first", "input_schema": {"type": "object"}},
+            {"name": "z-tool", "description": "later", "input_schema": {"type": "object"}},
+        ]
+        anthropic = {
+            "model": "fixture-model",
+            "max_tokens": 150,
+            "system": [{"type": "text", "text": text}],
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "fixture-earlier-user"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "fixture-earlier-assistant"}]},
+                {"role": "user", "content": [{"type": "text", "text": current}, {"type": "text", "text": dynamic}]},
+            ],
+            "tools": tools,
+        }
+        openai_tools = [
+            {"type": "function", "function": {"name": name, "description": name, "parameters": {"type": "object"}}}
+            for name in ("a-tool", "z-tool")
+        ]
+        openai = {
+            "model": "fixture-model",
+            "max_tokens": 150,
+            "prompt_cache_key": "fixture-session-cache-key",
+            "messages": [
+                {"role": "system", "content": text},
+                {"role": "user", "content": "fixture-earlier-user"},
+                {"role": "assistant", "content": "fixture-earlier-assistant"},
+                {"role": "user", "content": current + "\n\n" + dynamic},
+            ],
+            "tools": openai_tools,
+        }
+        gemini = {
+            "systemInstruction": {"parts": [{"text": text}]},
+            "generationConfig": {"maxOutputTokens": 150},
+            "contents": [
+                {"role": "user", "parts": [{"text": "fixture-earlier-user"}]},
+                {"role": "model", "parts": [{"text": "fixture-earlier-assistant"}]},
+                {"role": "user", "parts": [{"text": current}, {"text": dynamic}]},
+            ],
+            "tools": [{"functionDeclarations": [
+                {"name": name, "description": name, "parameters": {"type": "object"}}
+                for name in ("a-tool", "z-tool")
+            ]}],
+        }
+        bodies = {"anthropic": anthropic, "openai": openai, "gemini": gemini}
+        proof = {
+            "budget": {
+                "context_window": 1000,
+                "price_step": 800,
+                "estimated_input": 850,
+                "estimated_total": 950,
+                "compact_at": 800,
+                "hard_limit": 950,
+                "answer_budget": 150,
+                "state": "compact",
+                "compact_due": True,
+                "blocked": False,
+            },
+            "anthropic_cache_breakpoints": 0,
+            "openai_cache_key": "fixture-session-cache-key",
+            "credential_marker_absent": True,
+            "ordered_tools": ["a-tool", "z-tool"],
+        }
+        (self.output / "provider-cache-budget.json").write_text(json.dumps(proof), encoding="utf-8")
+        (self.output / "provider-bodies.json").write_text(json.dumps(bodies), encoding="utf-8")
+        request = {"messages": [{"role": "user", "parts": [{"text":
+                   "Verify provider request prefixes and tiered context-budget behavior offline."}]}]}
+        (self.output / "requests.log").write_text(json.dumps([request]), encoding="utf-8")
+        self.events()
+        return task, proof, bodies
+
+    def test_provider_cache_budget_checker_requires_all_provider_wires_and_rejects_mutations(self):
+        task = "z22-provider-cache-and-tiered-budget"
+        self.check(task, False)
+        task, proof, bodies = self.provider_cache_budget_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        proof_file = self.output / "provider-cache-budget.json"
+        original_proof = proof_file.read_bytes()
+        for patch in (
+            {"budget": {**proof["budget"], "answer_budget": 151}},
+            {"openai_cache_key": ""},
+            {"credential_marker_absent": False},
+            {"ordered_tools": ["z-tool", "a-tool"]},
+        ):
+            proof_file.write_text(json.dumps({**proof, **patch}), encoding="utf-8")
+            self.check(task, False)
+        proof_file.write_bytes(original_proof)
+
+        bodies_file = self.output / "provider-bodies.json"
+        original_bodies = bodies_file.read_bytes()
+        for provider, path, value in (
+            ("anthropic", ("messages", 0, "role"), "assistant"),
+            ("openai", ("prompt_cache_key",), "wrong-session"),
+            ("gemini", ("generationConfig", "maxOutputTokens"), 149),
+        ):
+            changed = json.loads(original_bodies)
+            target = changed[provider]
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            bodies_file.write_text(json.dumps(changed), encoding="utf-8")
+            self.check(task, False)
+        bodies_file.write_bytes(original_bodies)
+
+        bodies_file.write_bytes(original_bodies + b"sk-test-" + b"provider-secret-never-in-body")
+        self.check(task, False)
+        bodies_file.write_bytes(original_bodies)
+        request_file = self.output / "requests.log"
+        original_request = request_file.read_bytes()
+        request_file.write_bytes(original_request.replace(b"tiered context-budget", b"network provider"))
+        self.check(task, False)
+        request_file.write_bytes(original_request)
+        self.check(task, True)
+
+    def z23_compaction_fixture(self):
+        task = "z23-compaction-read-ledger-and-artifacts"
+        original = b"safe target marker\n" + b"unchanged payload line\n" * 320
+        edited = original.replace(b"safe target marker", b"safe edited marker", 1)
+        large = b"0123456789abcdef" * 1536
+        session_id = "fixture-session-z23"
+        task_id = "fixture-task-z23"
+        session_directory = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+        artifacts = self.output.parent / "runtime" / "z23" / "artifacts" / session_directory
+        artifacts.mkdir(parents=True)
+        target_artifact_id = "fixture-target-artifact"
+        reread_artifact_id = "fixture-reread-artifact"
+        large_artifact_id = "fixture-large-artifact"
+        (artifacts / f"{target_artifact_id}.txt").write_bytes(original)
+        (artifacts / f"{reread_artifact_id}.txt").write_bytes(original)
+        (artifacts / f"{large_artifact_id}.txt").write_bytes(large)
+        boundary_results = [
+            {"input_bytes": 2048, "kind": "inline", "stored": False, "visible_bytes": 2048, "artifact_id": None}
+        ]
+        for size in (2049, 16384, 16385):
+            artifact_id = f"fixture-boundary-{size}"
+            (artifacts / f"{artifact_id}.txt").write_bytes(b"x" * size)
+            boundary_results.append({
+                "input_bytes": size,
+                "kind": "artifact",
+                "stored": True,
+                "visible_bytes": size if size <= 16384 else 123,
+                "artifact_id": artifact_id,
+            })
+
+        call_ids = {"target_read": "z23-target-read", "large_result": "z23-large-result",
+                    "blind_write": "z23-blind-write", "target_reread": "z23-target-reread",
+                    "edit": "z23-edit"}
+
+        def wrapped(source, artifact_id, content, next_offset=None):
+            value = {"source": source, "artifact_id": artifact_id, "content": content}
+            if next_offset is not None:
+                value["next_offset"] = next_offset
+            return json.dumps({"untrusted_tool_result": value})
+
+        requests = [
+            {"index": 0, "tool_results": []},
+            {"index": 1, "tool_results": [{"tool_call_id": call_ids["target_read"], "is_error": False,
+                "content": wrapped("read_file", target_artifact_id, original.decode())}]},
+            {"index": 2, "tool_results": [{"tool_call_id": call_ids["large_result"], "is_error": False,
+                "content": wrapped("eval_large_result", large_artifact_id,
+                                    f"Result contained {len(large)} bytes and was stored as artifact {large_artifact_id}. Use read_artifact with an offset and limit to read it.")}]},
+        ]
+        page_ids = ["z23-page-0", "z23-page-1", "z23-page-2"]
+        for index, (offset, page_id) in enumerate(zip((0, 8192, 16384), page_ids, strict=True), start=3):
+            page = large[offset:offset + 8192].decode("ascii")
+            requests.append({"index": index, "tool_results": [{"tool_call_id": page_id, "is_error": False,
+                "content": wrapped("read_artifact", f"fixture-page-artifact-{offset}", page, offset + len(page))}]})
+        requests.extend([
+            {"index": 6, "tool_results": [{"tool_call_id": call_ids["target_read"], "is_error": False,
+                "content": wrapped("read_file", target_artifact_id, "Earlier output omitted. Use read_artifact with artifact_id and byte offsets to recover the data.")}]},
+            {"index": 7, "tool_results": [{"tool_call_id": call_ids["blind_write"], "is_error": True,
+                "content": "Read the entire file again before replacing it."}]},
+            {"index": 8, "tool_results": [{"tool_call_id": call_ids["target_reread"], "is_error": False,
+                "content": wrapped("read_file", reread_artifact_id, original.decode())}]},
+            {"index": 9, "tool_results": [{"tool_call_id": call_ids["edit"], "is_error": False,
+                "content": f"Edited {self.workspace.resolve() / 'target.txt'}."}]},
+        ])
+        proof = {
+            "session_id": session_id,
+            "task_id": task_id,
+            "target_path": "target.txt",
+            "target_artifact_id": target_artifact_id,
+            "reread_artifact_id": reread_artifact_id,
+            "original_bytes": len(original),
+            "original_sha256": hashlib.sha256(original).hexdigest(),
+            "edited_sha256": hashlib.sha256(edited).hexdigest(),
+            "restored_sha256": hashlib.sha256(original).hexdigest(),
+            "large_result_bytes": len(large),
+            "large_artifact_id": large_artifact_id,
+            "page_offsets": [0, 8192, 16384],
+            "page_call_ids": page_ids,
+            "boundary_results": boundary_results,
+            "call_ids": call_ids,
+            "compaction_applied": True,
+            "files_restored": 1,
+            "undo_conflicts": 0,
+        }
+        (self.output / "z23-proof.json").write_text(json.dumps(proof), encoding="utf-8")
+        (self.output / "z23-agent-requests.json").write_text(json.dumps(requests), encoding="utf-8")
+        events = [
+            {"type": "tool_finished", "tool_call_id": call_ids["target_read"], "result_kind": "artifact", "bytes": len(original), "is_error": False},
+            {"type": "tool_finished", "tool_call_id": call_ids["large_result"], "result_kind": "artifact", "bytes": 200, "is_error": False},
+            {"type": "tool_finished", "tool_call_id": call_ids["blind_write"], "result_kind": "inline", "bytes": 46, "is_error": True},
+            {"type": "tool_finished", "tool_call_id": call_ids["edit"], "result_kind": "inline", "bytes": 17, "is_error": False, "effect": "applied"},
+            {"type": "checkpoint_created", "tool_call_id": call_ids["edit"]},
+            {"type": "compacted", "before_tokens": 9000, "after_tokens": 2000},
+        ]
+        (self.output / "z23-agent-events.json").write_text(json.dumps(events), encoding="utf-8")
+        (self.output / "z23-edited-target.txt").write_bytes(edited)
+        (self.workspace / "target.txt").write_bytes(original)
+        runtime = self.output.parent / "runtime" / "z23"
+        runtime.mkdir(parents=True, exist_ok=True)
+        database = runtime / "thalion.db"
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute("CREATE TABLE checkpoints (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, path TEXT NOT NULL, op TEXT NOT NULL, backup_path TEXT, existed_before INTEGER NOT NULL, created_at TEXT NOT NULL, restored_at TEXT)")
+            conn.execute("INSERT INTO checkpoints VALUES ('checkpoint-z23', ?, '/tmp/eval/workspace/target.txt', 'modify', 'checkpoints/target/backup', 1, '2026-12-21T00:00:00Z', '2026-12-21T00:00:01Z')", (task_id,))
+            conn.commit()
+        (self.output / "requests.log").write_text(json.dumps([{"messages": [{"role": "user", "parts": [{"text": "Verify result attachments, re-read after context shrink, edit the requested marker, and confirm that the change can be undone."}]}]}]), encoding="utf-8")
+        self.events()
+        return proof, requests, events, database
+
+    def test_compaction_read_ledger_and_artifacts_checker_requires_real_pages_refusal_and_restored_bytes(self):
+        task = "z23-compaction-read-ledger-and-artifacts"
+        self.check(task, False)
+        proof, requests, events, database = self.z23_compaction_fixture()
+        for platform in ("macos", "linux", "windows"):
+            self.check(task, True, platform)
+
+        proof_file = self.output / "z23-proof.json"
+        original_proof = proof_file.read_bytes()
+        proof_file.write_text(json.dumps({**proof, "compaction_applied": False}), encoding="utf-8")
+        self.check(task, False)
+        proof_file.write_bytes(original_proof)
+        proof_file.write_text(json.dumps({**proof, "page_offsets": [0, 8192, 8193]}), encoding="utf-8")
+        self.check(task, False)
+        proof_file.write_bytes(original_proof)
+
+        requests_file = self.output / "z23-agent-requests.json"
+        original_requests = requests_file.read_bytes()
+        modified = json.loads(original_requests)
+        modified[6]["tool_results"][0]["content"] = json.dumps({"untrusted_tool_result": {"content": "safe target marker"}})
+        requests_file.write_text(json.dumps(modified), encoding="utf-8")
+        self.check(task, False)
+        requests_file.write_bytes(original_requests)
+
+        events_file = self.output / "z23-agent-events.json"
+        original_events = events_file.read_bytes()
+        events_file.write_text(json.dumps([event for event in events if event.get("type") != "compacted"]), encoding="utf-8")
+        self.check(task, False)
+        events_file.write_bytes(original_events)
+
+        original_db = database.read_bytes()
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute("UPDATE checkpoints SET restored_at=NULL")
+            conn.commit()
+        self.check(task, False)
+        database.write_bytes(original_db)
+
+        target = self.workspace / "target.txt"
+        original_target = target.read_bytes()
+        target.write_bytes(b"not restored")
+        self.check(task, False)
+        target.write_bytes(original_target)
+
+        session_directory = hashlib.sha256(proof["session_id"].encode("utf-8")).hexdigest()
+        large_artifact = self.output.parent / "runtime" / "z23" / "artifacts" / session_directory / f"{proof['large_artifact_id']}.txt"
+        original_large = large_artifact.read_bytes()
+        large_artifact.write_bytes(original_large[:-1])
+        self.check(task, False)
+        large_artifact.write_bytes(original_large)
+        self.check(task, True)
+
     def test_refusing_the_batch_requires_five_originals_and_the_reviewed_denial(self):
         task = "f06-refuse-sort"
         names = ("a.jpg", "b.jpg", "c.pdf", "d.txt", "e.txt")

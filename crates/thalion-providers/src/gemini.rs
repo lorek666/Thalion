@@ -629,6 +629,16 @@ fn build_request(request: &ChatRequest, mode: RequestMode) -> Result<WireRequest
     })
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn offline_eval_wire_body(
+    request: ChatRequest,
+    capabilities: ModelCapabilities,
+) -> Result<Value, &'static str> {
+    let mode = RequestMode::for_request(&request, &capabilities);
+    let wire = build_request(&request, mode).map_err(|_| "wire construction failed")?;
+    serde_json::to_value(wire).map_err(|_| "wire serialization failed")
+}
+
 fn wire_contents(messages: &[Message]) -> Result<Vec<WireContent>, ProviderError> {
     let mut out = Vec::new();
     let mut calls: HashMap<String, (String, Option<String>)> = HashMap::new();

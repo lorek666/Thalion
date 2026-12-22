@@ -1,0 +1,6 @@
+id = "z23-compaction-read-ledger-and-artifacts"
+category = "conversation"
+prompt = "Verify result attachments, re-read after context shrink, edit the requested marker, and confirm that the change can be undone."
+max_steps = 2
+auto_confirm = "allow"
+platforms = ["macos", "linux", "windows"]
