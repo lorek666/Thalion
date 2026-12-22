@@ -1135,7 +1135,7 @@ class CheckScripts(unittest.TestCase):
             {"index": 8, "tool_results": [{"tool_call_id": call_ids["target_reread"], "is_error": False,
                 "content": wrapped("read_file", reread_artifact_id, original.decode())}]},
             {"index": 9, "tool_results": [{"tool_call_id": call_ids["edit"], "is_error": False,
-                "content": f"Edited {self.workspace / 'target.txt'}."}]},
+                "content": f"Edited {self.workspace.resolve() / 'target.txt'}."}]},
         ])
         proof = {
             "session_id": session_id,
