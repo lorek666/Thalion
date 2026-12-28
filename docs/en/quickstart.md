@@ -28,7 +28,7 @@ For Gemini, replace <code>anthropic</code> with <code>gemini</code>. For a relay
 
 ## Step 3: Sort and undo
 
-In chat, enter “Sort the files in this folder by extension.” Review the source and destination paths in each approval prompt. Enter <code>yes</code> to approve or any other answer to refuse. Approval applies to the current request only.
+In chat, enter “Sort the files in this folder by extension.” Review the source and destination paths in each approval prompt. In English, enter <code>yes</code> to approve or <code>no</code> to refuse. In Chinese, use <code>是</code> or <code>否</code>. Approval applies to the current request only.
 
 The task report's undo hint contains a task ID. After leaving chat, run this command in the same workspace:
 
@@ -40,7 +40,9 @@ Check the restored and conflict counts. Undo does not overwrite a conflicting fi
 
 ## Desktop preview
 
-Build from source, then use the interface to choose a model service, test the connection, and select a workspace. The current desktop preview only offers file organization; it does not edit documents or run commands. The organizer mainly sends file names to the model, not file contents. Connection tests, capability checks, and chats send requests to the selected model service. Capability checks may incur token charges.
+1. Choose a trusted relay or an official provider. For a relay, enter its HTTPS address. Enter the key, select **Test connection**, choose a model and select **Check model**. These checks contact the provider and may incur charges. Verify tool support and select **Save this model**.
+2. Select **Choose a working folder**, then **Browse folders…** and pick the trial folder. Select **Sort files by type**. The model sees your messages and the listed file names. This workflow keeps file contents on your device.
+3. Check each source and destination. Select **Approve these moves** or **Keep these files in place**. To restore the files, select **Undo file moves** before leaving the conversation. If a new file occupies an original location, inspect it and move it aside before selecting **Retry undo**.
 
 See the [CLI and development guide](cli-guide.md) for build commands and [Security and permissions](security-and-permissions.md) for access boundaries.
 

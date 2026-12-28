@@ -14,7 +14,7 @@ At the workspace root, <code>THALION.md</code> takes precedence over <code>AGENT
 
 ## Automatic <code>.inbox</code> extraction
 
-The desktop memory panel can show candidates awaiting confirmation. Candidates are not sent to the model until you confirm them. The current version has not connected automatic extraction after tasks, so the switch does not control that workflow yet. Its state lasts only for the current app run and resets to on after restart. You can edit and confirm a candidate or ignore it.
+In the desktop memory panel you can turn off **Automatically extract memory candidates** and review pending candidates. Candidates are not sent to the model until you confirm them. The current version has not connected automatic extraction after tasks, so the switch does not control that workflow yet. Its state lasts only for the current app run and resets to on after restart. You can edit and confirm a candidate or ignore it.
 
 ## Background jobs
 

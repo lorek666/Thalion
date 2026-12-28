@@ -63,7 +63,7 @@ Enter a new message when prompted. Thalion restores recent, verified, completed 
 
 ## Try the desktop preview from source
 
-On first use, Thalion follows your system language, falling back to English if it is unavailable or unsupported. Choose English or Simplified Chinese. Your saved choice takes precedence next time. If saving fails, retry or use the language for this session without replacing your existing setting.
+On first use, Thalion follows your system language, falling back to English if it is unavailable or unsupported. Choose English or Simplified Chinese. Your saved choice takes precedence next time. If saving fails, retry or choose **Use for this session only** to keep your saved preference.
 
 Select **Continue** to connect a model. The default is a custom relay with no prefilled address; official providers are also available. Enter your key and, for a relay, its address. Select **Test connection**. A relay can see everything sent to the model, including file contents and command results. Search the model list or enter an exact model ID. **Check model** sends test messages, not your files, and may incur token charges.
 

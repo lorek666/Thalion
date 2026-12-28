@@ -4,7 +4,7 @@
 
 The desktop Token usage dashboard reports model calls saved on this device. Group them by session, task, or model. The dashboard is paginated, with up to 20 groups per page.
 
-A provider may report only some input or output counts. “Recorded X / Y calls” means only X calls reported that count; missing calls are not counted as zero. An explicit <code>0</code> differs from “not reported.” An unavailable cache-hit rate also does not mean zero. Local estimates appear separately and are not provider billing figures.
+A provider may report only some input or output counts. **Calls with data: 2/3** means two of three calls reported that count. The total includes only those two calls. **Not reported** differs from an explicit <code>0</code>. An unavailable cache-hit rate also does not mean zero. Local estimates appear separately and are not provider billing figures.
 
 ## Estimates and provider counts
 
@@ -12,7 +12,7 @@ The dashboard shows provider-reported counts when available and lists a local in
 
 ## Export a diagnostic archive
 
-In desktop Settings, open Diagnostics, select Export diagnostics, and choose a new <code>.zip</code> filename in the current workspace from the native save dialog. Wait for active work to finish first. Export fails without replacing an existing file if the name is taken or the destination cannot be verified.
+Wait for active work to finish. At the bottom of **Folder conversation**, open **Diagnostics** and select **Export diagnostics**. In the save dialog, choose a new <code>.zip</code> name and save it directly in the root of the current local working folder. Export fails without replacing an existing file if the name is taken or the destination cannot be verified.
 
 The diagnostic ZIP contains the app version, model capabilities, and a limited diagnostic summary for the current session. It does not contain raw chat text or file contents. Thalion saves it locally and does not upload it. Inspect the file before sharing.
 
