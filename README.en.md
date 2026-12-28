@@ -2,6 +2,14 @@
 
 [中文](README.md)
 
+## User guides
+
+- [Quickstart](docs/en/quickstart.md)
+- [Security and permissions](docs/en/security-and-permissions.md)
+- [Memory and background jobs](docs/en/memory-and-jobs.md)
+- [Usage and diagnostics](docs/en/usage-and-diagnostics.md)
+- [CLI and development guide](docs/en/cli-guide.md)
+
 Thalion is an open-source desktop agent for everyday users. The desktop preview can chat, list files in a folder you choose, and move files after you approve. Use the CLI below to edit documents or run commands.
 
 > You can try the macOS CLI and desktop previews from source. This guide does not provide a desktop installer. Use copies of files for your first run.
@@ -55,7 +63,7 @@ Enter a new message when prompted. Thalion restores recent, verified, completed 
 
 ## Try the desktop preview from source
 
-On first use, Thalion follows your system language, falling back to English if it is unavailable or unsupported. Choose English or Simplified Chinese. Your saved choice takes precedence next time. If saving fails, retry or use the language for this session without replacing your existing setting.
+On first use, Thalion follows your system language, falling back to English if it is unavailable or unsupported. Choose English or Simplified Chinese. Your saved choice takes precedence next time. If saving fails, retry or choose **Use for this session only** to keep your saved preference.
 
 Select **Continue** to connect a model. The default is a custom relay with no prefilled address; official providers are also available. Enter your key and, for a relay, its address. Select **Test connection**. A relay can see everything sent to the model, including file contents and command results. Search the model list or enter an exact model ID. **Check model** sends test messages, not your files, and may incur token charges.
 
