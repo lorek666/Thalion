@@ -1837,6 +1837,16 @@ async fn premature_sse_eof_cannot_complete_a_partial_reply() {
 mod response_boundaries;
 mod retry_transport;
 
+#[tokio::test]
+async fn split_utf8_frames_keep_complete_text_and_reject_broken_streams() {
+    let fixture = MockServer::start(|_| Err(ProviderError::Timeout));
+    let adapter = provider(&fixture, TEST_KEY, Duration::from_secs(5));
+    let frame =
+        data(json!({"choices":[{"delta":{"content":"泰🌱"},"finish_reason":"stop"}]})) + done();
+    super::stream_checks::check_utf8_frames(frame, |response| adapter.stream_sse(response)).await;
+    assert!(fixture.requests().is_empty());
+}
+
 fn t13_provider(
     server: &MockServer,
     home: &std::path::Path,

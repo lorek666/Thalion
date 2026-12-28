@@ -1345,6 +1345,15 @@ async fn http_errors_map_to_categories_and_redact_the_key() {
 }
 
 #[tokio::test]
+async fn split_utf8_frames_keep_complete_text_and_reject_broken_streams() {
+    let transport = Arc::new(RecordingTransport::new(vec![]));
+    let adapter = provider_with(transport, TEST_KEY, Duration::from_secs(5));
+    let frame = chunk(json!([{"text":"泰🌱"}]), Some("STOP"), None);
+    crate::openai::stream_checks::check_utf8_frames(frame, |response| adapter.stream_sse(response))
+        .await;
+}
+
+#[tokio::test]
 async fn stream_disconnect_after_start_is_a_network_error() {
     let body = text_chunk("partial");
     let transport = Arc::new(RecordingTransport::new(vec![Ok(

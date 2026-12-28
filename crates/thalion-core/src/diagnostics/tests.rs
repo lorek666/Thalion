@@ -271,3 +271,12 @@ fn memory_replacement_does_not_change_the_diagnostic_archive() {
     session.observe(&replacement);
     assert_eq!(session.build(None).unwrap().0, before.0);
 }
+
+#[test]
+fn identical_diagnostic_snapshot_produces_identical_archive_bytes_and_hash() {
+    let first = DiagnosticArchive::build(DiagnosticSnapshot::default()).unwrap();
+    let second = DiagnosticArchive::build(DiagnosticSnapshot::default()).unwrap();
+
+    assert_eq!(first.0, second.0);
+    assert_eq!(sha256(&first.0), sha256(&second.0));
+}

@@ -742,3 +742,57 @@ async fn read_summary(
         ended: ModelEnd::now(),
     }
 }
+
+#[cfg(test)]
+mod accounting_tests {
+    use super::Accounting;
+    use crate::agent::{Stop, TaskLimits};
+    use std::time::Duration;
+
+    fn limits(max_steps: u32, max_tokens: u64) -> TaskLimits {
+        TaskLimits {
+            max_steps,
+            max_duration: Duration::from_secs(900),
+            max_tokens,
+        }
+    }
+
+    #[test]
+    fn forty_foreground_steps_are_allowed_and_the_next_is_rejected() {
+        let limits = limits(40, u64::MAX);
+        let mut accounting = Accounting::new(&limits);
+
+        for turn in 1..=40 {
+            assert_eq!(accounting.foreground().ok(), Some((turn, turn)));
+        }
+
+        assert!(matches!(accounting.foreground(), Err(Stop::Steps)));
+        assert_eq!(accounting.steps, 40);
+    }
+
+    #[test]
+    fn an_internal_model_call_does_not_consume_a_foreground_step() {
+        let limits = limits(1, u64::MAX);
+        let mut accounting = Accounting::new(&limits);
+
+        assert_eq!(accounting.model_call().ok(), Some(1));
+        assert_eq!(accounting.foreground().ok(), Some((1, 2)));
+        assert!(matches!(accounting.foreground(), Err(Stop::Steps)));
+    }
+
+    #[test]
+    fn exact_token_limit_stops_and_addition_saturates() {
+        let limits = limits(40, 200_000);
+        let mut accounting = Accounting::new(&limits);
+
+        accounting.observe(199_999);
+        assert!(accounting.check().is_ok());
+        accounting.observe(1);
+        assert_eq!(accounting.tokens, 200_000);
+        assert!(matches!(accounting.check(), Err(Stop::Tokens)));
+
+        accounting.observe(u64::MAX);
+        assert_eq!(accounting.tokens, u64::MAX);
+        assert!(matches!(accounting.check(), Err(Stop::Tokens)));
+    }
+}

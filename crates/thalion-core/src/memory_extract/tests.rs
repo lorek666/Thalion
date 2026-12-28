@@ -228,6 +228,32 @@ async fn input_projection_keeps_only_safe_user_text_and_task_summary() {
     assert!(MemoryExtractInput::from_messages(&[], None, &fixture.workspace).is_none());
 }
 
+#[test]
+fn credential_and_identity_variants_are_excluded_from_extraction_input() {
+    let fixture = Fixture::new();
+    for private in [
+        "password: fixture-password-value",
+        "api_key=fixture-fake-credential-value",
+        "access token: fixture-access-token",
+        "refresh-token: fixture-refresh-token",
+        "Bearer fixture-bearer-token-43",
+        "密钥：fixture-private-key",
+        "身份证号：11010519491231002X",
+        "123-45-6789",
+        "-----BEGIN PRIVATE KEY----- fixture-key-bytes",
+    ] {
+        assert!(
+            MemoryExtractInput::from_messages(
+                &[message(Role::User, Part::Text(private.to_owned()))],
+                None,
+                &fixture.workspace,
+            )
+            .is_none(),
+            "sensitive text entered the extraction request: {private}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn runner_extracts_safe_candidates_without_tools_and_requires_confirmation() {
     let fixture = Fixture::new();

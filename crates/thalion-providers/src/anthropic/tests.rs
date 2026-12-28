@@ -716,6 +716,20 @@ async fn wiremock_places_cache_breakpoints_and_keeps_the_prefix_stable() {
 }
 
 #[tokio::test]
+async fn split_utf8_frames_keep_complete_text_and_reject_broken_streams() {
+    let transport = Arc::new(RecordingTransport::new(vec![]));
+    let adapter = provider_with(transport, TEST_KEY, Duration::from_secs(5));
+    let frame = message_start(json!({"input_tokens":4,"output_tokens":1}))
+        + &text_start(0)
+        + &text_delta(0, "泰🌱")
+        + &block_stop(0)
+        + &message_delta("end_turn", json!({"output_tokens":2}))
+        + &message_stop();
+    crate::openai::stream_checks::check_utf8_frames(frame, |response| adapter.stream_sse(response))
+        .await;
+}
+
+#[tokio::test]
 async fn streaming_text_deltas_and_usage_are_emitted_incrementally() {
     let body = message_start(json!({
         "input_tokens": 10,
