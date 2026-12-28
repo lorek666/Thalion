@@ -1787,3 +1787,6 @@ fn merge_tool_name(name: &mut Option<String>, fragment: String, deduplicate_repe
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod stream_checks;

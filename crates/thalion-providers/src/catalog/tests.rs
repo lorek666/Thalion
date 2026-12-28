@@ -56,6 +56,25 @@ async fn catalog_stops_on_repeated_missing_or_unusable_continuations() {
 }
 
 #[tokio::test]
+async fn catalog_preserves_distinct_models_until_a_non_adjacent_cursor_repeats() {
+    let mut seen = Vec::new();
+    let catalog = collect_pages(MODELS_TIMEOUT, MAX_PAGES, |cursor, _| {
+        seen.push(cursor);
+        let next = ["a", "b", "a"][seen.len() - 1];
+        ready(Ok(Page {
+            models: vec![model("common"), model(&format!("page-{}", seen.len()))],
+            next: Continuation::Cursor(next.to_owned()),
+        }))
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen, [None, Some("a".to_owned()), Some("b".to_owned())]);
+    assert!(catalog.is_partial());
+    assert_eq!(catalog.entries.len(), 4);
+    assert_eq!(catalog.search("page-3"), vec![model("page-3")]);
+}
+
+#[tokio::test]
 async fn catalog_never_exceeds_its_page_budget_or_claims_to_have_all_results() {
     let mut requests = 0;
     let catalog = collect_pages(MODELS_TIMEOUT, MAX_PAGES, |_, _| {

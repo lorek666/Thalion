@@ -404,6 +404,39 @@ mod tests {
     use super::{validate_arguments, validate_schema_definition};
 
     #[test]
+    fn nested_array_objects_enforce_schema_and_argument_boundaries() {
+        let schema = json!({
+            "type": "object", "additionalProperties": false, "required": ["items"],
+            "properties": {"items": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["name"],
+                "properties": {"name": {"type": "string", "minLength": 1}}
+            }}}
+        });
+        validate_schema_definition(&schema).unwrap();
+        let valid = json!({"items": [{"name": "first"}, {"name": "second"}]});
+        validate_arguments(&schema, &valid).unwrap();
+        for bad in [
+            json!({}),
+            json!({"name": "second", "extra": false}),
+            json!({"name": ""}),
+            json!({"name": 3}),
+        ] {
+            let mut args = valid.clone();
+            args["items"][1] = bad;
+            assert!(validate_arguments(&schema, &args).is_err(), "{args}");
+        }
+        for (key, value) in [
+            ("additionalProperties", json!(true)),
+            ("required", json!(["missing"])),
+            ("unknownKeyword", json!(false)),
+        ] {
+            let mut invalid = schema.clone();
+            invalid["properties"]["items"]["items"][key] = value;
+            assert!(validate_schema_definition(&invalid).is_err(), "{key}");
+        }
+    }
+
+    #[test]
     fn integer_maximum_does_not_round_adjacent_u64_values_together() {
         let schema = json!({
             "type": "object",
