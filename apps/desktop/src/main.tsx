@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { invoke } from '@tauri-apps/api/core';
 import type { LanguageSelection, UiLocale } from './i18n/LanguagePreferencePort.ts';
 import type { MessageKey } from './locale-display.ts';
 import { desktopRuntime, display } from './desktop-runtime.ts';
@@ -7,6 +8,7 @@ import { canContinueLanguagePanel, canRetryLanguagePanel, createLanguagePanelPre
 import './shell.css';
 import { ModelStep } from './model-panel.tsx';
 import { UsageButton } from './usage-panel.tsx';
+import { reconcileScheduledJobsOnStartup } from './scheduled-jobs-controller.ts';
 
 function useLanguageSelection() {
   const current = useRef<{
@@ -98,6 +100,7 @@ function App() {
   const language = useLanguageSelection();
   const [completed, setCompleted] = useState<LanguagePanel | null>(null);
   const last = useRef<UiLocale | null>(null);
+  useLayoutEffect(() => { void reconcileScheduledJobsOnStartup(invoke); }, []);
   return <main className="shell">
     {completed
       ? <ModelStep locale={completed.visible} back={() => setCompleted(null)} />

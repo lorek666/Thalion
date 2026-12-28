@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "manage-scheduled-jobs"
+description = "Manage local scheduled job definitions in the main webview."
+commands.allow = ["read_scheduled_jobs", "create_scheduled_job", "set_scheduled_job_enabled", "delete_scheduled_job", "acknowledge_scheduled_job_missed"]
